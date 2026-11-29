@@ -56,7 +56,7 @@ d96d752  feat: แปลง number_usage เป็นจำนวนเต็ม
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error (29 warning เดิมเรื่อง unused eslint-disable) |
 | unit (`npm test`) | 569/569 ผ่าน |
-| integration (`npm run test:integration`) | 489 ผ่าน + 18 expected fail (ปัญหาจริงที่ล็อกไว้ ดู Phase 4) |
+| integration (`npm run test:integration`) | 511 ผ่าน + 8 expected fail (ปัญหาจริงที่ล็อกไว้ ดู Phase 4) |
 | SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 145/148** · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · SQL ของเทส 43 แยกรายงาน |
 
 ตัวหารเปลี่ยนจาก 102 เป็น 115 เพราะตัวดักเดิมมองไม่เห็นคิวรีดิบใน `$transaction`
@@ -329,7 +329,9 @@ template literal ยังแทนค่าให้ กลายเป็น�
 
 **`test.fails` = ปัญหาจริงที่ล้มทุกครั้ง** เมื่อแก้แล้ว vitest จะฟ้องว่า "ผ่านโดยไม่คาด" ให้เปลี่ยนเป็น `test` ธรรมดา
 
-- **แก้แล้ว ยังไม่ขึ้น production:** สาขา `hotfix/production-money-fixes` (`e9d5e65`, `83aaf3e` ต่อจาก origin/main)
+- **แก้แล้ว ยังไม่ขึ้น production:** สาขา `hotfix/production-money-fixes` (`e9d5e65`, `83aaf3e`, `52e3bf3`, `69bdb97` ต่อจาก origin/main)
+  `52e3bf3` = Phase 2a (idempotency) ที่ production ยังไม่มี · `69bdb97` = อนุมัติ/ตีกลับผล ตรวจยอด ปิดบัญชี ปิดงวด ลบงวด
+  และบันทึกจ่ายค่าคอม ทั้งเรียกซ้ำและพร้อมกัน (จองด้วย UPDATE ... WHERE status เป็นการเขียนแรก) · hotfix integration 396
   แก้ dashboard (ค่าคอมใช้ Settlement + ปัดต่อ Agent ทั้งการ์ดและกล่องบิลถูก/ไม่ถูก) · คู่งวดลาวคำนวณ/ปิดบัญชีใน transaction เดียว ·
   บันทึกรายการร่างพร้อมกัน (จองแถวบิลด้วย UPDATE ... WHERE status = DRAFT) — เทสใหม่ล้มบนโค้ดเดิมทุกข้อ ·
   unit 555 · integration 367 · build ผ่าน · **ยังไม่ push ต้องให้เจ้าของอนุมัติ** · merge เข้าสาขานี้แล้ว (`b018922`, `1d85468`)
