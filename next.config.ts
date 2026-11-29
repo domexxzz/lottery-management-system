@@ -7,6 +7,23 @@ const nextConfig: NextConfig = {
   output: "standalone",
 
   /*
+   * ปิด image optimizer ของ Next
+   *
+   * optimizer เรียก sharp ซึ่งเป็น native addon (.node) และ Cloudflare Workers
+   * โหลด native addon ไม่ได้ บน production จึงขึ้น
+   * "Could not load the sharp module using the linuxnull-x64 runtime"
+   * แล้ว fallback ไปส่งไฟล์ดิบอยู่ดี
+   *
+   * ทั้งโปรเจกต์มี <Image> อยู่ที่เดียว คือไอคอนผู้ช่วยขนาด 48x48 ที่เป็น .webp
+   * ขนาดเท่าที่แสดงอยู่แล้ว การ optimize จึงไม่ได้อะไรเลย ปิดทิ้งได้ผลเท่าเดิม
+   * แต่หมด warning และหมดการพึ่ง sharp ในเส้นทางนี้
+   *
+   * ถ้าวันหนึ่งต้องแสดงรูปหลักฐานผ่าน <Image> ให้ใช้ Cloudflare Images loader
+   * ไม่ใช่เปิดค่านี้กลับ เพราะ sharp จะไม่กลับมาทำงานบน Workers
+   */
+  images: { unoptimized: true },
+
+  /*
    * build ด้วย webpack ไม่ใช่ Turbopack — ดู --webpack ใน package.json
    *
    * Turbopack ใช้หน่วยความจำราว 2GB ตอน build ซึ่งเกินที่เครื่อง build
