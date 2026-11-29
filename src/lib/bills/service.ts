@@ -324,6 +324,25 @@ export async function replaceDraftItems(
   const parsed = parseItems(items, rules);
 
   await prisma.$transaction(async (tx) => {
+    /*
+     * จองแถวบิลก่อนแตะรายการ และเฉพาะเมื่อยังเป็นร่างจริง ณ ตอนนี้
+     *
+     * เดิมตรวจสถานะนอก transaction แล้วลบ-สร้างรายการโดยไม่ล็อกอะไร การกดบันทึกรัว ๆ
+     * (หรือเน็ตส่งซ้ำ) หลายคำขอจึงลบรายการก่อน commit ของกันและกันไม่เห็น แล้วต่างคนต่าง
+     * สร้างชุดของตัวเอง รายการซ้อนกันหลายชุด (เทส: 5 คำขอได้ 10 รายการ) และยอดรวมบิล
+     * ไม่ตรงกับรายการ
+     *
+     * UPDATE แบบมีเงื่อนไขนี้ล็อกแถวบิลไว้จนจบ transaction คำขอถัดไปจึงรอ แล้วตรวจสถานะ
+     * ใหม่หลังคำขอแรก commit คำสั่งลบของมันจึงเห็นรายการของคำขอแรกและลบออก เหลือชุดเดียว
+     * และถ้าบิลถูกยืนยันไประหว่างนั้น จะไม่แก้รายการของบิลที่ยืนยันแล้ว
+     */
+    const claimed = await tx.bill.updateMany({
+      where: { id: bill.id, status: "DRAFT" },
+      // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
+      data: { totalStake: toSatang(totalStake(parsed)), writeToken: newToken() },
+    });
+    if (claimed.count === 0) throw new ConflictError("แก้ไขรายการได้เฉพาะบิลที่ยังเป็นร่าง");
+
     await tx.billItem.deleteMany({ where: { billId: bill.id } });
 
     if (parsed.length > 0) {
@@ -341,12 +360,6 @@ export async function replaceDraftItems(
         })),
       });
     }
-
-    await tx.bill.update({
-      where: { id: bill.id },
-      // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
-      data: { totalStake: toSatang(totalStake(parsed)), writeToken: newToken() },
-    });
 
     await writeAudit(tx, {
       organizationId: bill.organizationId,

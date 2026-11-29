@@ -6,7 +6,7 @@ import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/l
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
 import { drawDay } from "@/lib/draws/range";
-import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { commissionOfSatang, moneyDecimal, netOfSatang, toRateE4, type RateE4, type Satang } from "@/lib/money";
 
 /**
  * ข้อมูลหน้าภาพรวมของ Owner/Admin
@@ -105,7 +105,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, pendingCancellations, anomalyCount, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates, agents] = await Promise.all([
     prisma.bill.aggregate({ where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.count({ where: { bill: moneyWhere } }),
-    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true } }),
+    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.bill.findMany({
       where: listWhere,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -141,7 +141,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     }),
     prisma.settlement.findMany({
       where: { ...scope, ...(drawScope.drawIds === undefined ? {} : { drawId: { in: drawScope.drawIds } }), ...(filters.agentId ? { agentId: filters.agentId } : {}) },
-      select: { drawId: true, agentId: true, commissionRateSnapshot: true },
+      select: { drawId: true, agentId: true, commissionRateSnapshot: true, commission: true },
     }),
     prisma.agent.findMany({
       where: scope,
@@ -182,11 +182,28 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const gross = num(moneyDecimal(totals._sum.totalStake));
   const payout = num(moneyDecimal(totals._sum.totalPayout));
   const physicalDrawById = new Map(physicalDraws.map((draw) => [draw.id, draw]));
-  // งวดที่ยังไม่ Settlement ประมาณค่าคอมแยกตามประเภทหวยของแต่ละงวด
-  const commission = perAgentDraw.reduce((sum, row) => {
-    const rowGross = num(moneyDecimal(row._sum.totalStake));
-    return sum + rowGross * rateOf(row.agentId, row.drawId, rowGross) / 100;
-  }, 0);
+  /*
+   * ค่าคอมของการ์ดสรุป คิดทีละ Agent × งวด แล้วรวม เป็นจำนวนเต็มสตางค์ทั้งหมด
+   *
+   * งวดที่คำนวณ Settlement แล้ว ใช้ค่าคอมที่ Settlement บันทึกไว้ตรง ๆ เพราะคือยอดที่ต้อง
+   * จ่ายจริง เดิมคิดใหม่จากเรตปัจจุบันของ Agent ทุกครั้ง พอเปลี่ยนเรตหลังปิดบัญชี การ์ดนี้
+   * จึงแสดงค่าคอมของงวดเก่าผิดไปตามเรตใหม่ (เทส: 25% เป็น 40% ขึ้น 513.81 แทน 321.14)
+   *
+   * งวดที่ยังไม่คำนวณเป็นค่าประมาณ ปัดทีละ Agent × งวดด้วย commissionOfSatang เหมือนที่
+   * Settlement ปัด เดิมรวมทศนิยมแบบ float แล้วปัดครั้งเดียว จึงต่างจาก Settlement ได้หนึ่งสตางค์
+   */
+  const settledCommission = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, row.commission]));
+  const commissionSatang = perAgentDraw.reduce<bigint>((sum, row) => {
+    const settled = settledCommission.get(`${row.agentId}:${row.drawId}`);
+    if (settled !== undefined) return sum + settled;
+    const rowGross = (row._sum.totalStake ?? 0n) as Satang;
+    return sum + commissionOfSatang({
+      gross: rowGross,
+      payout: (row._sum.totalPayout ?? 0n) as Satang,
+      commissionRatePercent: toRateE4(rateOf(row.agentId, row.drawId, num(moneyDecimal(rowGross)))),
+    });
+  }, 0n) as Satang;
+  const commission = num(moneyDecimal(commissionSatang));
   // ลูกค้าที่ถูกรางวัล นับตามชื่อที่ตัดช่องว่างและไม่สนตัวพิมพ์ บิลที่ไม่มีชื่อนับแยกทีละใบ
   const winnerKeys = new Set<string>();
   let unnamedWinners = 0;
@@ -199,54 +216,78 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     gross,
     payout,
     commission,
-    net: gross - payout - commission,
+    // คิดเป็นจำนวนเต็มสตางค์ ไม่ใช่ลบ float เพื่อให้ตรงกับ Settlement ทุกสตางค์
+    net: num(moneyDecimal(netOfSatang({
+      gross: (totals._sum.totalStake ?? 0n) as Satang,
+      payout: (totals._sum.totalPayout ?? 0n) as Satang,
+      commission: commissionSatang,
+    }))),
     billCount: totals._count._all,
     itemCount,
     winnerCount: winnerKeys.size + unnamedWinners,
   };
 
-  const settledRateByAgentDraw = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, rateDecimal(row.commissionRateSnapshot).toNumber()]));
-  const outcome = (rows: typeof winningGroups) => {
-    let billCount = 0;
-    let outcomeGross = 0;
-    let outcomePayout = 0;
-    let outcomeCommission = 0;
+  /*
+   * แยกยอดของบิลที่ปิดบัญชีแล้วเป็นบิลถูกรางวัลกับไม่ถูก เป็นจำนวนเต็มสตางค์
+   *
+   * ค่าคอมของแต่ละ Agent × งวดคือยอดที่ Settlement บันทึก (งวดที่ยังไม่คำนวณใช้ค่าประมาณที่
+   * ปัดครั้งเดียว) ส่วนของบิลถูกรางวัลปัดของตัวเอง ส่วนของบิลไม่ถูกได้ส่วนที่เหลือ สองส่วนรวมกัน
+   * จึงเท่ากับ Settlement ทุกสตางค์ เดิมรวมทศนิยมแบบ float แยกสองกลุ่มแล้วปัดแต่ละกลุ่ม ผลรวม
+   * จึงต่างจาก Settlement ได้หนึ่งสตางค์
+   *
+   * เรตของงวดที่ยังไม่ปิดคิดเกณฑ์โปรโมชั่นจากยอดรวมของ Agent ในงวดนั้น ไม่ใช่ยอดของแค่บิล
+   * ถูกรางวัลหรือแค่บิลไม่ถูก เพราะโปรโมชั่นตัดสินจากยอดขายทั้งงวด
+   */
+  const settledRateE4 = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, row.commissionRateSnapshot as RateE4]));
+  type OutcomePart = { billCount: number; gross: bigint; payout: bigint; commission: bigint };
+  const emptyPart = (): OutcomePart => ({ billCount: 0, gross: 0n, payout: 0n, commission: 0n });
+  const pairs = new Map<string, { agentId: string; drawId: string; win: OutcomePart; lose: OutcomePart }>();
+  const collect = (rows: typeof winningGroups, side: "win" | "lose") => {
     for (const row of rows) {
-      const rowGross = num(moneyDecimal(row._sum.totalStake));
-      /*
-       * งวดที่ปิดบัญชีแล้วใช้เรตที่บันทึกไว้ งวดที่ยังไม่ปิดคิดโปรโมชั่นให้ด้วย
-       *
-       * เดิมงวดที่ยังไม่ปิดใช้เรตปกติเสมอ ภาพรวมหน้าแรกจึงต่ำกว่าที่ต้องจ่ายจริง
-       * ทุกครั้งที่มี Agent ทำยอดถึงเกณฑ์ในงวดที่ยังไม่ออกผล
-       */
-      const rate = settledRateByAgentDraw.get(`${row.agentId}:${row.drawId}`)
-        ?? rateOf(row.agentId, row.drawId, rowGross);
-      billCount += row._count._all;
-      outcomeGross += rowGross;
-      outcomePayout += num(moneyDecimal(row._sum.totalPayout));
-      outcomeCommission += rowGross * rate / 100;
+      const key = `${row.agentId}:${row.drawId}`;
+      const pair = pairs.get(key) ?? { agentId: row.agentId, drawId: row.drawId, win: emptyPart(), lose: emptyPart() };
+      pair[side].billCount += row._count._all;
+      pair[side].gross += row._sum.totalStake ?? 0n;
+      pair[side].payout += row._sum.totalPayout ?? 0n;
+      pairs.set(key, pair);
     }
-    const roundedCommission = Math.round(outcomeCommission * 100) / 100;
-    return {
-      billCount,
-      gross: outcomeGross,
-      payout: outcomePayout,
-      commission: roundedCommission,
-      net: outcomeGross - outcomePayout - roundedCommission,
-    };
   };
-  const winning = outcome(winningGroups);
-  const losing = outcome(losingGroups);
+  collect(winningGroups, "win");
+  collect(losingGroups, "lose");
+  const winningPart = emptyPart();
+  const losingPart = emptyPart();
+  for (const [key, pair] of pairs) {
+    const totalGross = pair.win.gross + pair.lose.gross;
+    const rate = settledRateE4.get(key) ?? toRateE4(rateOf(pair.agentId, pair.drawId, num(moneyDecimal(totalGross))));
+    const commissionFor = (gross: bigint, payout: bigint) =>
+      commissionOfSatang({ gross: gross as Satang, payout: payout as Satang, commissionRatePercent: rate });
+    const total = settledCommission.get(key) ?? commissionFor(totalGross, pair.win.payout + pair.lose.payout);
+    const winCommission = commissionFor(pair.win.gross, pair.win.payout);
+    for (const [target, part, commission] of [[winningPart, pair.win, winCommission], [losingPart, pair.lose, total - winCommission]] as const) {
+      target.billCount += part.billCount;
+      target.gross += part.gross;
+      target.payout += part.payout;
+      target.commission += commission;
+    }
+  }
+  const shown = (part: OutcomePart) => ({
+    billCount: part.billCount,
+    gross: num(moneyDecimal(part.gross)),
+    payout: num(moneyDecimal(part.payout)),
+    commission: num(moneyDecimal(part.commission)),
+    net: num(moneyDecimal(part.gross - part.payout - part.commission)),
+  });
+  const winning = shown(winningPart);
+  const losing = shown(losingPart);
   const businessBreakdown = {
     winning,
     losing,
-    settled: {
-      billCount: winning.billCount + losing.billCount,
-      gross: winning.gross + losing.gross,
-      payout: winning.payout + losing.payout,
-      commission: winning.commission + losing.commission,
-      net: winning.net + losing.net,
-    },
+    settled: shown({
+      billCount: winningPart.billCount + losingPart.billCount,
+      gross: winningPart.gross + losingPart.gross,
+      payout: winningPart.payout + losingPart.payout,
+      commission: winningPart.commission + losingPart.commission,
+    }),
     pendingBillCount: Math.max(0, summary.billCount - winning.billCount - losing.billCount),
   };
 

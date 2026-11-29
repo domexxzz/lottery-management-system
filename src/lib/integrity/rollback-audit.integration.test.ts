@@ -585,17 +585,18 @@ describe("A. ฉีดความล้มเหลวที่การเข�
   });
 
   /*
-   * คู่งวดลาว: calculateSettlement / approveSettlement วนเรียกทีละงวด และแต่ละงวดเป็น transaction ของ
+   * คู่งวดลาว: เดิม calculateSettlement / approveSettlement วนเรียกทีละงวด แต่ละงวดเป็น transaction ของ
    * ตัวเอง งวดที่สองล้มแล้วงวดแรกคำนวณ/ปิดบัญชีไปแล้ว ผู้ใช้ได้ error แต่ข้อมูลเงินเปลี่ยนไปครึ่งคู่
+   * แก้แล้ว (hotfix e9d5e65): ทั้งคู่อยู่ใน transaction เดียว
    */
-  test.fails("[พบปัญหา] calculateSettlement คู่งวดลาว: งวดที่สองล้ม งวดแรกถูกคำนวณค้างไว้", async () => {
+  test("calculateSettlement คู่งวดลาว: งวดที่สองล้ม งวดแรกไม่ถูกคำนวณค้างไว้", async () => {
     const lao = await laoPairReadyToSettle();
     const before = await databaseFingerprint();
     await expectInjectedFault(calculateSettlement(as(f.actors.ADMIN, faultAt(2)), lao.lao), "p4-fault-injected audit #2");
     expect(await databaseFingerprint()).toEqual(before);
   });
 
-  test.fails("[พบปัญหา] approveSettlement คู่งวดลาว: งวดที่สองล้ม งวดแรกถูกปิดบัญชีค้างไว้", async () => {
+  test("approveSettlement คู่งวดลาว: งวดที่สองล้ม งวดแรกไม่ถูกปิดบัญชีค้างไว้", async () => {
     const lao = await laoPairReadyToSettle();
     await calculateSettlement(f.actors.ADMIN, lao.lao);
     const before = await databaseFingerprint();

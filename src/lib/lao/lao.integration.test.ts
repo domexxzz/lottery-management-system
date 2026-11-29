@@ -548,3 +548,46 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       .map((draw) => draw.status).sort()).toEqual(["CLOSED", "CLOSED"]);
   });
 });
+
+/*
+ * คู่งวดลาวต้องคำนวณและปิดบัญชีแบบทั้งคู่หรือไม่เลย
+ *
+ * เดิมวนทีละงวดคนละ transaction ถ้างวดที่สองล้ม งวดแรกค้างเป็น SETTLED (หรือ CLOSED)
+ * พร้อม Settlement และยอดจ่ายในบิล ขณะที่อีกงวดยังไม่ถูกแตะ รายงานจึงเห็นคู่งวดครึ่งเดียว
+ * ทำให้งวดที่สองล้มด้วยสถานะที่คำนวณไม่ได้ แล้วตรวจว่างวดแรกไม่เปลี่ยนเลย
+ */
+describe("คู่งวดลาวเป็นก้อนเดียว", () => {
+  async function pairWithResults() {
+    await placeBill(f.actors.AGENT1, { drawId: lao.id, title: "ลาว", items: [bet(101, "441", "10")] });
+    await lockDrawManually(f.actors.ADMIN, laoSet.id);
+    await enterLaoResult(f.actors.ADMIN, lao.id, "489441");
+  }
+  const statusOf = async (id: string) => (await prisma.draw.findUniqueOrThrow({ where: { id }, select: { status: true } })).status;
+
+  test("คำนวณงวดที่สองล้ม งวดแรกไม่ถูกคำนวณค้างไว้", async () => {
+    await pairWithResults();
+    const before = await statusOf(lao.id);
+    // งวดที่สองกลับไปเปิดรับ จึงคำนวณไม่ได้
+    await prisma.draw.update({ where: { id: laoSet.id }, data: { status: "OPEN" } });
+
+    await expect(calculateSettlement(f.actors.ADMIN, lao.id)).rejects.toThrow(/ต้องปิดรับรอบก่อน/);
+
+    expect(await statusOf(lao.id)).toBe(before);
+    expect(await prisma.settlement.count({ where: { drawId: lao.id } })).toBe(0);
+    expect(await prisma.bill.count({ where: { drawId: lao.id, status: "SETTLED" } })).toBe(0);
+    expect(await prisma.auditEvent.count({ where: { entityType: "Draw", entityId: lao.id, reason: "คำนวณ Settlement" } })).toBe(0);
+  });
+
+  test("ปิดบัญชีงวดที่สองล้ม งวดแรกไม่ถูกปิดค้างไว้", async () => {
+    await pairWithResults();
+    await calculateSettlement(f.actors.ADMIN, lao.id);
+    // งวดที่สองถูกแก้ผลจนต้องคำนวณใหม่ จึงยังปิดบัญชีไม่ได้
+    await prisma.draw.update({ where: { id: laoSet.id }, data: { status: "RESULT_PENDING" } });
+
+    await expect(approveSettlement(f.actors.OWNER, lao.id)).rejects.toThrow(/ต้องคำนวณ Settlement ก่อน/);
+
+    expect(await statusOf(lao.id)).toBe("SETTLED");
+    expect(await prisma.settlement.count({ where: { drawId: lao.id, status: "APPROVED" } })).toBe(0);
+    expect(await prisma.auditEvent.count({ where: { entityType: "Draw", entityId: lao.id, action: "APPROVE" } })).toBe(0);
+  });
+});

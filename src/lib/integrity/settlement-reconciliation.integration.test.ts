@@ -898,7 +898,7 @@ describe("การ์ดเงินหน้าแรกเทียบกั�
   });
 
   /*
-   * [พบปัญหา] ผลต่าง 1 สตางค์ (ทำซ้ำได้ทุกครั้ง)
+   * แก้แล้ว (hotfix e9d5e65 + ปรับเป็นสตางค์บนสาขานี้) — เดิมต่าง 1 สตางค์ทุกครั้ง บันทึกไว้ด้านล่าง
    *
    * คาด: การ์ดคอมมิชชัน 321.14 สุทธิ 1,013.40 (= ผลรวม Settlement และ = กราฟรายงวดบนหน้าเดียวกัน)
    * ได้: การ์ดคอมมิชชัน 321.13 สุทธิ 1,013.41 · กล่อง "สุทธิที่กิจการได้รับ" ก็ 321.13 / 1,013.41
@@ -910,7 +910,7 @@ describe("การ์ดเงินหน้าแรกเทียบกั�
    *   :227-229 businessBreakdown ปัดครั้งเดียวที่ผลรวมของทุก Agent ได้ 321.13 เช่นกัน
    * งวดที่คำนวณแล้วควรอ่าน commission/net จาก Settlement เหมือน drawFinance (:291-303)
    */
-  test.fails("[พบปัญหา] การ์ดคอมมิชชันและสุทธิหน้าแรกปัดเศษไม่ตรงกับ Settlement 1 สตางค์", async () => {
+  test("การ์ดคอมมิชชันและสุทธิหน้าแรกตรงกับ Settlement ทุกสตางค์", async () => {
     const totals = await halfSatangDraw();
     const dashboard = await loadManagementDashboard(f.actors.OWNER, { drawId: f.draw.id });
     expect([shown(dashboard.summary.commission), shown(dashboard.summary.net)]).toEqual([totals.commission, totals.net]);
@@ -939,7 +939,7 @@ describe("การ์ดเงินหน้าแรกเทียบกั�
   });
 
   /*
-   * [พบปัญหา] การ์ดคอมมิชชันของงวดที่คำนวณแล้วเปลี่ยนตามเรตปัจจุบัน (ทำซ้ำได้ทุกครั้ง)
+   * แก้แล้ว (hotfix e9d5e65) — เดิมการ์ดคอมมิชชันของงวดที่คำนวณแล้วเปลี่ยนตามเรตปัจจุบันทุกครั้ง
    *
    * คาด: คอมมิชชัน 250.00 สุทธิ 750.00 (= Settlement ที่ snapshot เรต 25% ไว้)
    * ได้: คอมมิชชัน 400.00 สุทธิ 600.00 — ต่างกัน 150.00 บาท จากงวดเดียว Agent เดียว
@@ -948,7 +948,7 @@ describe("การ์ดเงินหน้าแรกเทียบกั�
    * ปัจจุบันผ่าน commissionDecision ทุกงวด ไม่เว้นงวดที่มี Settlement แล้ว
    * (ทั้งที่ businessBreakdown บนหน้าเดียวกัน :219-220 ใช้ commissionRateSnapshot ถูกต้องแล้ว)
    */
-  test.fails("[พบปัญหา] การ์ดคอมมิชชันหน้าแรกของงวดที่คำนวณแล้วใช้เรตปัจจุบันแทนเรตที่ snapshot", async () => {
+  test("การ์ดคอมมิชชันหน้าแรกของงวดที่คำนวณแล้วใช้ค่าคอมที่ Settlement บันทึก ไม่ใช่เรตปัจจุบัน", async () => {
     const totals = await rateChangedAfterSettlement();
     const dashboard = await loadManagementDashboard(f.actors.OWNER, { drawId: f.draw.id });
     expect([shown(dashboard.summary.commission), shown(dashboard.summary.net)]).toEqual([totals.commission, totals.net]);
