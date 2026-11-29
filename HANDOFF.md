@@ -56,8 +56,8 @@ d96d752  feat: แปลง number_usage เป็นจำนวนเต็ม
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error (29 warning เดิมเรื่อง unused eslint-disable) |
 | unit (`npm test`) | 569/569 ผ่าน |
-| integration (`npm run test:integration`) | 412/412 ผ่าน |
-| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **139/145 ประโยค** รับได้ · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · ข้าม 3 (TRUNCATE และ DDL ของเทส) |
+| integration (`npm run test:integration`) | 477 ผ่าน + 23 expected fail (ปัญหาจริงที่ล็อกไว้ ดู Phase 4) |
+| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 145/148** · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · SQL ของเทส 43 แยกรายงาน |
 
 ตัวหารเปลี่ยนจาก 102 เป็น 115 เพราะตัวดักเดิมมองไม่เห็นคิวรีดิบใน `$transaction`
 (ดู 2.1) ไม่ใช่เพราะมีคิวรีพังเพิ่ม เทียบตัวเลขเก่ากับใหม่ตรง ๆ ไม่ได้
@@ -65,7 +65,8 @@ d96d752  feat: แปลง number_usage เป็นจำนวนเต็ม
 **Phase ที่เสร็จ:** 1 (audit), 2a (idempotency), 2b (เพดานเลขด้วย conditional SQL), 2c (คอลัมน์เงินเป็นสตางค์),
 2d (raw SQL ให้ SQLite อ่านได้ — เหลือเฉพาะ 3 ประโยคเรื่องวันเวลาที่ต้องรอ D1 จริง)
 **กำลังทำ:** 3 (transaction → batch) — ยืนยันบิลและลบบิลเสร็จ ที่เหลือดูตารางใน Phase 3
-**ยังไม่เริ่ม:** 4 (ชุดทดสอบความถูกต้องทางการเงิน), 5 (ตั้ง D1/R2/KV และขึ้นจริง)
+**Phase 4:** เขียนชุดทดสอบครบ ยังไม่ได้รัน parity กับ production
+**ยังไม่เริ่ม:** 5 (ตั้ง D1/R2/KV และขึ้นจริง)
 
 **migration ใหม่ที่ยังไม่ได้รันกับ production:** `20261129180000_bill_items_number_key`
 (เพิ่มคอลัมน์ ไม่แก้ค่าเดิม) ก่อนรันกับข้อมูลจริงให้รัน `npx tsx scripts/verify-number-key.ts`
@@ -311,13 +312,50 @@ template literal ยังแทนค่าให้ กลายเป็น�
 - **ข้อควรระวัง:** Postgres ไม่ยอมให้ `ON CONFLICT` แตะแถวเดิมสองครั้งในคำสั่งเดียว
   จึงต้องรวมรายการที่คีย์ซ้ำกันก่อน (ดู `groupByKey()` ใน number-usage.ts) — คำสั่งที่ chunked แล้วก็ต้องรวมก่อนแบ่ง
 
-### Phase 4 — ชุดทดสอบความถูกต้องทางการเงิน
+### Phase 4 — ชุดทดสอบความถูกต้องทางการเงิน (เขียนครบ `66eeba0` · รันกับ production ยังไม่ได้)
 
-rollback · การเขียนพร้อมกัน · race · คำขอซ้ำ (idempotency) · กระทบยอด (reconciliation) ·
-ความครบถ้วนของ audit · ข้อมูลขนาดใหญ่ · เทียบกับ production
+ไฟล์ใน `src/lib/integrity/` ทุกไฟล์รันบน Postgres จริง ผล: integration **477 ผ่าน + 23 expected fail**
 
-มีอยู่แล้ว: `number-cap-race.integration.test.ts` (16) · `idempotency.integration.test.ts` (17) ·
-`bet-history.integration.test.ts` (27) · `money-satang.test.ts` (6,238 คู่)
+| หัวข้อ | ไฟล์ / เครื่องมือ | ผล |
+|---|---|---|
+| rollback | `rollback-audit` — trigger ทำให้ audit ตัวสุดท้ายล้ม + fingerprint 18 ตาราง | 20 ธุรกรรมย้อนครบ · คู่หวยลาวไม่อะตอม (ดูล่าง) |
+| ยืนยันพร้อมกัน | `concurrency`, `bills/confirm-batch` | ผ่าน: เลขลำดับ 1..n ไม่ซ้ำไม่ข้าม audit เดียว วงเงิน ปิดงวด |
+| เพดานต่อเลข | `concurrency` (โต๊ดสลับหลัก + เพดานเฉพาะเลข) | ผ่านทุกเส้นทางที่ย้ายแล้ว · แก้บิลพร้อมกันพัง |
+| คำขอซ้ำ | `duplicate-requests` — ทุกธุรกรรม ทีละครั้งและพร้อมกัน | 20 ผ่าน · 15 พัง (ดูล่าง) |
+| settlement | `settlement-reconciliation` — คำนวณอิสระในเทส เทียบทุกรายการ/Agent/รายงาน | ถูกทุกสตางค์ · dashboard ผิด 2 จุด |
+| audit | `rollback-audit` | ครบ 1 รายการต่อการเปลี่ยน รูปแบบเงินถูก · บิลที่เปลี่ยนแบบกลุ่มไม่มี audit รายบิล |
+| ข้อมูลใหญ่ | `npm run benchmark:writes` (หลัง `benchmark:seed`) | ยืนยัน p50 25 ms · พร้อมกัน 20 p50 118 ms · พารามิเตอร์/คำสั่งสูงสุด 88 (D1 100) · ยอดต่อเลขไม่ตรง 0 |
+| production parity | `scripts/verify-parity.ts` + `parity` (พิสูจน์ว่าจับเงินต่าง 1 สตางค์ได้) | **ยังไม่ได้รันกับ production** — ต้องมี URL จากเจ้าของ |
+
+**`test.fails` = ปัญหาจริงที่ล้มทุกครั้ง** เมื่อแก้แล้ว vitest จะฟ้องว่า "ผ่านโดยไม่คาด" ให้เปลี่ยนเป็น `test` ธรรมดา
+
+- **มีบน production ด้วย (รายงานเจ้าของแล้ว):**
+  - settlement คู่หวยลาว `calculateSettlement`/`approveSettlement` วนทีละงวดคนละ transaction ล้มงวดที่สอง
+    → งวดแรก SETTLED/CLOSED ค้าง (เรียกซ้ำแล้วซ่อมได้ ยอดที่เก็บไม่เพี้ยน แต่ระหว่างนั้นรายงานเห็นครึ่งคู่)
+  - dashboard ผู้บริหาร `dashboard/management.ts`: การ์ดค่าคอม/สุทธิใช้ **อัตราปัจจุบัน** แทน snapshot ของงวดที่ปิดแล้ว
+    (เทส: เปลี่ยนเรตหลังปิดบัญชี ผิด 150 บาท) และปัดเศษหลังรวมแทนปัดต่อ Agent (ผิด 1 สตางค์) — ตัวเลขแสดงผล ไม่ใช่เงินที่เก็บ
+  - `replaceDraftItems` บันทึกพร้อมกันทำรายการซ้อน — **ยืนยันไม่ได้** (validateBill ปฏิเสธรายการซ้ำ มีเทสล็อกไว้) จึงไม่กลายเป็นยอดเงิน
+- **เส้นทางที่ Phase 3 ยังไม่ย้าย:** แก้บิลยืนยันแล้วพร้อมกัน/แข่งกับลบ (ยอดต่อเลขติดลบ — อยู่เฉพาะสาขานี้เพราะ number_usage มาจาก Phase 2b)
+  · approve/reject ผล · reconcile/approve settlement · ลบงวดพร้อมกัน (คนแพ้ได้ P2025)
+- **ไม่ idempotent แม้เรียกตามลำดับ:** `lockDraw`, `rejectResult`, `reconcileSettlement` ตอบ error ในการเรียกซ้ำ ·
+  `replaceDraftItems`, `updateBillBeforeCutoff`, `calculateSettlement`, `markAgentCommissionPaid` เขียน audit ซ้ำ
+  (commission payment ไม่อยู่ในรายการ 8 ธุรกรรมของ Phase 3 — **ต้องเพิ่ม**)
+- อื่น ๆ: `resolveAgentId` สร้าง Agent ใน transaction แยกจากการสร้างบิล · ปิดงวด/คำนวณผลเปลี่ยนสถานะบิลแบบกลุ่มโดยมี
+  audit ระดับงวดเท่านั้น · `enterResultsBatch` เปลี่ยนงวดเป็น RESULT_PENDING โดยไม่มี audit
+
+**รัน production parity (ต้องให้เจ้าของทำ หรือให้ URL แบบอ่านอย่างเดียว):**
+
+```powershell
+$env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_URL = "<ฐานปลายทาง>"; npx tsx scripts/verify-parity.ts
+```
+
+ทั้งสองฝั่งเปิดแบบ `default_transaction_read_only=on` และตรวจก่อนอ่าน ปลายทาง D1 ต้องเขียน `RowSource` ของ D1 ใน Phase 5
+(แปลง boolean/เวลา/bigint ให้อยู่ในรูปเดียวกับ `normalizeValue`) · ด่าน `npm run verify:satang` ก็ยังต้องรันกับ production เช่นกัน
+
+**ด่าน dialect:** ตัวดัก SQL บันทึก `origin` (frame แรกนอก db.ts) SQL ที่โค้ดเทสเขียนเอง (fingerprint, trigger) รายงานแยก
+ไม่นับ — โค้ดแอปที่เทสเรียกยังนับเหมือนเดิม ผลล่าสุด: แอป 145/148
+
+**schema ทดสอบที่สร้างไว้ในฐาน local:** `integration_test_p4_*` (ของแต่ละชุดตอนเขียน) และ `benchmark` — ลบได้เมื่อไม่ใช้
 
 ### Phase 5 — ตั้งของจริงและขึ้น
 
