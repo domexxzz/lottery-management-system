@@ -56,15 +56,16 @@ d96d752  feat: แปลง number_usage เป็นจำนวนเต็ม
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error (29 warning เดิมเรื่อง unused eslint-disable) |
 | unit (`npm test`) | 569/569 ผ่าน |
-| integration (`npm run test:integration`) | 398/398 ผ่าน |
-| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **111/115 ประโยค** รับได้ · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · ข้าม 1 (TRUNCATE ของเทส) |
+| integration (`npm run test:integration`) | 412/412 ผ่าน |
+| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **139/145 ประโยค** รับได้ · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · ข้าม 3 (TRUNCATE และ DDL ของเทส) |
 
 ตัวหารเปลี่ยนจาก 102 เป็น 115 เพราะตัวดักเดิมมองไม่เห็นคิวรีดิบใน `$transaction`
 (ดู 2.1) ไม่ใช่เพราะมีคิวรีพังเพิ่ม เทียบตัวเลขเก่ากับใหม่ตรง ๆ ไม่ได้
 
 **Phase ที่เสร็จ:** 1 (audit), 2a (idempotency), 2b (เพดานเลขด้วย conditional SQL), 2c (คอลัมน์เงินเป็นสตางค์),
 2d (raw SQL ให้ SQLite อ่านได้ — เหลือเฉพาะ 3 ประโยคเรื่องวันเวลาที่ต้องรอ D1 จริง)
-**ยังไม่เริ่ม:** 3 (transaction → batch), 4 (ชุดทดสอบความถูกต้องทางการเงิน), 5 (ตั้ง D1/R2/KV และขึ้นจริง)
+**กำลังทำ:** 3 (transaction → batch) — ยืนยันบิลและลบบิลเสร็จ ที่เหลือดูตารางใน Phase 3
+**ยังไม่เริ่ม:** 4 (ชุดทดสอบความถูกต้องทางการเงิน), 5 (ตั้ง D1/R2/KV และขึ้นจริง)
 
 **migration ใหม่ที่ยังไม่ได้รันกับ production:** `20261129180000_bill_items_number_key`
 (เพิ่มคอลัมน์ ไม่แก้ค่าเดิม) ก่อนรันกับข้อมูลจริงให้รัน `npx tsx scripts/verify-number-key.ts`
@@ -241,21 +242,74 @@ template literal ยังแทนค่าให้ กลายเป็น�
 - **ชนิดที่ raw query คืนบน D1:** boolean เป็น 0/1, DateTime อาจเป็นข้อความหรือตัวเลข ·
   organization-map ใช้ `CASE ... THEN 1 ELSE 0` แล้ว · `toInstant()` รับ Date/ตัวเลข/ข้อความที่มีเขตเวลา
 
-### Phase 3 — transaction → batch (43 จุด)
+### Phase 3 — transaction → batch (กำลังทำ: เสร็จ 2 จาก 8 ธุรกรรม)
 
-- 20 จุดเขียนอย่างเดียว → `batch()`
-- 23 จุดอ่านแล้วเขียน → conditional SQL (`UPDATE ... WHERE <เงื่อนไขที่อ่านมา>` + ตรวจ `changes()`)
-  เช่น `UPDATE results ... WHERE status = 'PENDING' AND "makerId" <> ?`
-  และแบบตัวนับ `agent_bill_counters ... RETURNING "lastSequence"`
-- ดูตัวอย่างที่ทำแล้วใน [src/lib/draws/number-usage.ts](src/lib/draws/number-usage.ts)
-  (`INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`) ซึ่งแทน advisory lock ได้โดยเทส race ยังผ่าน
+**รูปแบบที่ใช้ทุกธุรกรรม** — อ่านรายละเอียดที่หัวไฟล์ [src/lib/batch.ts](src/lib/batch.ts) ก่อนแตะ
+
+1. อ่านและตรวจล่วงหน้า (นอก transaction) เพื่อข้อความ error ที่อ่านรู้เรื่องเท่านั้น **ห้ามใช้ตัดสิน**
+2. batch เดียว (`runBatch`) ที่ทุกเงื่อนไขอยู่ใน SQL ของ batch เอง:
+   - คำสั่ง **จอง** แถวหลัก: `UPDATE ... WHERE status = <ที่อ่านมา> AND COALESCE("writeToken",'') = <ที่อ่านมา>`
+     แล้วเขียน `writeToken` สุ่มใหม่
+   - `guardClaimed()` ตามทันที: แถวไม่มีโทเคนของเรา = ทั้ง batch ย้อน (ตาราง `batch_guards` CHECK (false))
+   - เงื่อนไขที่อ่านมาตรวจ (วงเงิน เลขปิด งวดเปิด ฯลฯ) ตรวจซ้ำหรือคำนวณใหม่ใน SQL
+   - เพดานต่อเลข = constraint `number_usage_within_cap` (เกิน = ย้อนทั้ง batch)
+   - `auditStatement()` อยู่ในก้อนเดียวกัน
+3. batch ถูกย้อน → อ่านใหม่: เป็นคำขอซ้ำที่แข่งกันก็คืนผลเดิม (idempotent) ไม่ใช่ก็ตรวจใหม่เพื่อบอกเหตุผล
+
+**ลำดับคำสั่งสำคัญบน Postgres (READ COMMITTED):** คำสั่งแรกต้องล็อกแถวที่แข่งกัน คำขอที่มาทีหลัง
+จะรอ แล้วคำสั่งถัดไปของมันเห็นผลของคำขอแรก — ทุกฝั่งที่แข่งกันต้องแตะแถวเดียวกันก่อน
+(เช่น `lockDraw` ต้องปิดแถวงวดก่อนแตะบิล เพราะ confirm แตะแถวงวดเป็นคำสั่งแรก)
+
+**ทุกการเขียนรายการบิลต้องเปลี่ยน `bills.writeToken`** ไม่งั้น confirm ที่อ่านรายการชุดเก่าจะจองสำเร็จ
+
+| ธุรกรรม | สถานะ | หมายเหตุ |
+|---|---|---|
+| Confirm Bill | ✅ `87f0596` | `confirmStatements` · placeSlip ยังใช้ `confirmInTx` เดิม |
+| Number Limit | ✅ ส่วน confirm/delete | `reserveNumbersStatements`/`releaseNumbersStatements` · เส้นทางแก้บิลยังใช้ตัวเดิม |
+| Delete Bill | ✅ `87f0596` | |
+| Audit Logging | 🔶 ทยอยตามธุรกรรม | `writeAudit` เดิมยังใช้ในธุรกรรมที่ยังไม่ย้าย |
+| Update Bill Items | ⬜ | ดูแผนด้านล่าง |
+| Settlement | ⬜ | |
+| Approve Result | ⬜ | |
+| Delete Period | ⬜ | |
+
+**แผนที่เหลือ (จากการสำรวจทุกจุด ดูช่องโหว่ที่เจอในแต่ละข้อ)**
+
+- **Update Bill Items** — `replaceDraftItems`, `updateBillBeforeCutoff` (+ ตัวแก้/ลบรายการเดียว), `placeSlip`/`createDraftBill`
+  - ช่องโหว่เดิม: `replaceDraftItems` ตรวจ DRAFT นอก tx → แทนรายการของบิลที่เพิ่งยืนยันได้ (ยอดต่อเลขไม่ตรง)
+    · แก้บิลยืนยันแล้วพร้อมกันสองคำขอ → คืนยอดชุดเก่าสองครั้ง
+  - batch: จองบิล (สถานะ+โทเคน) → guard → ลบรายการ → สร้างรายการ (id สุ่มใน TS, chunked) →
+    คืนยอดชุดเก่า + จองชุดใหม่ (constraint ตัดสิน) → audit
+  - placeSlip: บิลยังไม่มี ตัว "จอง" คือ INSERT เอง กันซ้ำด้วย unique `(organizationId, submissionKey, drawId)`
+    เลขลำดับร่วมหลายงวด: upsert ตัวนับทุกงวดเรียงตาม drawId แล้ว `UPDATE ... SET lastSequence = (SELECT MAX ...)`
+- **Settlement** — `calculateSettlementSingle`, `reconcileSettlement`, `approveSettlementSingle`
+  - ช่องโหว่เดิม: approveSettlement แข่งกับการแก้ผล (invalidate) แล้วเขียนทับเป็น CLOSED ได้ · reconcile ซ้ำได้ audit สองรายการ
+  - ต้องเพิ่ม `writeToken` ให้ `draws` (และ `settlements`) · คำนวณยอดใน TS จากการอ่าน แล้ว batch จองงวดด้วย
+    status + token ที่อ่านมา — งวด LOCKED แก้บิลไม่ได้ ผลการอ่านจึงยังจริงถ้าจองงวดสำเร็จ
+  - payout ต่อรายการเป็นคำสั่งจำนวนมาก ต้อง chunked และวัดขนาด batch ของงวดจริง (D1 จำกัดจำนวนคำสั่งต่อ batch ด้วย ยืนยันใน Phase 5)
+- **Approve Result** — `approveResult`, `rejectResult`, `enterResultsBatch`, `proposeResultCorrection`
+  - ช่องโหว่เดิม: approve กับ reject ผลเดียวกันพร้อมกัน ผ่านทั้งคู่ (เขียนทับกัน audit สองรายการ) · approve ซ้ำ invalidate สองครั้ง
+  - เพิ่ม `writeToken` ให้ `results` · จอง: `UPDATE results ... WHERE status = 'DRAFT' AND writeToken ...`
+    และ **maker≠checker ต้องอยู่ใน WHERE** (`AND ("makerId" <> ? OR <actor เป็น OWNER>)`) ไม่ใช่แค่ตรวจตอนอ่าน
+- **Delete Period** — `deleteDrawPermanently`
+  - ช่องโหว่เดิม: บิลที่สร้างระหว่างอ่านกับลบทำให้ลบงวดล้มด้วย FK (ตอนนี้ rollback ช่วยไว้) · จำนวนใน audit มาจากการอ่าน
+  - batch: จองงวด (token) → guard → ลบลูกด้วย `WHERE "drawId" = ?` (ไม่ใช่ตามรายการ id ที่อ่านมา) → ลบงวด → audit
+    จำนวนที่ลบให้ได้จากผลของแต่ละคำสั่ง (execute คืนจำนวนแถว) ไม่ใช่จากการอ่าน
+    ลบไฟล์ใน storage **หลัง** batch สำเร็จเท่านั้น (เหมือนเดิม)
+
+**ข้อควรรู้สำหรับ Phase 5 ที่เกิดจาก Phase 3**
+
+- `jsonValue()` ใน batch.ts ใช้ `CAST(... AS JSONB)` ซึ่ง **SQLite prepare ผ่านแต่แปลงข้อความ JSON เป็นตัวเลข
+  (ข้อมูล audit หายทั้งหมด)** ตอนขึ้น D1 ต้องเปลี่ยนเป็นค่าข้อความตรง ๆ — ด่าน dialect จับเรื่องนี้ไม่ได้
+- `runBatch` ต้องแปลง `Prisma.Sql` เป็น `env.DB.prepare(sql.sql).bind(...sql.values)` และแปลงชนิด (Date, bigint)
+- id ของแถวที่สร้างด้วย raw SQL เป็น UUID ไม่ใช่ cuid (ไม่มีโค้ดไหนตรวจรูปแบบ id)
+- บน Postgres การยืนยันบิลทุกใบในงวดเดียวกันต่อคิวกันที่แถวงวด (สั้น ระดับมิลลิวินาที) บน D1 ต่อคิวทั้งฐานอยู่แล้ว
 - **ความเสี่ยงที่ต้องออกแบบก่อนขึ้น D1: จำนวนพารามิเตอร์ต่อคำสั่ง** — D1 จำกัด bound parameter
-  ต่อคำสั่ง (เอกสาร limits ของ D1 ระบุ 100 — ยืนยันตัวเลขอีกครั้งตอน Phase 5) `reserveNumbers`
-  ใช้ 8 ต่อเลข เทสขึ้นถึง 72 (9 เลข) **บิลจริงที่มีเกิน 12 เลขจะเกินเพดาน** การแบ่งเป็นหลายคำสั่ง
-  ทำให้การจองไม่เป็นอะตอมทั้งบิล (จองได้ครึ่งบิลแล้วชนเพดาน) ต้องออกแบบการคืนยอดหรือส่งรายการ
-  เป็นพารามิเตอร์ JSON เดียว คิวรีอื่นที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาวก็เข้าข่าย
+  ต่อคำสั่ง (เอกสาร limits ของ D1 ระบุ 100 — ยืนยันตัวเลขอีกครั้งตอน Phase 5) เส้นทาง batch ใช้ `chunked()`
+  แบ่งคำสั่งแล้ว (ยังอะตอมเพราะอยู่ใน batch เดียว) แต่ `reserveNumbers` เดิมที่ยังใช้ในการแก้บิลยังไม่แบ่ง
+  คิวรีอ่านที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาวก็เข้าข่าย
 - **ข้อควรระวัง:** Postgres ไม่ยอมให้ `ON CONFLICT` แตะแถวเดิมสองครั้งในคำสั่งเดียว
-  จึงต้องรวมรายการที่คีย์ซ้ำกันก่อน (ดู `groupByKey()` ในไฟล์เดียวกัน)
+  จึงต้องรวมรายการที่คีย์ซ้ำกันก่อน (ดู `groupByKey()` ใน number-usage.ts) — คำสั่งที่ chunked แล้วก็ต้องรวมก่อนแบ่ง
 
 ### Phase 4 — ชุดทดสอบความถูกต้องทางการเงิน
 
