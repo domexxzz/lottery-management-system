@@ -112,10 +112,12 @@ export async function reserveNumbers(
   if (candidates.length === 0) return overCapAlone;
 
   const now = new Date();
+  /* CAST แทน ::bigint เพราะ SQLite ไม่มีไวยากรณ์ :: ทั้งสองแบบบอกชนิดพารามิเตอร์
+     ให้ Postgres เท่ากัน (เพดานที่เป็น null ต้องรู้ชนิด ไม่งั้น Postgres เดาไม่ได้) */
   const values = candidates.map((item) => Prisma.sql`(
     ${input.organizationId}, ${input.drawId}, ${item.prizeTypeId}, ${item.number},
-    ${satangOf(item.stake)}::bigint, ${item.itemCount}::int,
-    ${item.cap === null ? null : satangOf(item.cap)}::bigint, ${now}
+    CAST(${satangOf(item.stake)} AS BIGINT), CAST(${item.itemCount} AS INTEGER),
+    CAST(${item.cap === null ? null : satangOf(item.cap)} AS BIGINT), ${now}
   )`);
 
   const accepted = await client.$queryRaw<{ prizeTypeId: string; number: string }[]>(Prisma.sql`
@@ -153,15 +155,18 @@ export async function releaseNumbers(
   if (wanted.length === 0) return;
 
   const values = wanted.map((item) => Prisma.sql`(
-    ${item.prizeTypeId}, ${item.number}, ${satangOf(item.stake)}::bigint, ${item.itemCount}::int
+    ${item.prizeTypeId}, ${item.number}, CAST(${satangOf(item.stake)} AS BIGINT), CAST(${item.itemCount} AS INTEGER)
   )`);
 
+  /* ตั้งชื่อคอลัมน์ของ VALUES ผ่าน CTE แทน AS v(a, b, ...) ที่ SQLite ไม่รับ
+     WITH ... UPDATE ... FROM ใช้ได้ทั้ง Postgres และ SQLite 3.33 ขึ้นไป (D1) */
   await client.$executeRaw(Prisma.sql`
+    WITH v (prize_type_id, num, stake, item_count) AS (VALUES ${Prisma.join(values, ", ")})
     UPDATE ${table("number_usage")} AS u
        SET "usedStake" = u."usedStake" - v.stake,
            "itemCount" = u."itemCount" - v.item_count,
            "updatedAt" = ${new Date()}
-      FROM (VALUES ${Prisma.join(values, ", ")}) AS v(prize_type_id, num, stake, item_count)
+      FROM v
      WHERE u."drawId" = ${input.drawId}
        AND u."prizeTypeId" = v.prize_type_id
        AND u."number" = v.num

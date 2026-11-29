@@ -54,7 +54,37 @@ async function postgresColumns(schema: string) {
   return rows;
 }
 
-function buildSqlite(rows: { table: string; column: string; type: string }[]): DatabaseSync {
+/**
+ * primary key และ unique index ของทุกตาราง
+ *
+ * ต้องลอกมาด้วย เพราะ SQLite ตรวจตอน prepare ว่า ON CONFLICT (คอลัมน์) ตรงกับ
+ * unique constraint จริง ถ้าไม่มี ประโยค upsert ที่ถูกต้องจะถูกรายงานว่าพัง
+ * Prisma สร้าง @@unique เป็น unique index ไม่ใช่ constraint จึงอ่านจาก pg_index
+ * ข้าม index ที่มีเงื่อนไขหรือเป็นนิพจน์ เพราะ ON CONFLICT แบบระบุคอลัมน์ใช้ไม่ได้อยู่แล้ว
+ */
+async function postgresUniqueKeys(schema: string) {
+  const { prisma } = await import("@/lib/db");
+  const rows = await prisma.$queryRawUnsafe<{ table: string; name: string; columns: string[] }[]>(
+    `SELECT c.relname AS "table", ic.relname AS "name",
+            array_agg(a.attname::text ORDER BY k.ord) AS columns
+       FROM pg_index i
+       JOIN pg_class c ON c.oid = i.indrelid
+       JOIN pg_class ic ON ic.oid = i.indexrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+      WHERE n.nspname = $1 AND i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL
+      GROUP BY c.relname, ic.relname`,
+    schema,
+  );
+  await prisma.$disconnect();
+  return rows;
+}
+
+function buildSqlite(
+  rows: { table: string; column: string; type: string }[],
+  uniqueKeys: { table: string; name: string; columns: string[] }[],
+): DatabaseSync {
   const byTable = new Map<string, { column: string; type: string }[]>();
   for (const row of rows) {
     const columns = byTable.get(row.table) ?? [];
@@ -65,6 +95,11 @@ function buildSqlite(rows: { table: string; column: string; type: string }[]): D
   for (const [table, columns] of byTable) {
     const body = columns.map((c) => `"${c.column}" ${sqliteType(c.type)}`).join(", ");
     db.exec(`CREATE TABLE "${table}" (${body})`);
+  }
+  for (const key of uniqueKeys) {
+    if (!byTable.has(key.table)) continue;
+    const columns = key.columns.map((column) => `"${column}"`).join(", ");
+    db.exec(`CREATE UNIQUE INDEX "${key.name}" ON "${key.table}" (${columns})`);
   }
   return db;
 }
@@ -114,7 +149,7 @@ async function main() {
   const schema = new URL(url).searchParams.get("schema") ?? "public";
   process.env.DATABASE_URL = url;
 
-  const db = buildSqlite(await postgresColumns(schema));
+  const db = buildSqlite(await postgresColumns(schema), await postgresUniqueKeys(schema));
 
   const seen = new Map<string, Captured>();
   for (const line of readFileSync(file, "utf8").split("\n")) {

@@ -215,15 +215,45 @@ export const prisma = new Proxy({} as PrismaClient, {
     const value = Reflect.get(client, property, client) as unknown;
     if (typeof value !== "function") return value;
     const method = value.bind(client) as (...args: unknown[]) => unknown;
-    if (!process.env.CAPTURE_SQL_PATH || typeof property !== "string" || !RAW_METHODS.has(property)) {
-      return method;
-    }
+    if (!process.env.CAPTURE_SQL_PATH || typeof property !== "string") return method;
+    if (property === "$transaction") return capturingTransaction(method);
+    if (!RAW_METHODS.has(property)) return method;
     return (...args: unknown[]) => {
       recordSql(property, args);
       return method(...args);
     };
   },
 });
+
+/*
+ * ดักคิวรีดิบที่ยิงผ่าน tx ภายใน prisma.$transaction(async (tx) => ...) ด้วย
+ *
+ * tx เป็น client ที่ Prisma สร้างให้ ไม่ได้ผ่าน Proxy ด้านบน ถ้าไม่ห่อตรงนี้
+ * คิวรีดิบทุกประโยคในธุรกรรม (เช่น reserveNumbers, releaseNumbers) จะไม่ถูกบันทึก
+ * และด่าน check-sqlite-dialect จะรายงานว่าผ่านทั้งที่ไม่ได้ตรวจเลย
+ * ทำงานเฉพาะตอน CAPTURE_SQL_PATH ถูกตั้ง ไม่แตะเส้นทางปกติ
+ */
+function capturingTransaction(method: (...args: unknown[]) => unknown) {
+  return (first: unknown, ...rest: unknown[]) => {
+    if (typeof first !== "function") return method(first, ...rest);
+    const callback = first as (tx: object) => unknown;
+    return method((tx: object) => callback(capturingClient(tx)), ...rest);
+  };
+}
+
+function capturingClient<T extends object>(tx: T): T {
+  return new Proxy(tx, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== "function" || typeof property !== "string" || !RAW_METHODS.has(property)) return value;
+      const method = value.bind(target) as (...args: unknown[]) => unknown;
+      return (...args: unknown[]) => {
+        recordSql(property, args);
+        return method(...args);
+      };
+    },
+  });
+}
 
 /**
  * Schema ที่ client ตัวนี้ทำงานอยู่
