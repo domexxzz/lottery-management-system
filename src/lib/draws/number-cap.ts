@@ -25,15 +25,20 @@ export const ANNOUNCEMENT_FULL_LIMIT = 300;
 
 type SqlClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 
-/**
- * กันสองบิลยืนยันพร้อมกันแล้วรวมกันเกินเพดาน
+/*
+ * เคยมี lockDrawNumberCap ที่ใช้ pg_advisory_xact_lock ล็อกงวดไว้ก่อนอ่านยอด
+ * ที่ใช้ไปแล้ว แล้วจึงตัดสินใจ ซึ่งถูกต้องบน Postgres แต่ย้ายไป Cloudflare D1
+ * ไม่ได้ เพราะ SQLite ไม่มี advisory lock และ D1 ไม่มี transaction ที่ถือล็อก
+ * ข้ามคำสั่งได้ รูปแบบ "อ่าน-ตรวจ-เขียน" จึงต้องหายไปทั้งรูปแบบ
  *
- * ล็อกระดับงวดจนจบ transaction บิลของงวดเดียวกันจึงตรวจยอดทีละใบ
- * ใช้ advisory lock แทนการล็อกแถวงวด เพื่อไม่ให้ไปขวางงานอื่นที่แก้แถวงวด
+ * แทนด้วยการจองยอดในตาราง number_usage ด้วยคำสั่งเดียวที่มีเงื่อนไขเพดาน
+ * อยู่ใน WHERE (ดู reserveNumbers ใน number-usage.ts) ซึ่งอะตอมทั้งบน Postgres
+ * และบน D1 โดยไม่ต้องล็อกอะไร
+ *
+ * loadNumberUsage ด้านล่างยังอยู่และยังมีประโยชน์ แต่เปลี่ยนบทบาทเป็นการตรวจ
+ * ล่วงหน้าเพื่อบอกผู้ใช้ว่าเลขไหนเต็มก่อนเขียนอะไรลงฐานข้อมูล ไม่ใช่ตัวตัดสิน
+ * ความถูกต้องอีกแล้ว การอ่านมาเทียบเชื่อถือไม่ได้เมื่อมีคนยืนยันพร้อมกัน
  */
-export async function lockDrawNumberCap(tx: SqlClient, drawId: string): Promise<void> {
-  await tx.$queryRaw`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext(${`number-cap:${drawId}`}))) AS cap_lock`;
-}
 
 /** ยอดที่บิลใบอื่นแทงไปแล้ว เฉพาะประเภทรางวัลที่บิลนี้ใช้ คีย์ตาม dedupeKey */
 export function loadNumberUsage(

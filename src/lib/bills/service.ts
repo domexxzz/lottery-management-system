@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
-import { betStatusOf, type BetTab } from "./betting";
+import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
 import { prisma } from "@/lib/db";
 import { writeAudit } from "@/lib/audit";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -16,7 +16,8 @@ import {
   type NumberRestriction,
   type PrizeTypeRule,
 } from "./validation";
-import { loadCapOverrides, loadNumberUsage, lockDrawNumberCap } from "@/lib/draws/number-cap";
+import { loadCapOverrides, loadNumberUsage } from "@/lib/draws/number-cap";
+import { releaseNumbers, reserveNumbers } from "@/lib/draws/number-usage";
 import { assertBillEvidenceReady } from "@/lib/evidence/service";
 import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
@@ -350,7 +351,7 @@ export async function updateBillBeforeCutoff(
         agent: { select: { creditLimit: true, perNumberLimit: true } },
         items: {
           orderBy: { createdAt: "asc" },
-          include: { prizeType: { select: { name: true } } },
+          include: { prizeType: { select: { name: true, matchRule: true } } },
         },
       },
     });
@@ -414,6 +415,49 @@ export async function updateBillBeforeCutoff(
       totalStake: bill.totalStake.toFixed(2),
       items: bill.items.map(itemSnapshot),
     };
+    /*
+     * แก้รายการของบิลที่นับยอดอยู่แล้ว ต้องคืนยอดเก่าก่อนจองยอดใหม่
+     *
+     * ถ้าคืนแล้วจองใหม่ไม่ผ่านเพราะเลขเต็ม transaction จะย้อนทั้งก้อน ยอดที่
+     * คืนไปจึงกลับมาเอง ไม่ต้องจองคืนด้วยมือ
+     *
+     * บิลร่างไม่เคยจองยอด จึงไม่มีอะไรให้คืนและไม่ต้องจอง การยืนยันภายหลัง
+     * จะจองให้เอง ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบ
+     */
+    const countedBeforeEdit = bill.status !== "DRAFT";
+    if (countedBeforeEdit) {
+      await releaseNumbers(tx, {
+        drawId: bill.drawId,
+        reservations: bill.items.map((item) => ({
+          prizeTypeId: item.prizeTypeId,
+          number: normalizedNumber(item.number, item.prizeType.matchRule),
+          stake: item.stake,
+          itemCount: 1,
+          cap: null,
+        })),
+      });
+
+      const overCap = await reserveNumbers(tx, {
+        organizationId: bill.organizationId,
+        drawId: bill.drawId,
+        reservations: parsed.map((item) => {
+          const rule = rules.get(item.prizeTypeId);
+          if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
+          return {
+            prizeTypeId: item.prizeTypeId,
+            number: normalizedNumber(item.number, rule.matchRule),
+            stake: item.stake,
+            itemCount: 1,
+            cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
+          };
+        }),
+      });
+      if (overCap.length > 0) {
+        const detail = overCap.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
+        throw new ValidationError(`เลขเต็มแล้วระหว่างแก้บิล: ${detail}`);
+      }
+    }
+
     await tx.billItem.deleteMany({ where: { billId: bill.id } });
     await tx.billItem.createMany({
       data: parsed.map((item) => {
@@ -531,7 +575,7 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
             _count: { select: { results: true, settlements: true } },
           },
         },
-        items: { orderBy: { createdAt: "asc" }, include: { prizeType: { select: { name: true } } } },
+        items: { orderBy: { createdAt: "asc" }, include: { prizeType: { select: { name: true, matchRule: true } } } },
       },
     });
     if (!bill) throw new NotFoundError("ไม่พบบิล");
@@ -564,6 +608,25 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
         cancelReason: deleteReason,
       },
     });
+
+    /*
+     * คืนยอดที่บิลนี้จองไว้ เลขนั้นจึงรับเพิ่มได้ทันที
+     *
+     * คืนเฉพาะบิลที่เคยถูกนับ บิลร่างไม่เคยจองยอดจึงไม่มีอะไรให้คืน
+     * ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบและเพดานจะคุมผิด
+     */
+    if (bill.status !== "DRAFT") {
+      await releaseNumbers(tx, {
+        drawId: bill.drawId,
+        reservations: bill.items.map((item) => ({
+          prizeTypeId: item.prizeTypeId,
+          number: normalizedNumber(item.number, item.prizeType.matchRule),
+          stake: item.stake,
+          itemCount: 1,
+          cap: null,
+        })),
+      });
+    }
     await writeAudit(tx, {
       organizationId: bill.organizationId,
       actorId: actor.userId,
@@ -622,7 +685,11 @@ async function loadNumberCapInTx(
   const types = [...new Set(prizeTypeIds)];
   const overrides = await loadCapOverrides(tx, drawId, types);
   if (cap === null && overrides.size === 0) return { cap, used: new Map(), overrides };
-  await lockDrawNumberCap(tx, drawId);
+  /*
+   * ไม่ล็อกงวดอีกแล้ว ยอดที่อ่านมานี้ใช้ตรวจล่วงหน้าเพื่อให้ข้อความที่ผู้ใช้
+   * อ่านรู้เรื่องเท่านั้น ตัวตัดสินความถูกต้องคือการจองใน reserveNumbers
+   * ซึ่งตรวจเพดานในคำสั่งเดียวกับที่เขียนยอด
+   */
   return { cap, overrides, used: await loadNumberUsage(tx, drawId, { excludeBillId: billId, prizeTypeIds: types }) };
 }
 
@@ -774,6 +841,47 @@ async function confirmInTx(
       return item ? [{ prizeTypeId: item.prizeTypeId, number: item.number, reason: issue.message }] : [];
     });
     throw rejected.length > 0 ? new BillItemsRejectedError(message, rejected) : new ValidationError(message);
+  }
+
+  /*
+   * จองยอดรับของแต่ละเลข — ด่านเพดานตัวจริง
+   *
+   * validateBill ด้านบนตรวจเพดานด้วยการอ่านยอดมาเทียบ ซึ่งยังมีประโยชน์มาก
+   * เพราะบอกผู้ใช้ได้ว่าเลขไหนเต็มก่อนที่จะเขียนอะไรลงฐานข้อมูล แต่การอ่าน
+   * มาเทียบเชื่อถือไม่ได้เมื่อมีคนยืนยันพร้อมกัน เพราะทั้งสองคนอ่านยอดเดิม
+   *
+   * การจองนี้ตัดสินเพดานในคำสั่งเดียวกับที่เขียนยอด จึงไม่มีช่องให้แทรกกลางทาง
+   * ของเดิมใช้ pg_advisory_xact_lock แทน ซึ่งถูกต้องแต่ย้ายไป D1 ไม่ได้
+   *
+   * เรียกหลัง validateBill ไม่ใช่แทน เพื่อให้ผู้ใช้ได้ข้อความที่อ่านรู้เรื่อง
+   * ก่อน แล้วด่านนี้เป็นตัวรับประกันความถูกต้องในกรณีที่แข่งกันเขียนจริง
+   */
+  const reservations = bill.items.map((item) => {
+    const rule = rules.get(item.prizeTypeId);
+    if (!rule) throw new ValidationError("ประเภทรางวัลในบิลถูกปิดใช้งานไปแล้ว");
+    return {
+      prizeTypeId: item.prizeTypeId,
+      number: normalizedNumber(item.number, rule.matchRule),
+      stake: item.stake,
+      itemCount: 1,
+      // เพดานเฉพาะเลขทับเพดานทั้งงวด คีย์ของ overrides คือ dedupeKey
+      cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
+    };
+  });
+
+  const overCap = await reserveNumbers(tx, {
+    organizationId: bill.organizationId,
+    drawId: bill.drawId,
+    reservations,
+  });
+  if (overCap.length > 0) {
+    const names = overCap.map((item) => rules.get(item.prizeTypeId)?.name ?? "รางวัล");
+    const message = `เลขเต็มแล้วระหว่างยืนยัน: ${overCap.map((item, index) => `${names[index]} ${item.number}`).join(" · ")}`;
+    throw new BillItemsRejectedError(message, overCap.map((item, index) => ({
+      prizeTypeId: item.prizeTypeId,
+      number: item.number,
+      reason: `${names[index]} ${item.number} รับเต็มเพดานแล้ว`,
+    })));
   }
 
   const confirmedAt = new Date();

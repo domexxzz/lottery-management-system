@@ -267,23 +267,23 @@ model Agent {
   name String
 
   /// อัตราคอมมิชชันหวยรัฐบาล เป็นเปอร์เซ็นต์ของยอดขาย เช่น 30.0000 = 30%
-  commissionRate    Decimal  @db.Decimal(7, 4)
+  commissionRate                  Decimal   @db.Decimal(7, 4)
   /// อัตราคอมมิชชันหวยลาวและหวยลาวชุด เช่น 28.0000 = 28%
-  laoCommissionRate Decimal  @default(28.0000) @db.Decimal(7, 4)
+  laoCommissionRate               Decimal   @default(28.0000) @db.Decimal(7, 4)
   /// เวลาที่แก้อัตราคอมปกติล่าสุด (ไม่เปลี่ยนเมื่อแก้ชื่อ วงเงิน หรือโปรโมชั่น)
-  commissionRateUpdatedAt DateTime @default(now())
+  commissionRateUpdatedAt         DateTime  @default(now())
   /// โปรโมชั่นค่าคอมราย Agent ใช้เฉพาะงวดที่วันออกรางวัลอยู่ในช่วงนี้และยอดขายของงวดถึงเกณฑ์
   /// ทุกช่องเป็น null = ไม่ใช้โปรโมชั่น และกลับไปใช้อัตราปกติด้านบน
-  commissionPromotionStartsOn DateTime? @db.Date
-  commissionPromotionEndsOn   DateTime? @db.Date
-  commissionPromotionThaiMinGross Decimal? @db.Decimal(18, 2)
-  commissionPromotionLaoMinGross  Decimal? @db.Decimal(18, 2)
-  commissionPromotionThaiRate Decimal?  @db.Decimal(7, 4)
-  commissionPromotionLaoRate  Decimal?  @db.Decimal(7, 4)
+  commissionPromotionStartsOn     DateTime? @db.Date
+  commissionPromotionEndsOn       DateTime? @db.Date
+  commissionPromotionThaiMinGross Decimal?  @db.Decimal(18, 2)
+  commissionPromotionLaoMinGross  Decimal?  @db.Decimal(18, 2)
+  commissionPromotionThaiRate     Decimal?  @db.Decimal(7, 4)
+  commissionPromotionLaoRate      Decimal?  @db.Decimal(7, 4)
   /// วงเงินรวมต่อรอบ null = ไม่จำกัด
-  creditLimit       Decimal? @db.Decimal(18, 2)
+  creditLimit                     Decimal?  @db.Decimal(18, 2)
   /// วงเงินสูงสุดต่อเลขหนึ่งรายการ null = ไม่จำกัด
-  perNumberLimit    Decimal? @db.Decimal(18, 2)
+  perNumberLimit                  Decimal?  @db.Decimal(18, 2)
 
   status AgentStatus @default(ACTIVE)
 
@@ -347,6 +347,7 @@ model PrizeType {
   results           Result[]
   restrictedNumbers RestrictedNumber[]
   capOverrides      NumberCapOverride[]
+  numberUsage       NumberUsage[]
 
   @@unique([organizationId, code])
   @@map("prize_types")
@@ -393,6 +394,7 @@ model Draw {
   settlements       Settlement[]
   restrictedNumbers RestrictedNumber[]
   capOverrides      NumberCapOverride[]
+  numberUsage       NumberUsage[]
 
   @@index([organizationId, name])
   @@index([organizationId, status])
@@ -404,6 +406,49 @@ model Draw {
 }
 
 /// เพดานเฉพาะเลข ทับเพดานทั้งงวด (Draw.numberCap) ของเลขนั้นในประเภทนั้น
+/// ยอดรับสะสมต่อเลขของงวด เป็นตัวบังคับเพดานด้วยคำสั่ง SQL เดียว
+///
+/// ทำไมต้องเก็บยอดสะสมแยก ทั้งที่รวมจาก bill_items ได้
+///   กลไกเดิมล็อกงวดด้วย pg_advisory_xact_lock แล้วรวมยอดจาก bill_items
+///   แล้วจึงตัดสินใจ ซึ่งถูกต้องบน Postgres แต่ย้ายไป Cloudflare D1 ไม่ได้
+///   เพราะ SQLite ไม่มี advisory lock และ D1 ไม่มี transaction ที่ถือล็อกข้ามคำสั่ง
+///
+///   เก็บเป็นยอดสะสมทำให้จองได้ด้วย INSERT ... ON CONFLICT DO UPDATE ... WHERE
+///   คำสั่งเดียว ซึ่งอะตอมในตัวเองทั้งบน Postgres (ล็อกระดับแถว) และบน D1
+///   (เขียนทีละคำสั่งทั้งฐาน) และเร็วกว่าเดิมเพราะไม่ต้องรวมยอดทั้งงวดทุกครั้ง
+///
+///   ผลพลอยได้: เลขถูก normalize ไว้แล้วตอนเขียน SQL จึงไม่ต้องเรียงหลักเลข
+///   ด้วย unnest/string_to_array ซึ่งเป็นไวยากรณ์ที่ SQLite ไม่มี
+///
+/// ความเสี่ยงที่ต้องคุม: ยอดสะสมอาจไม่ตรงกับ bill_items ถ้ามีจุดที่แก้บิลแล้ว
+/// ลืมปรับยอด มี reconcileNumberUsage กับเทสที่เทียบสองฝั่งเป็นด่านกันเรื่องนี้
+model NumberUsage {
+  organizationId String
+
+  drawId      String
+  draw        Draw      @relation(fields: [drawId], references: [id], onDelete: Cascade)
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  /// เลขที่ normalize แล้ว รางวัลโต๊ดเรียงหลักก่อน ตรงกับ dedupeKey ฝั่งตรวจบิล
+  number String
+
+  /// ยอดรับสะสมของเลขนี้ นับเฉพาะบิลที่มีผลผูกพัน
+  usedStake Decimal @default(0) @db.Decimal(18, 2)
+  /// จำนวนรายการที่รวมอยู่ในยอดนี้ ใช้ตรวจความตรงกันกับ bill_items
+  itemCount Int     @default(0)
+
+  /// เพดานที่ใช้ตัดสินครั้งล่าสุด เขียนทับใหม่ทุกครั้งที่จอง จึงไม่เก่า
+  /// null = งวดนี้ไม่จำกัดเพดานและไม่มีเพดานเฉพาะเลข
+  capStake Decimal? @db.Decimal(18, 2)
+
+  updatedAt DateTime @updatedAt
+
+  @@id([drawId, prizeTypeId, number])
+  @@index([organizationId, drawId])
+  @@map("number_usage")
+}
+
 model NumberCapOverride {
   id             String @id @default(cuid())
   organizationId String
@@ -753,13 +798,13 @@ model Settlement {
   net        Decimal @db.Decimal(18, 2)
 
   /// อัตราคอม ณ เวลาคำนวณ — snapshot เช่นเดียวกับ payoutRateSnapshot
-  commissionRateSnapshot Decimal @db.Decimal(7, 4)
+  commissionRateSnapshot     Decimal  @db.Decimal(7, 4)
   /// อัตราคอมปกติของ Agent ณ เวลาคำนวณ ก่อนคิดโปรโมชั่น
   /// เก็บไว้เพื่อให้ตอบได้ว่าทำไมงวดนี้ได้เรตนี้ แม้ภายหลังจะแก้เรตปกติหรือลบโปรโมชั่นไปแล้ว
   /// null = แถวที่คำนวณก่อนระบบเก็บค่านี้
   commissionBaseRateSnapshot Decimal? @db.Decimal(7, 4)
   /// true = งวดนี้ยอดถึงเกณฑ์โปรโมชั่นและใช้เรตโปรโมชั่น
-  commissionPromotionApplied Boolean @default(false)
+  commissionPromotionApplied Boolean  @default(false)
 
   status SettlementStatus @default(DRAFT)
 

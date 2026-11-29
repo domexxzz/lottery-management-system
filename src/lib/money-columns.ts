@@ -35,6 +35,10 @@ export const MONEY_COLUMNS: readonly MoneyColumn[] = [
   { table: "prize_types", column: "maxStakePerItem", scale: 2, nullable: true },
   { table: "draws", column: "numberCap", scale: 2, nullable: true },
   { table: "number_cap_overrides", column: "cap", scale: 2, nullable: false },
+  // ยอดรับสะสมต่อเลข ใช้บังคับเพดาน — ต้องแปลงเป็นสตางค์เหมือนคอลัมน์เงินอื่น
+  // ไม่งั้นการเทียบ usedStake + stake <= capStake จะเทียบ float กับจำนวนเต็ม
+  { table: "number_usage", column: "usedStake", scale: 2, nullable: false },
+  { table: "number_usage", column: "capStake", scale: 2, nullable: true },
   { table: "restricted_numbers", column: "payoutRate", scale: 4, nullable: true },
   { table: "bills", column: "totalStake", scale: 2, nullable: false },
   { table: "bills", column: "totalPayout", scale: 2, nullable: false },
