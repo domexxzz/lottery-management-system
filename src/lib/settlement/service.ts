@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { writeAudit, type TxClient } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError } from "@/lib/errors";
-import { ZERO, commissionOf, itemPayout, moneyDecimal, netOf, rateDecimal, sumMoney, toMoney, toRateE4, toSatang } from "@/lib/money";
+import { ZERO, commissionOf, itemPayout, moneyDecimal, moneyDecimalOrNull, netOf, rateDecimal, sumMoney, toMoney, toRateE4, toSatang } from "@/lib/money";
 import { isWinningAny } from "@/lib/results/matching";
 import { storedResultValues } from "@/lib/results/values";
 import {
@@ -202,11 +202,12 @@ function evaluateSettlement(
     // แต่ไม่รวม BillItem ในฐานข้อมูล แต่ละรายการจึงยังเป็น Bet ID ต้นทางที่ Audit ได้ครบ
     const laoSetSelectedPrizeByItem = new Map<string, LaoSetPrizeKey>();
     if (laoSetRules) {
-      const groups = new Map<string, { unitPrice: Prisma.Decimal; quantity: number; items: typeof bill.items }>();
+      const groups = new Map<string, { unitPrice: Prisma.Decimal; quantity: number; items: (typeof bill.items)[number][] }>();
       for (const item of bill.items) {
         if (item.prizeType.code !== 201) continue;
         const quantity = Math.max(1, item.quantity);
-        const unitPrice = item.packagePrice ?? moneyDecimal(item.stake).dividedBy(quantity);
+        // packagePrice เป็น null ได้ (หวยทั่วไป) จึงถอยไปคิดจาก stake หารจำนวนชุด
+        const unitPrice = item.packagePrice === null ? moneyDecimal(item.stake).dividedBy(quantity) : moneyDecimal(item.packagePrice);
         const key = `${item.number}:${unitPrice.toFixed(2)}`;
         const group = groups.get(key) ?? { unitPrice, quantity: 0, items: [] };
         group.quantity += quantity;
@@ -244,7 +245,8 @@ function evaluateSettlement(
           // ป้องกันเรตทศนิยม เช่น 11.6667 ทำให้ 120 บาท × 2 ชุดกลายเป็น 2,800.01
           // และยังคงอ่านอัตราจ่ายจริงจาก Rulebook ในฐานข้อมูล ไม่ hardcode ยอดรางวัล
           const quantity = Math.max(1, item.quantity);
-          const unitPrice = item.packagePrice ?? moneyDecimal(item.stake).dividedBy(quantity);
+          // packagePrice เป็น null ได้ (หวยทั่วไป) จึงถอยไปคิดจาก stake หารจำนวนชุด
+        const unitPrice = item.packagePrice === null ? moneyDecimal(item.stake).dividedBy(quantity) : moneyDecimal(item.packagePrice);
           const payout = toMoney(itemPayout(unitPrice, rule.payoutRate).times(quantity));
           return { key, rule, payout };
         });
@@ -397,7 +399,14 @@ async function calculateSettlementSingle(
       // ล้างและสร้าง payout ledger ของงวดใหม่ภายใน transaction เดียวกัน
       // unique(billItemId, prizeKey) ป้องกันรายการซ้ำ และการคำนวณซ้ำให้ผลชุดเดิมเสมอ
       await tx.billItemWinningPrize.deleteMany({ where: { billItem: { billId: { in: billIds } } } });
-      if (winningPrizeRows.length > 0) await tx.billItemWinningPrize.createMany({ data: winningPrizeRows });
+      if (winningPrizeRows.length > 0) await tx.billItemWinningPrize.createMany({
+        // ledger เก็บเป็นหน่วยฐานข้อมูล แปลงที่จุดเขียนจุดเดียว
+        data: winningPrizeRows.map((row) => ({
+          ...row,
+          payoutRateSnapshot: toRateE4(row.payoutRateSnapshot),
+          payout: toSatang(row.payout),
+        })),
+      });
       for (const group of groupByAmount(winningItems, (row) => row.itemId, (row) => row.payout)) {
         await tx.billItem.updateMany({ where: { id: { in: group.ids } }, data: { isWinner: true, payout: toSatang(group.amount)} });
       }

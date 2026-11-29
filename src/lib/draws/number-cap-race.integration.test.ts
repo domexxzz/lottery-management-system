@@ -125,7 +125,8 @@ describe("เพดานต่อเลขเมื่อยืนยันพ�
 
     const outcomes = await Promise.allSettled(bills.map((billId) => confirmBill(f.actors.AGENT1, billId)));
 
-    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(3);
+    const reasons = outcomes.flatMap((o) => o.status === "rejected" ? [String((o.reason as Error).message)] : []);
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled"), reasons.join(" | ")).toHaveLength(3);
     expect((await usedOn("333")).toFixed(2)).toBe("3000.00");
   });
 });

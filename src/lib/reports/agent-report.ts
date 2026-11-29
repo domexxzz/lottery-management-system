@@ -5,7 +5,7 @@ import { databaseSchema, prisma } from "@/lib/db";
 import { ForbiddenError } from "@/lib/errors";
 import { ZERO, moneyDecimal, sumMoney } from "@/lib/money";
 import { agentPromotionOf, promotionGroupOf, promotionStatus, promotionTargetFor } from "@/lib/agents/commission";
-import { drawCommission, summarizeCommissionRates } from "@/lib/agents/commission-basis";
+import { drawCommission, settlementFactsOf, summarizeCommissionRates } from "@/lib/agents/commission-basis";
 import { listBetBills } from "@/lib/bills/service";
 import { resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { drawDay, inRange, parseDay, todayInBangkok } from "@/lib/draws/range";
@@ -65,13 +65,14 @@ export type AgentPromotionProgress = {
   drawId: string;
   drawName: string;
   cutoffAt: Date;
-  gross: Prisma.Decimal;
+  /** รับทั้งค่าจากฐานข้อมูล (สตางค์) และค่าในหน่วยบาท */
+  gross: bigint | Prisma.Decimal;
   minGross: Prisma.Decimal;
   /** ยอดที่ยังขาดอีกถึงจะได้เรตโปรโมชั่น 0 = ถึงเป้าแล้ว */
   remaining: Prisma.Decimal;
   reached: boolean;
-  promotionRate: Prisma.Decimal;
-  baseRate: Prisma.Decimal;
+  promotionRate: bigint | Prisma.Decimal;
+  baseRate: bigint | Prisma.Decimal;
 };
 
 function parseStart(value?: string) {
@@ -182,10 +183,10 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
         billCount: billRow?._count._all ?? 0,
         itemCount: itemRow?.items ?? 0,
         winnerCount: itemRow?.winners ?? 0,
-        gross: billRow?._sum.totalStake ?? ZERO,
-        payout: billRow?._sum.totalPayout ?? ZERO,
-        commission: settlement?.commission ?? null,
-        net: settlement?.net ?? null,
+        gross: moneyDecimal(moneyDecimal(billRow?._sum.totalStake)),
+        payout: moneyDecimal(moneyDecimal(billRow?._sum.totalPayout)),
+        commission: settlement?.commission === undefined || settlement?.commission === null ? null : moneyDecimal(settlement.commission),
+        net: settlement?.net === undefined || settlement?.net === null ? null : moneyDecimal(settlement.net),
         settlementStatus: settlement?.status ?? "PENDING",
       };
     });
@@ -252,8 +253,8 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
         name: prizeType?.name ?? "-",
         count: row._count._all,
         winners: winnersByPrize.get(row.prizeTypeId) ?? 0,
-        gross: row._sum.stake ?? ZERO,
-        payout: row._sum.payout ?? ZERO,
+        gross: moneyDecimal(row._sum.stake),
+        payout: moneyDecimal(row._sum.payout),
       };
     })
     .sort((a, b) => a.code - b.code);
@@ -385,10 +386,10 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
    */
   const rounds = draws.map((draw): SimpleAgentRound => {
     const bill = billsByDraw.get(draw.id);
-    const gross = bill?._sum.totalStake ?? ZERO;
+    const gross = moneyDecimal(bill?._sum.totalStake);
     const settlement = settlementByDraw.get(draw.id);
-    const payout = bill?._sum.totalPayout ?? ZERO;
-    const basis = drawCommission({ agent: agentPromotionOf(agent), lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross: moneyDecimal(gross), payout, settlement });
+    const payout = moneyDecimal(bill?._sum.totalPayout);
+    const basis = drawCommission({ agent: agentPromotionOf(agent), lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross: moneyDecimal(gross), payout: moneyDecimal(payout), settlement: settlementFactsOf(settlement) });
     return {
       drawId: draw.id,
       drawName: draw.name,
@@ -421,8 +422,8 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
         if (promotion.endsOn && day > promotion.endsOn) return [];
         const target = promotionTargetFor(agentPromotionOf(agent), promotionGroupOf(draw.lotteryType));
         if (!target) return [];
-        const gross = billsByDraw.get(draw.id)?._sum.totalStake ?? ZERO;
-        const remaining = target.minGross.minus(gross);
+        const gross = moneyDecimal(billsByDraw.get(draw.id)?._sum.totalStake);
+        const remaining = target.minGross.minus(moneyDecimal(gross));
         return [{
           drawId: draw.id,
           drawName: draw.name,

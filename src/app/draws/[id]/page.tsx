@@ -31,7 +31,7 @@ import { prisma } from "@/lib/db";
 import { DRAW_DISPLAY_STATUS_LABEL, getDrawDisplayStatus } from "@/lib/draws/display-status";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import "./draw-detail.css";
-import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal, rateDecimalOrNull } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 

@@ -213,8 +213,8 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
       SELECT b."drawId",
              COUNT(*)::int AS "billCount",
              COUNT(DISTINCT b."agentId")::int AS "agentCount",
-             COALESCE(SUM(b."totalStake"), 0) AS gross,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
@@ -222,8 +222,8 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
       GROUP BY b."drawId"
     ), settlement_agg AS (
       SELECT s."drawId", COUNT(*)::int AS "settlementCount",
-             COALESCE(SUM(s.commission), 0) AS commission,
-             COALESCE(SUM(s.net), 0) AS net
+             COALESCE(SUM((s.commission::numeric / 100)), 0) AS commission,
+             COALESCE(SUM((s.net::numeric / 100)), 0) AS net
       FROM ${table("settlements")} s
       WHERE s."organizationId" = ${actor.organizationId}
         AND s."drawId" IN (${Prisma.join(ids)})
@@ -275,15 +275,15 @@ async function agentsOf(actor: Actor, scope: ReportScope): Promise<{ rows: Agent
   }[]>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."agentId", COUNT(*)::int AS "billCount",
-             COALESCE(SUM(b."totalStake"), 0) AS gross,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
         AND ${billScopeSql(actor, scope)}
       GROUP BY b."agentId"
     ), settlement_agg AS (
-      SELECT s."agentId", COALESCE(SUM(s.commission), 0) AS commission, COALESCE(SUM(s.net), 0) AS net
+      SELECT s."agentId", COALESCE(SUM((s.commission::numeric / 100)), 0) AS commission, COALESCE(SUM((s.net::numeric / 100)), 0) AS net
       FROM ${table("settlements")} s
       WHERE s."organizationId" = ${actor.organizationId} AND ${settlementFilter}
       GROUP BY s."agentId"
@@ -320,9 +320,9 @@ async function prizesOf(actor: Actor, scope: ReportScope): Promise<PrizeMoney[]>
     SELECT pt.code, pt.name,
            COUNT(i.id)::int AS "itemCount",
            COUNT(i.id) FILTER (WHERE i."isWinner")::int AS "winnerCount",
-           COALESCE(SUM(i.stake), 0) AS gross,
-           COALESCE(SUM(i.stake) FILTER (WHERE d.status::text IN ('SETTLED', 'CLOSED')), 0) AS "settledGross",
-           COALESCE(SUM(i.payout), 0) AS payout
+           COALESCE(SUM((i.stake::numeric / 100)), 0) AS gross,
+           COALESCE(SUM((i.stake::numeric / 100)) FILTER (WHERE d.status::text IN ('SETTLED', 'CLOSED')), 0) AS "settledGross",
+           COALESCE(SUM((i.payout::numeric / 100)), 0) AS payout
     FROM ${table("bills")} b
     JOIN ${table("draws")} d ON d.id = b."drawId"
     JOIN ${table("bill_items")} i ON i."billId" = b.id
@@ -339,10 +339,10 @@ async function prizesOf(actor: Actor, scope: ReportScope): Promise<PrizeMoney[]>
 async function winnersOf(actor: Actor, scope: ReportScope): Promise<WinnerSummary> {
   const [totals, top] = await Promise.all([
     prisma.$queryRaw<{ billCount: number; itemCount: number; customerCount: number; payout: Prisma.Decimal }[]>(Prisma.sql`
-      SELECT COUNT(DISTINCT b.id) FILTER (WHERE b."totalPayout" > 0)::int AS "billCount",
+      SELECT COUNT(DISTINCT b.id) FILTER (WHERE (b."totalPayout"::numeric / 100) > 0)::int AS "billCount",
              COUNT(i.id) FILTER (WHERE i."isWinner")::int AS "itemCount",
-             COUNT(DISTINCT (b."agentId", LOWER(BTRIM(b.title)))) FILTER (WHERE b."totalPayout" > 0)::int AS "customerCount",
-             COALESCE(SUM(i.payout) FILTER (WHERE i."isWinner"), 0) AS payout
+             COUNT(DISTINCT (b."agentId", LOWER(BTRIM(b.title)))) FILTER (WHERE (b."totalPayout"::numeric / 100) > 0)::int AS "customerCount",
+             COALESCE(SUM((i.payout::numeric / 100)) FILTER (WHERE i."isWinner"), 0) AS payout
       FROM ${table("bills")} b
       JOIN ${table("bill_items")} i ON i."billId" = b.id
       WHERE b."organizationId" = ${actor.organizationId}

@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { sanitizeLabel } from "./sanitize";
-import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, moneyText, rateDecimal, rateDecimalOrNull } from "@/lib/money";
 
 // จำกัดข้อมูลรายละเอียดต่อหมวดเพื่อไม่ให้ prompt ล้น context window
 // ข้อมูลสรุปและจำนวนรวมยังครอบคลุมทั้งฐานข้อมูลเสมอ ผู้ใช้ถามเจาะจงต่อได้
@@ -294,13 +294,13 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
       draws: drawGroups.map((row) => ({ status: row.status, count: row._count._all })),
       bills: billGroups.map((row) => ({ status: row.status, count: row._count._all })),
       attachments: attachmentGroups.map((row) => ({ type: row.type, status: row.status, count: row._count._all })),
-      payments: paymentGroups.map((row) => ({ status: row.verificationStatus, count: row._count._all, amount: Number(row._sum.amount ?? 0).toFixed(2) })),
+      payments: paymentGroups.map((row) => ({ status: row.verificationStatus, count: row._count._all, amount: moneyText(row._sum.amount) })),
       results: resultGroups.map((row) => ({ status: row.status, count: row._count._all })),
-      settlements: settlementGroups.map((row) => ({ status: row.status, count: row._count._all, gross: Number(row._sum.gross ?? 0).toFixed(2), payout: Number(row._sum.payout ?? 0).toFixed(2), commission: Number(row._sum.commission ?? 0).toFixed(2), net: Number(row._sum.net ?? 0).toFixed(2) })),
+      settlements: settlementGroups.map((row) => ({ status: row.status, count: row._count._all, gross: moneyText(row._sum.gross), payout: moneyText(row._sum.payout), commission: moneyText(row._sum.commission), net: moneyText(row._sum.net) })),
       audit: auditGroups.map((row) => ({ action: row.action, count: row._count._all })),
       ownerChat: { conversations: conversationCount, messages: messageCount },
     },
-    rulebook: prizeTypes.map((row) => ({ code: row.code, name: sanitizeLabel(row.name), digits: row.digits, resultDigits: row.resultDigits ?? row.digits, matchRule: row.matchRule, payoutRate: rateDecimal(row.payoutRate).toFixed(4), maxStakePerItem: moneyDecimal(row.maxStakePerItem)?.toFixed(2) ?? null, isActive: row.isActive })),
+    rulebook: prizeTypes.map((row) => ({ code: row.code, name: sanitizeLabel(row.name), digits: row.digits, resultDigits: row.resultDigits ?? row.digits, matchRule: row.matchRule, payoutRate: rateDecimal(row.payoutRate).toFixed(4), maxStakePerItem: moneyDecimalOrNull(row.maxStakePerItem)?.toFixed(2) ?? null, isActive: row.isActive })),
     directory: {
       /*
        * ส่งเงื่อนไขโปรโมชั่นไปด้วย ไม่ใช่แค่เรตปกติ
@@ -314,15 +314,15 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
         status: row.status,
         commissionRate: rateDecimal(row.commissionRate).toFixed(4),
         laoCommissionRate: rateDecimal(row.laoCommissionRate).toFixed(4),
-        creditLimit: moneyDecimal(row.creditLimit)?.toFixed(2) ?? null,
-        perNumberLimit: moneyDecimal(row.perNumberLimit)?.toFixed(2) ?? null,
+        creditLimit: moneyDecimalOrNull(row.creditLimit)?.toFixed(2) ?? null,
+        perNumberLimit: moneyDecimalOrNull(row.perNumberLimit)?.toFixed(2) ?? null,
         commissionPromotion: row.commissionPromotionStartsOn && row.commissionPromotionEndsOn ? {
           startsOn: row.commissionPromotionStartsOn.toISOString().slice(0, 10),
           endsOn: row.commissionPromotionEndsOn.toISOString().slice(0, 10),
-          thaiMinGrossPerDraw: moneyDecimal(row.commissionPromotionThaiMinGross)?.toFixed(2) ?? null,
-          thaiRate: rateDecimal(row.commissionPromotionThaiRate)?.toFixed(4) ?? null,
-          laoMinGrossPerDraw: moneyDecimal(row.commissionPromotionLaoMinGross)?.toFixed(2) ?? null,
-          laoRate: rateDecimal(row.commissionPromotionLaoRate)?.toFixed(4) ?? null,
+          thaiMinGrossPerDraw: moneyDecimalOrNull(row.commissionPromotionThaiMinGross)?.toFixed(2) ?? null,
+          thaiRate: rateDecimalOrNull(row.commissionPromotionThaiRate)?.toFixed(4) ?? null,
+          laoMinGrossPerDraw: moneyDecimalOrNull(row.commissionPromotionLaoMinGross)?.toFixed(2) ?? null,
+          laoRate: rateDecimalOrNull(row.commissionPromotionLaoRate)?.toFixed(4) ?? null,
           note: "เกณฑ์คิดจากยอดขายของแต่ละงวดแยกกัน ไม่ใช่ยอดสะสมข้ามงวด",
         } : null,
       })),
@@ -333,7 +333,7 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
       users: users.map((row) => ({ login: row.login, displayName: sanitizeLabel(row.displayName), role: row.role, status: row.status, mustChangePassword: row.mustChangePassword, lastLoginAt: iso(row.lastLoginAt), createdAt: row.createdAt.toISOString() })),
       bills: bills.map((bill) => ({ billNumber: visibleBillNumber(bill.drawSequence), customerReference: sanitizeLabel(bill.title), status: bill.status, draw: sanitizeLabel(bill.draw.name), agent: `${bill.agent.code} · ${sanitizeLabel(bill.agent.name)}`, createdBy: sanitizeLabel(bill.createdBy.displayName), totalStake: moneyDecimal(bill.totalStake).toFixed(2), totalPayout: moneyDecimal(bill.totalPayout).toFixed(2), confirmedAt: iso(bill.confirmedAt), cancelledAt: iso(bill.cancelledAt), cancelReason: sanitizeLabel(bill.cancelReason), cancelRequestedAt: iso(bill.cancelRequestedAt), cancelRequestReason: sanitizeLabel(bill.cancelRequestReason), createdAt: bill.createdAt.toISOString(), items: bill.items.map((item) => ({ prizeType: sanitizeLabel(item.prizeType.name), number: item.number, stake: moneyDecimal(item.stake).toFixed(2), payoutRate: rateDecimal(item.payoutRateSnapshot).toFixed(4), isWinner: item.isWinner, payout: moneyDecimal(item.payout).toFixed(2) })) })),
       results: results.map((row) => ({ draw: sanitizeLabel(row.draw.name), prizeType: sanitizeLabel(row.prizeType.name), value: row.value, version: row.version, status: row.status, maker: sanitizeLabel(row.maker.displayName), checker: sanitizeLabel(row.checker?.displayName), enteredAt: row.enteredAt.toISOString(), checkedAt: iso(row.checkedAt), rejectReason: sanitizeLabel(row.rejectReason) })),
-      settlements: settlements.map((row) => ({ draw: sanitizeLabel(row.draw.name), agent: `${row.agent.code} · ${sanitizeLabel(row.agent.name)}`, gross: moneyDecimal(row.gross).toFixed(2), payout: moneyDecimal(row.payout).toFixed(2), commission: moneyDecimal(row.commission).toFixed(2), net: moneyDecimal(row.net).toFixed(2), commissionRate: rateDecimal(row.commissionRateSnapshot).toFixed(4), baseCommissionRate: rateDecimal(row.commissionBaseRateSnapshot)?.toFixed(4) ?? null, promotionApplied: row.commissionPromotionApplied, status: row.status, calculatedAt: row.calculatedAt.toISOString(), reconciledBy: sanitizeLabel(row.reconciledBy?.displayName), reconciledAt: iso(row.reconciledAt), approvedBy: sanitizeLabel(row.approvedBy?.displayName), approvedAt: iso(row.approvedAt) })),
+      settlements: settlements.map((row) => ({ draw: sanitizeLabel(row.draw.name), agent: `${row.agent.code} · ${sanitizeLabel(row.agent.name)}`, gross: moneyDecimal(row.gross).toFixed(2), payout: moneyDecimal(row.payout).toFixed(2), commission: moneyDecimal(row.commission).toFixed(2), net: moneyDecimal(row.net).toFixed(2), commissionRate: rateDecimal(row.commissionRateSnapshot).toFixed(4), baseCommissionRate: rateDecimalOrNull(row.commissionBaseRateSnapshot)?.toFixed(4) ?? null, promotionApplied: row.commissionPromotionApplied, status: row.status, calculatedAt: row.calculatedAt.toISOString(), reconciledBy: sanitizeLabel(row.reconciledBy?.displayName), reconciledAt: iso(row.reconciledAt), approvedBy: sanitizeLabel(row.approvedBy?.displayName), approvedAt: iso(row.approvedAt) })),
       evidence: evidence.map((row) => ({ billNumber: visibleBillNumber(row.bill.drawSequence), customerReference: sanitizeLabel(row.bill.title), type: row.type, originalName: sanitizeLabel(row.originalName), mimeType: row.mimeType, fileSize: row.fileSize, status: row.status, uploadedBy: sanitizeLabel(row.uploadedBy.displayName), verifiedBy: sanitizeLabel(row.verifiedBy?.displayName), verifiedAt: iso(row.verifiedAt), rejectionReason: sanitizeLabel(row.rejectionReason), createdAt: row.createdAt.toISOString() })),
       payments: payments.map((row) => ({ billNumber: visibleBillNumber(row.bill.drawSequence), customerReference: sanitizeLabel(row.bill.title), amount: moneyDecimal(row.amount).toFixed(2), paidAt: row.paidAt.toISOString(), paymentMethod: sanitizeLabel(row.paymentMethod), bankName: sanitizeLabel(row.bankName), status: row.verificationStatus, verifiedBy: sanitizeLabel(row.verifiedBy?.displayName), verifiedAt: iso(row.verifiedAt), rejectionReason: sanitizeLabel(row.rejectionReason), createdAt: row.createdAt.toISOString() })),
       audit: audits.map((row) => ({ action: row.action, entityType: sanitizeLabel(row.entityType), entityId: row.entityId, actor: sanitizeLabel(row.actor?.displayName), actorRole: row.actor?.role ?? null, reason: sanitizeLabel(row.reason), createdAt: row.createdAt.toISOString() })),

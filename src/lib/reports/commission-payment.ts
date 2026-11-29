@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/db";
@@ -75,7 +76,7 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         ? tx.settlement.aggregate({ where: { organizationId: actor.organizationId, agentId: agent.id, drawId: { in: laoIds } }, _sum: { commission: true } })
         : Promise.resolve({ _sum: { commission: null } }),
     ]);
-    const totalCommission = Math.round(number(overall._sum.commission) * 100) / 100;
+    const totalCommission = Math.round(number(moneyDecimal(overall._sum.commission)) * 100) / 100;
     if (overall._count._all === 0) throw new ValidationError("Agent คนนี้ยังไม่มี Settlement ที่คำนวณแล้วในเดือนที่เลือก");
 
     const key = { organizationId_agentId_periodMonth: { organizationId: actor.organizationId, agentId: agent.id, periodMonth } };
@@ -87,8 +88,8 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         organizationId: actor.organizationId,
         agentId: agent.id,
         periodMonth,
-        thaiCommissionSnapshot: number(thai._sum.commission),
-        laoCommissionSnapshot: number(lao._sum.commission),
+        thaiCommissionSnapshot: number(moneyDecimal(thai._sum.commission)),
+        laoCommissionSnapshot: number(moneyDecimal(lao._sum.commission)),
         totalCommissionSnapshot: totalCommission,
         settlementCountSnapshot: overall._count._all,
         paidAt: now,
@@ -96,8 +97,8 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         note,
       },
       update: {
-        thaiCommissionSnapshot: number(thai._sum.commission),
-        laoCommissionSnapshot: number(lao._sum.commission),
+        thaiCommissionSnapshot: number(moneyDecimal(thai._sum.commission)),
+        laoCommissionSnapshot: number(moneyDecimal(lao._sum.commission)),
         totalCommissionSnapshot: totalCommission,
         settlementCountSnapshot: overall._count._all,
         paidAt: now,

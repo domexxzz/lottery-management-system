@@ -45,37 +45,22 @@ function decimalColumnsFromSchema(): MoneyColumn[] {
 
 const key = (column: MoneyColumn) => `${column.table}.${column.column}`;
 
-describe("MONEY_COLUMNS ตรงกับ schema", () => {
-  test("ไม่มีคอลัมน์เงินใน schema ที่หายไปจากรายการ", () => {
-    const fromSchema = decimalColumnsFromSchema().map(key).sort();
-    const listed = MONEY_COLUMNS.map(key).sort();
-
-    const missing = fromSchema.filter((name) => !listed.includes(name));
-    expect(missing, "เพิ่มคอลัมน์เหล่านี้ใน src/lib/money-columns.ts").toEqual([]);
+describe("ห้ามมีคอลัมน์เงินเป็น Decimal อีก", () => {
+  /*
+   * คอลัมน์เงินและอัตราทั้ง 33 ตัวถูกแปลงเป็นจำนวนเต็มแล้ว ข้อบังคับจึงเปลี่ยน
+   * จาก "รายการต้องตรงกับ schema" เป็น "ต้องไม่มี Decimal เหลืออยู่"
+   *
+   * ถ้าวันหนึ่งมีคนเพิ่มคอลัมน์เงินใหม่เป็น Decimal เพราะคุ้นมือ คอลัมน์นั้นจะ
+   * กลายเป็น float บน Cloudflare D1 โดยไม่มีอะไรฟ้อง และความคลาดเคลื่อนจะ
+   * สะสมใน SUM เทสนี้อ่าน schema ใหม่ทุกครั้ง จึงจับได้ก่อนขึ้น production
+   */
+  test("schema ไม่มีคอลัมน์ Decimal เหลืออยู่เลย", () => {
+    const remaining = decimalColumnsFromSchema().map(key);
+    expect(remaining, "คอลัมน์เหล่านี้ต้องเป็น BigInt หน่วยสตางค์หรือหน่วยหนึ่งในหมื่น").toEqual([]);
   });
 
-  test("ไม่มีคอลัมน์ในรายการที่ไม่มีอยู่จริงใน schema แล้ว", () => {
-    const fromSchema = decimalColumnsFromSchema().map(key).sort();
-    const listed = MONEY_COLUMNS.map(key).sort();
-
-    const stale = listed.filter((name) => !fromSchema.includes(name));
-    expect(stale, "ลบคอลัมน์เหล่านี้ออกจาก src/lib/money-columns.ts").toEqual([]);
-  });
-
-  test("จำนวนทศนิยมและการเป็นค่าว่างได้ตรงกับ schema ทุกคอลัมน์", () => {
-    const fromSchema = new Map(decimalColumnsFromSchema().map((column) => [key(column), column]));
-
-    for (const listed of MONEY_COLUMNS) {
-      const actual = fromSchema.get(key(listed));
-      expect(actual, key(listed)).toBeDefined();
-      expect({ scale: listed.scale, nullable: listed.nullable }, key(listed))
-        .toEqual({ scale: actual!.scale, nullable: actual!.nullable });
-    }
-  });
-
-  test("schema ใช้ทศนิยมแค่ 2 หรือ 4 ตำแหน่ง ซึ่งเป็นสมมติฐานของตัวคูณ", () => {
-    const scales = [...new Set(decimalColumnsFromSchema().map((column) => column.scale))].sort();
-    expect(scales).toEqual([2, 4]);
+  test("บัญชีคอลัมน์ที่รอแปลงว่าง ซึ่งตรงกับ schema", () => {
+    expect(MONEY_COLUMNS.map(key)).toEqual(decimalColumnsFromSchema().map(key));
   });
 });
 

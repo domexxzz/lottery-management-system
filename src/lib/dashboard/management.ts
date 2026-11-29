@@ -296,10 +296,10 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
       return {
         id: draw.id,
         label: `${reportCategoryLabel(draw.category)} · ${dashboardDrawLabel(draw)}`,
-        gross: sums.reduce((sum, row) => sum + num(row?.gross), 0),
-        payout: sums.reduce((sum, row) => sum + num(row?.payout), 0),
-        commission: sums.reduce((sum, row) => sum + num(row?.commission), 0),
-        net: sums.reduce((sum, row) => sum + num(row?.net), 0),
+        gross: sums.reduce((sum, row) => sum + num(moneyDecimal(row?.gross)), 0),
+        payout: sums.reduce((sum, row) => sum + num(moneyDecimal(row?.payout)), 0),
+        commission: sums.reduce((sum, row) => sum + num(moneyDecimal(row?.commission)), 0),
+        net: sums.reduce((sum, row) => sum + num(moneyDecimal(row?.net)), 0),
       };
     })
     .filter((row) => row.gross !== 0 || row.payout !== 0 || row.commission !== 0 || row.net !== 0)

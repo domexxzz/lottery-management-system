@@ -1,5 +1,5 @@
 import type { LotteryType, Prisma } from "@prisma/client";
-import { ZERO, commissionOf, moneyDecimal, rateDecimal } from "@/lib/money";
+import { ZERO, commissionOf, moneyDecimal, rateDecimal, rateDecimalOrNull } from "@/lib/money";
 import {
   commissionDecision,
   commissionRateForLottery,
@@ -133,7 +133,7 @@ export function settlementFactsOf(row: {
   return {
     commission: moneyDecimal(row.commission),
     commissionRateSnapshot: rateDecimal(row.commissionRateSnapshot),
-    commissionBaseRateSnapshot: row.commissionBaseRateSnapshot === null ? null : rateDecimal(row.commissionBaseRateSnapshot),
+    commissionBaseRateSnapshot: row.commissionBaseRateSnapshot === null ? null : rateDecimalOrNull(row.commissionBaseRateSnapshot),
     commissionPromotionApplied: row.commissionPromotionApplied,
   };
 }

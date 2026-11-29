@@ -93,7 +93,7 @@ async function checkBillItems() {
         itemPayout(moneyDecimal(item.stake), rateDecimal(item.payoutRateSnapshot)),
         itemPayoutSatang(toSatang(moneyDecimal(item.stake)), toRateE4(rateDecimal(item.payoutRateSnapshot))),
         // payout ที่เก็บไว้เป็นศูนย์เมื่อไม่ถูกรางวัล จึงเทียบเฉพาะแถวที่ถูก
-        item.isWinner && !isGroupPriced ? item.payout : undefined,
+        item.isWinner && !isGroupPriced ? moneyDecimal(item.payout) : undefined,
       );
     }
 
@@ -107,7 +107,7 @@ async function checkBills() {
     select: { id: true, totalStake: true, items: { select: { stake: true } } },
   });
   for (const bill of bills) {
-    const stakes = bill.items.map((item) => item.stake);
+    const stakes = bill.items.map((item) => moneyDecimal(item.stake));
     compare(
       "bill.totalStake",
       bill.id,

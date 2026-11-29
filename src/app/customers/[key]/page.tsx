@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { BillStatus, Prisma } from "@prisma/client";
@@ -86,17 +87,17 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
     prizeTypeIds.length ? prisma.prizeType.findMany({ where: { ...orgScope(actor), id: { in: prizeTypeIds } }, select: { id: true, code: true, name: true } }) : [],
   ]);
 
-  const gross = Number(billTotals._sum.totalStake ?? 0);
-  const payout = Number(billTotals._sum.totalPayout ?? 0);
+  const gross = moneyDecimal(billTotals._sum.totalStake).toNumber();
+  const payout = moneyDecimal(billTotals._sum.totalPayout).toNumber();
   const billCount = billTotals._count._all;
   const itemCount = itemTotals._count._all;
   const averageBill = billCount > 0 ? gross / billCount : 0;
   const drawById = new Map(draws.map((draw) => [draw.id, draw]));
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
   const prizeById = new Map(prizeTypes.map((prize) => [prize.id, prize]));
-  const drawRows = drawGroups.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: Number(row._sum.totalStake ?? 0), payout: Number(row._sum.totalPayout ?? 0) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
-  const agentRows = agentGroups.map((row) => ({ agent: agentById.get(row.agentId), bills: row._count._all, gross: Number(row._sum.totalStake ?? 0) })).filter((row) => row.agent).sort((a, b) => b.gross - a.gross);
-  const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: Number(row._sum.stake ?? 0), payout: Number(row._sum.payout ?? 0) })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
+  const drawRows = drawGroups.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber() })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  const agentRows = agentGroups.map((row) => ({ agent: agentById.get(row.agentId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber() })).filter((row) => row.agent).sort((a, b) => b.gross - a.gross);
+  const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: moneyDecimal(row._sum.stake).toNumber(), payout: moneyDecimal(row._sum.payout).toNumber() })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
   const maxPrizeStake = Math.max(...topPrizes.map((row) => row.stake), 1);
   const initials = customerName.replace(/^ลูกค้า\s*/u, "").split(/\s+/u).map((part) => part[0]).join("").slice(0, 2) || "ล";
   const winRate = billCount > 0 ? winningBills / billCount * 100 : 0;
@@ -126,7 +127,7 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
     <section className="customer-insight-grid">
       <article className="customer-panel"><header><div><p>Purchase History</p><h2>พฤติกรรมแยกตามงวด</h2></div><span>{drawRows.length} งวด</span></header><div className="customer-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดซื้อ</th><th className="num">รับรางวัล</th></tr></thead><tbody>{drawRows.map((row) => <tr key={row.draw!.id}><td><Link href={`/draws/${row.draw!.id}`}>{row.draw!.name}</Link><small>{DATE_TIME.format(row.draw!.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className={`num ${row.payout > 0 ? "payout" : ""}`}>{MONEY.format(row.payout)}</td></tr>)}</tbody></table></div></article>
       <article className="customer-panel"><header><div><p>Product Preference</p><h2>ประเภทรางวัลที่ซื้อบ่อย</h2></div><span>Top 5</span></header>{topPrizes.length === 0 ? <p className="customer-empty">ยังไม่มีข้อมูล</p> : <div className="customer-prize-list">{topPrizes.map((row, index) => <div key={row.prize!.id}><b>{index + 1}</b><div><strong>{row.prize!.code}. {row.prize!.name}</strong><span><i style={{ width: `${row.stake / maxPrizeStake * 100}%` }} /></span><small>{row.count} รายการ · รับรางวัล {MONEY.format(row.payout)}</small></div><em>{MONEY.format(row.stake)}</em></div>)}</div>}</article>
-      <article className="customer-panel number-panel"><header><div><p>Number Preference</p><h2>เลขที่ซื้อบ่อย</h2></div><span>Top 5</span></header>{numberGroups.length === 0 ? <p className="customer-empty">ยังไม่มีข้อมูล</p> : <div className="customer-number-list">{numberGroups.map((row, index) => <div key={row.number}><b>{index + 1}</b><strong>{row.number}</strong><span>{row._count._all} ครั้ง</span><em>{MONEY.format(Number(row._sum.stake ?? 0))} บาท</em></div>)}</div>}</article>
+      <article className="customer-panel number-panel"><header><div><p>Number Preference</p><h2>เลขที่ซื้อบ่อย</h2></div><span>Top 5</span></header>{numberGroups.length === 0 ? <p className="customer-empty">ยังไม่มีข้อมูล</p> : <div className="customer-number-list">{numberGroups.map((row, index) => <div key={row.number}><b>{index + 1}</b><strong>{row.number}</strong><span>{row._count._all} ครั้ง</span><em>{MONEY.format(moneyDecimal(row._sum.stake).toNumber())} บาท</em></div>)}</div>}</article>
       {actor.role !== "AGENT" && <article className="customer-panel agent-touchpoint-panel"><header><div><p>Agent Relationship</p><h2>Agent ที่รับบิล</h2></div><span>{agentRows.length} คน</span></header><div className="customer-agent-list">{agentRows.map((row) => actor.role === "OWNER" ? <Link key={row.agent!.id} href={`/agents/${row.agent!.id}`}><span>{row.agent!.code.slice(0, 2)}</span><div><strong>{row.agent!.code} · {row.agent!.name}</strong><small>{row.bills} บิล · ดูโปรไฟล์ Agent →</small></div><em>{MONEY.format(row.gross)}</em></Link> : <div className="customer-agent-row" key={row.agent!.id}><span>{row.agent!.code.slice(0, 2)}</span><div><strong>{row.agent!.code} · {row.agent!.name}</strong><small>{row.bills} บิล</small></div><em>{MONEY.format(row.gross)}</em></div>)}</div></article>}
     </section>
 

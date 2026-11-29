@@ -11,11 +11,11 @@ import { BET_STATUS_LABEL, betStatusOf } from "@/lib/bills/betting";
 import { customerProfileKey } from "@/lib/customers/profile-key";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
 import { AgentProfileFilter } from "./AgentProfileFilter";
-import { drawCommission, summarizeCommissionRates, type DrawCommission } from "@/lib/agents/commission-basis";
+import { drawCommission, settlementFactsOf, summarizeCommissionRates, type DrawCommission } from "@/lib/agents/commission-basis";
 import { CommissionRateNote } from "@/components/CommissionRateNote";
 import { drawDay } from "@/lib/draws/range";
 import "./profile.css";
-import { rateDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -94,8 +94,8 @@ export default async function AgentProfilePage({
     prisma.settlement.findMany({ where: settlementWhere, select: { drawId: true, gross: true, payout: true, commission: true, net: true, status: true, calculatedAt: true, commissionRateSnapshot: true, commissionBaseRateSnapshot: true, commissionPromotionApplied: true } }),
   ]);
 
-  const gross = Number(billTotals._sum.totalStake ?? 0);
-  const payout = Number(billTotals._sum.totalPayout ?? 0);
+  const gross = moneyDecimal(billTotals._sum.totalStake).toNumber();
+  const payout = moneyDecimal(billTotals._sum.totalPayout).toNumber();
   const billCount = billTotals._count._all;
   const itemCount = itemTotals._count._all;
   const winnerCount = new Set(winningCustomers.map((bill) => bill.title.trim().toLocaleLowerCase("th-TH"))).size;
@@ -120,13 +120,13 @@ export default async function AgentProfilePage({
       drawDay: draw ? drawDay(draw) : "",
       gross: new Prisma.Decimal(drawGross),
       payout: new Prisma.Decimal(drawPayout),
-      settlement,
+      settlement: settlementFactsOf(settlement),
     });
     const amount = Number(basis.commission);
     const drawNet = drawGross - amount;
     return { commission: amount, basis, estimated: basis.estimated, net: drawNet, payout: drawPayout, profit: drawNet - drawPayout };
   };
-  const performanceRows = billsByDraw.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: Number(row._sum.totalStake ?? 0), payout: Number(row._sum.totalPayout ?? 0), settlement: settlementByDraw.get(row.drawId), money: moneyOf(row.drawId, Number(row._sum.totalStake ?? 0), Number(row._sum.totalPayout ?? 0)) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  const performanceRows = billsByDraw.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber(), settlement: settlementByDraw.get(row.drawId), money: moneyOf(row.drawId, moneyDecimal(row._sum.totalStake).toNumber(), moneyDecimal(row._sum.totalPayout).toNumber()) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
   // ยอดรวมของทุกงวดในขอบเขตที่เลือก: ยอดสุทธิ = ยอดขาย − ค่าคอม · กำไร/ขาดทุน = ยอดสุทธิ − จ่ายรางวัล
   const thaiRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType === "THAI_GOVERNMENT").map((row) => row.money.basis));
   const laoRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType !== "THAI_GOVERNMENT").map((row) => row.money.basis));
@@ -144,7 +144,7 @@ export default async function AgentProfilePage({
   const prizeTypeIds = prizeGroups.map((row) => row.prizeTypeId);
   const prizeTypes = prizeTypeIds.length ? await prisma.prizeType.findMany({ where: { ...scope, id: { in: prizeTypeIds } }, select: { id: true, code: true, name: true } }) : [];
   const prizeById = new Map(prizeTypes.map((row) => [row.id, row]));
-  const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: Number(row._sum.stake ?? 0), payout: Number(row._sum.payout ?? 0) })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
+  const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: moneyDecimal(row._sum.stake).toNumber(), payout: moneyDecimal(row._sum.payout).toNumber() })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
   const maxPrizeStake = Math.max(...topPrizes.map((row) => row.stake), 1);
   const selectedLabel = selectedDraw?.name ?? "ข้อมูลทั้งหมด";
   const billPageCount = Math.max(Math.ceil(billCount / billPageSize), 1);

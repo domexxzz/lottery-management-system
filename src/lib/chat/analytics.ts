@@ -156,8 +156,8 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
   }
 
   const totals = await prisma.$queryRaw<{ stake: unknown; max_payout: unknown }[]>`
-    SELECT COALESCE(SUM(bi."stake"), 0) AS stake,
-           COALESCE(SUM(bi."stake" * bi."payoutRateSnapshot"), 0) AS max_payout
+    SELECT COALESCE(SUM((bi."stake"::numeric / 100)), 0) AS stake,
+           COALESCE(SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)), 0) AS max_payout
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     WHERE bi."organizationId" = ${actor.organizationId}
@@ -177,8 +177,8 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     SELECT bi."number" AS number,
            pt."name" AS prize_type,
            COUNT(*) AS item_count,
-           SUM(bi."stake") AS stake,
-           SUM(bi."stake" * bi."payoutRateSnapshot") AS payout_if_wins
+           SUM((bi."stake"::numeric / 100)) AS stake,
+           SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)) AS payout_if_wins
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -246,7 +246,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
     FROM (
       SELECT b."title" AS title,
              COUNT(*) AS bills,
-             SUM(b."totalStake") AS spend
+             SUM((b."totalStake"::numeric / 100)) AS spend
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
@@ -286,9 +286,9 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
     SELECT b."title" AS customer_reference,
            COUNT(DISTINCT b."id") AS bills,
            COUNT(DISTINCT b."drawId") AS draws_played,
-           SUM(b."totalStake") AS total_spend,
-           AVG(b."totalStake") AS average_bill,
-           SUM(b."totalPayout") AS total_won,
+           SUM((b."totalStake"::numeric / 100)) AS total_spend,
+           AVG((b."totalStake"::numeric / 100)) AS average_bill,
+           SUM((b."totalPayout"::numeric / 100)) AS total_won,
            (
              SELECT d2."name"
              FROM ${table("bills")} b2
@@ -338,7 +338,7 @@ async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
     SELECT d."name" AS draw_name,
            d."cutoffAt" AS cutoff_at,
            COUNT(b."id") AS bills,
-           COALESCE(SUM(b."totalStake"), 0) AS sales
+           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"

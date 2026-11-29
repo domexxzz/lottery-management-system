@@ -17,14 +17,14 @@ import { laoSetPackageLabel } from "@/lib/lao/rules";
 type SlipItem = {
   id: string;
   number: string;
-  stake: Prisma.Decimal;
-  packagePrice: Prisma.Decimal | null;
+  stake: bigint | Prisma.Decimal;
+  packagePrice: bigint | Prisma.Decimal | null;
   quantity: number;
-  payout: Prisma.Decimal;
+  payout: bigint | Prisma.Decimal;
   isWinner: boolean;
-  payoutRateSnapshot: Prisma.Decimal;
+  payoutRateSnapshot: bigint | Prisma.Decimal;
   prizeType: { name: string; digits: number };
-  winningPrizes: Array<{ id: string; prizeLabelSnapshot: string; payoutRateSnapshot: Prisma.Decimal; payout: Prisma.Decimal; isPaid: boolean }>;
+  winningPrizes: Array<{ id: string; prizeLabelSnapshot: string; payoutRateSnapshot: bigint | Prisma.Decimal; payout: bigint | Prisma.Decimal; isPaid: boolean }>;
 };
 
 type SlipBill = {
@@ -34,8 +34,8 @@ type SlipBill = {
   drawSequence: number | null;
   title: string;
   status: "DRAFT" | "CONFIRMED" | "LOCKED" | "SETTLED" | "CANCELLED";
-  totalStake: Prisma.Decimal;
-  totalPayout: Prisma.Decimal;
+  totalStake: bigint | Prisma.Decimal;
+  totalPayout: bigint | Prisma.Decimal;
   createdAt: Date;
   confirmedAt: Date | null;
   createdBy: { displayName: string };

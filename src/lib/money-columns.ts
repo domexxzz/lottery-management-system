@@ -22,43 +22,13 @@ export type MoneyColumn = {
   nullable: boolean;
 };
 
-export const MONEY_COLUMNS: readonly MoneyColumn[] = [
-  { table: "agents", column: "commissionRate", scale: 4, nullable: false },
-  { table: "agents", column: "laoCommissionRate", scale: 4, nullable: false },
-  { table: "agents", column: "commissionPromotionThaiMinGross", scale: 2, nullable: true },
-  { table: "agents", column: "commissionPromotionLaoMinGross", scale: 2, nullable: true },
-  { table: "agents", column: "commissionPromotionThaiRate", scale: 4, nullable: true },
-  { table: "agents", column: "commissionPromotionLaoRate", scale: 4, nullable: true },
-  { table: "agents", column: "creditLimit", scale: 2, nullable: true },
-  { table: "agents", column: "perNumberLimit", scale: 2, nullable: true },
-  { table: "prize_types", column: "payoutRate", scale: 4, nullable: false },
-  { table: "prize_types", column: "maxStakePerItem", scale: 2, nullable: true },
-  { table: "draws", column: "numberCap", scale: 2, nullable: true },
-  { table: "number_cap_overrides", column: "cap", scale: 2, nullable: false },
-  // ยอดรับสะสมต่อเลข ใช้บังคับเพดาน — ต้องแปลงเป็นสตางค์เหมือนคอลัมน์เงินอื่น
-  // ไม่งั้นการเทียบ usedStake + stake <= capStake จะเทียบ float กับจำนวนเต็ม
-  { table: "number_usage", column: "usedStake", scale: 2, nullable: false },
-  { table: "number_usage", column: "capStake", scale: 2, nullable: true },
-  { table: "restricted_numbers", column: "payoutRate", scale: 4, nullable: true },
-  { table: "bills", column: "totalStake", scale: 2, nullable: false },
-  { table: "bills", column: "totalPayout", scale: 2, nullable: false },
-  { table: "bill_items", column: "stake", scale: 2, nullable: false },
-  { table: "bill_items", column: "packagePrice", scale: 2, nullable: true },
-  { table: "bill_items", column: "payoutRateSnapshot", scale: 4, nullable: false },
-  { table: "bill_items", column: "payout", scale: 2, nullable: false },
-  { table: "bill_item_winning_prizes", column: "payoutRateSnapshot", scale: 4, nullable: false },
-  { table: "bill_item_winning_prizes", column: "payout", scale: 2, nullable: false },
-  { table: "bill_payments", column: "amount", scale: 2, nullable: false },
-  { table: "settlements", column: "gross", scale: 2, nullable: false },
-  { table: "settlements", column: "payout", scale: 2, nullable: false },
-  { table: "settlements", column: "commission", scale: 2, nullable: false },
-  { table: "settlements", column: "net", scale: 2, nullable: false },
-  { table: "settlements", column: "commissionRateSnapshot", scale: 4, nullable: false },
-  { table: "settlements", column: "commissionBaseRateSnapshot", scale: 4, nullable: true },
-  { table: "agent_commission_payments", column: "thaiCommissionSnapshot", scale: 2, nullable: false },
-  { table: "agent_commission_payments", column: "laoCommissionSnapshot", scale: 2, nullable: false },
-  { table: "agent_commission_payments", column: "totalCommissionSnapshot", scale: 2, nullable: false },
-];
+/**
+ * คอลัมน์เงินที่ยังเก็บเป็น Decimal และยังต้องแปลงเป็นจำนวนเต็ม
+ *
+ * ว่างเปล่าคือสถานะที่ถูกต้อง แปลว่าแปลงครบแล้วทั้ง 33 คอลัมน์
+ * ถ้าไม่ว่าง แปลว่ามีคอลัมน์ที่ยังรอแปลง และ npm run satang:sql จะสร้าง SQL ให้
+ */
+export const MONEY_COLUMNS: readonly MoneyColumn[] = [];
 
 /** ตัวคูณที่ทำให้ค่าในคอลัมน์กลายเป็นจำนวนเต็มพอดี */
 export function multiplierFor(column: MoneyColumn): number {

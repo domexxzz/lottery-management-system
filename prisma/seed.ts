@@ -2,7 +2,7 @@ import "dotenv/config";
 import { prisma } from "../src/lib/db";
 import { hashPassword } from "../src/lib/auth/password";
 import { LAO_PRIZE_TYPES } from "../src/lib/lao/rules";
-import { toRateE4, toSatang } from "@/lib/money";
+import { toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 /** Rulebook ที่ยืนยันแล้ว: เปิดรับเฉพาะ 2 ตัวและ 3 ตัวรวม 6 ประเภท */
 const PRIZE_TYPES = [
@@ -146,7 +146,7 @@ async function main() {
         name: a.name,
         commissionRate: toRateE4(a.commissionRate),
         laoCommissionRate: toRateE4("28.0000"),
-        creditLimit: toSatang(a.creditLimit),
+        creditLimit: toSatangOrNull(a.creditLimit),
         userId: user.id,
       },
     });

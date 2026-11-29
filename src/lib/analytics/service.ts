@@ -92,7 +92,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
   const [summaryRows, customerRows, prizeRows, prizeNumberRows, timeRows, drawRows] = await Promise.all([
     prisma.$queryRaw<SummaryRow[]>(Prisma.sql`
       SELECT COUNT(*)::int AS "billCount",
-             COALESCE(SUM(b."totalStake"), 0) AS "totalSales"
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS "totalSales"
       FROM ${table("bills")} b
       WHERE ${where}
     `),
@@ -109,7 +109,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       ), customer_bills AS (
         SELECT nb."agentId", nb.name_key, MIN(nb.label) AS label,
                COUNT(*)::int AS bills,
-               COALESCE(SUM(nb."totalStake"), 0) AS spend
+               COALESCE(SUM((nb."totalStake"::numeric / 100)), 0) AS spend
         FROM named_bills nb
         GROUP BY nb."agentId", nb.name_key
       ), customer_items AS (
@@ -139,7 +139,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     prisma.$queryRaw<PrizeRow[]>(Prisma.sql`
       SELECT pt.id, pt.name, pt."lotteryType"::text AS "lotteryType",
              COUNT(i.id)::int AS count,
-             COALESCE(SUM(i.stake), 0) AS stake
+             COALESCE(SUM((i.stake::numeric / 100)), 0) AS stake
       FROM ${table("bills")} b
       JOIN ${table("bill_items")} i ON i."billId" = b.id
       JOIN ${table("prize_types")} pt ON pt.id = i."prizeTypeId"
@@ -151,7 +151,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       WITH number_totals AS (
         SELECT i."prizeTypeId", i.number,
                COUNT(i.id)::int AS count,
-               COALESCE(SUM(i.stake), 0) AS stake
+               COALESCE(SUM((i.stake::numeric / 100)), 0) AS stake
         FROM ${table("bills")} b
         JOIN ${table("bill_items")} i ON i."billId" = b.id
         WHERE ${where}
@@ -175,7 +175,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
                ELSE 'เย็น/ค่ำ'
              END AS label,
              COUNT(*)::int AS bills,
-             COALESCE(SUM(b."totalStake"), 0) AS sales
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
       FROM ${table("bills")} b
       WHERE ${where}
       GROUP BY label
@@ -183,7 +183,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     prisma.$queryRaw<DrawRow[]>(Prisma.sql`
       SELECT d.id, d.name, d."cutoffAt",
              COUNT(*)::int AS bills,
-             COALESCE(SUM(b."totalStake"), 0) AS sales
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d.id = b."drawId"
       WHERE ${where}

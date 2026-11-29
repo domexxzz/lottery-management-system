@@ -9,7 +9,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@
 import { parseDay, todayInBangkok } from "@/lib/draws/range";
 import { agentPromotionOf, promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
 import { agentIdentityAfter, validateOwnerSetPassword } from "./identity";
-import { toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, rateDecimal, rateDecimalOrNull, rateText, toRateE4, toRateE4OrNull, toSatang, toSatangOrNull } from "@/lib/money";
 
 export type ManagedRole = Extract<Role, "ADMIN" | "AGENT">;
 
@@ -368,32 +368,37 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
       if (input.role === "AGENT") {
         const identity = user.agent || requestedAgentCode ? null : await nextAgentIdentity(actor.organizationId, tx);
         const code = requestedAgentCode || user.agent?.code || identity!.code;
+        /*
+         * agentData เขียนลงฐานข้อมูลตรง ๆ จึงต้องเป็นหน่วยที่ฐานข้อมูลเก็บ
+         * คือจำนวนเต็มสตางค์และหน่วยหนึ่งในหมื่น ส่วนค่าที่ผู้ใช้กรอกเข้ามา
+         * เป็น Decimal หน่วยบาทและเปอร์เซ็นต์ตรง ๆ แปลงที่จุดเขียนจุดเดียว
+         */
         const agentData = {
           code,
           name: agentName,
-          commissionRate: commissionRate!,
-          laoCommissionRate: laoCommissionRate!,
+          commissionRate: toRateE4(commissionRate!),
+          laoCommissionRate: toRateE4(laoCommissionRate!),
           ...(user.agent && (
             !rateDecimal(user.agent.commissionRate).equals(commissionRate!)
             || !rateDecimal(user.agent.laoCommissionRate).equals(laoCommissionRate!)
           ) ? { commissionRateUpdatedAt: new Date() } : {}),
           commissionPromotionStartsOn: promotion!.startsOn,
           commissionPromotionEndsOn: promotion!.endsOn,
-          commissionPromotionThaiMinGross: promotion!.thaiMinGross,
-          commissionPromotionLaoMinGross: promotion!.laoMinGross,
-          commissionPromotionThaiRate: promotion!.thaiRate,
-          commissionPromotionLaoRate: promotion!.laoRate,
-          creditLimit,
-          perNumberLimit,
+          commissionPromotionThaiMinGross: toSatangOrNull(promotion!.thaiMinGross),
+          commissionPromotionLaoMinGross: toSatangOrNull(promotion!.laoMinGross),
+          commissionPromotionThaiRate: toRateE4OrNull(promotion!.thaiRate),
+          commissionPromotionLaoRate: toRateE4OrNull(promotion!.laoRate),
+          creditLimit: toSatangOrNull(creditLimit),
+          perNumberLimit: toSatangOrNull(perNumberLimit),
           status: input.status === "ACTIVE" ? "ACTIVE" as const : "SUSPENDED" as const,
           userId: user.id,
         };
         if (user.agent) {
           const updatedAgent = await tx.agent.update({ where: { id: user.agent.id }, data: agentData, select: { id: true, code: true, name: true, status: true, commissionRate: true, laoCommissionRate: true, commissionPromotionStartsOn: true, commissionPromotionEndsOn: true, commissionPromotionThaiMinGross: true, commissionPromotionLaoMinGross: true, commissionPromotionThaiRate: true, commissionPromotionLaoRate: true, creditLimit: true, perNumberLimit: true } });
-          agentAfter = { ...updatedAgent, commissionRate: updatedAgent.commissionRate.toString(), laoCommissionRate: updatedAgent.laoCommissionRate.toString(), commissionPromotionStartsOn: updatedAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: updatedAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: updatedAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: updatedAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: updatedAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: updatedAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: updatedAgent.creditLimit?.toString() ?? null, perNumberLimit: updatedAgent.perNumberLimit?.toString() ?? null };
+          agentAfter = { ...updatedAgent, commissionRate: rateText(updatedAgent.commissionRate), laoCommissionRate: rateText(updatedAgent.laoCommissionRate), commissionPromotionStartsOn: updatedAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: updatedAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: updatedAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: updatedAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: updatedAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: updatedAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: updatedAgent.creditLimit?.toString() ?? null, perNumberLimit: updatedAgent.perNumberLimit?.toString() ?? null };
         } else {
           const createdAgent = await tx.agent.create({ data: { organizationId: actor.organizationId, ...agentData }, select: { id: true, code: true, name: true, status: true, commissionRate: true, laoCommissionRate: true, commissionPromotionStartsOn: true, commissionPromotionEndsOn: true, commissionPromotionThaiMinGross: true, commissionPromotionLaoMinGross: true, commissionPromotionThaiRate: true, commissionPromotionLaoRate: true, creditLimit: true, perNumberLimit: true } });
-          agentAfter = { ...createdAgent, commissionRate: createdAgent.commissionRate.toString(), laoCommissionRate: createdAgent.laoCommissionRate.toString(), commissionPromotionStartsOn: createdAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: createdAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: createdAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: createdAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: createdAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: createdAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: createdAgent.creditLimit?.toString() ?? null, perNumberLimit: createdAgent.perNumberLimit?.toString() ?? null };
+          agentAfter = { ...createdAgent, commissionRate: rateText(createdAgent.commissionRate), laoCommissionRate: rateText(createdAgent.laoCommissionRate), commissionPromotionStartsOn: createdAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: createdAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: createdAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: createdAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: createdAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: createdAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: createdAgent.creditLimit?.toString() ?? null, perNumberLimit: createdAgent.perNumberLimit?.toString() ?? null };
         }
       } else if (user.agent) {
         const closedAgent = await tx.agent.update({
@@ -635,6 +640,23 @@ type PromotionFields = {
 };
 
 /** เขียนโปรโมชั่นชุดเดียวกันให้ Agent หลายคน พร้อม Audit รายคน */
+/*
+ * ฟิลด์โปรโมชันในหน่วยที่ฐานข้อมูลเก็บ (สตางค์ และหน่วยหนึ่งในหมื่น)
+ *
+ * ผู้เรียกส่ง Decimal หน่วยบาทและเปอร์เซ็นต์ตรง ๆ เข้ามา เพราะนั่นคือหน่วยที่
+ * ผู้ใช้กรอกและที่ตรรกะโดเมนใช้ แปลงที่นี่จุดเดียวก่อนเขียน
+ */
+function promotionFieldsForDb(fields: PromotionFields) {
+  return {
+    commissionPromotionStartsOn: fields.commissionPromotionStartsOn,
+    commissionPromotionEndsOn: fields.commissionPromotionEndsOn,
+    commissionPromotionThaiMinGross: toSatangOrNull(fields.commissionPromotionThaiMinGross),
+    commissionPromotionLaoMinGross: toSatangOrNull(fields.commissionPromotionLaoMinGross),
+    commissionPromotionThaiRate: toRateE4OrNull(fields.commissionPromotionThaiRate),
+    commissionPromotionLaoRate: toRateE4OrNull(fields.commissionPromotionLaoRate),
+  };
+}
+
 async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: PromotionFields, reason: string): Promise<number> {
   const targets = await prisma.agent.findMany({
     where: { ...orgScope(actor), id: { in: agentIds }, status: { not: "CLOSED" } },
@@ -653,13 +675,23 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
 
   const day = (value: Date | null) => value?.toISOString().slice(0, 10) ?? null;
   const money = (value: Prisma.Decimal | null) => value?.toString() ?? null;
-  const snapshot = (row: PromotionFields) => ({
+  // รับทั้ง PromotionFields (บาท) และแถวจากฐานข้อมูล (สตางค์) เพราะ money()
+  // แปลงให้ทั้งสองแบบ
+  const snapshot = (row: {
+    commissionPromotionStartsOn: Date | null;
+    commissionPromotionEndsOn: Date | null;
+    commissionPromotionThaiMinGross: bigint | Prisma.Decimal | null;
+    commissionPromotionLaoMinGross: bigint | Prisma.Decimal | null;
+    commissionPromotionThaiRate: bigint | Prisma.Decimal | null;
+    commissionPromotionLaoRate: bigint | Prisma.Decimal | null;
+  }) => ({
     commissionPromotionStartsOn: day(row.commissionPromotionStartsOn),
     commissionPromotionEndsOn: day(row.commissionPromotionEndsOn),
-    commissionPromotionThaiMinGross: money(row.commissionPromotionThaiMinGross),
-    commissionPromotionLaoMinGross: money(row.commissionPromotionLaoMinGross),
-    commissionPromotionThaiRate: money(row.commissionPromotionThaiRate),
-    commissionPromotionLaoRate: money(row.commissionPromotionLaoRate),
+    commissionPromotionThaiMinGross: money(moneyDecimalOrNull(row.commissionPromotionThaiMinGross)),
+    commissionPromotionLaoMinGross: money(moneyDecimalOrNull(row.commissionPromotionLaoMinGross)),
+    // เรตใช้ rateDecimal เพราะหน่วยคนละสเกลกับเงิน
+    commissionPromotionThaiRate: money(rateDecimalOrNull(row.commissionPromotionThaiRate)),
+    commissionPromotionLaoRate: money(rateDecimalOrNull(row.commissionPromotionLaoRate)),
   });
 
   /*
@@ -671,7 +703,7 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
   await prisma.$transaction(async (tx) => {
     await tx.agent.updateMany({
       where: { organizationId: actor.organizationId, id: { in: targets.map((row) => row.id) } },
-      data: fields,
+      data: promotionFieldsForDb(fields),
     });
     for (const target of targets) {
       await writeAudit(tx, {
@@ -683,7 +715,7 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
         entityType: "Agent",
         entityId: target.id,
         before: snapshot(target),
-        after: snapshot(fields),
+        after: snapshot(promotionFieldsForDb(fields)),
         reason,
       });
     }

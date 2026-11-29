@@ -4,7 +4,7 @@ import { databaseSchema, prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { resolveRange, type AccountingQuery, type ResolvedRange } from "./accounting-period";
 import { groupReportDraws, type ReportCategory } from "./draw-groups";
-import { drawCommission } from "@/lib/agents/commission-basis";
+import { drawCommission, settlementFactsOf } from "@/lib/agents/commission-basis";
 import { drawDay } from "@/lib/draws/range";
 
 /**
@@ -182,9 +182,9 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
   }[]>(Prisma.sql`
     SELECT b."drawId", b."agentId",
            COUNT(*)::int AS bills,
-           COUNT(DISTINCT LOWER(BTRIM(b.title))) FILTER (WHERE b."totalPayout" > 0)::int AS winners,
-           COALESCE(SUM(b."totalStake"), 0) AS gross,
-           COALESCE(SUM(b."totalPayout"), 0) AS payout
+           COUNT(DISTINCT LOWER(BTRIM(b.title))) FILTER (WHERE (b."totalPayout"::numeric / 100) > 0)::int AS winners,
+           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+           COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
     FROM ${table("bills")} b
     JOIN ${table("draws")} d ON d.id = b."drawId"
     WHERE b."organizationId" = ${actor.organizationId}
@@ -251,7 +251,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
           drawDay: drawDay(draw),
           gross: new Prisma.Decimal(gross),
           payout: new Prisma.Decimal(money(row.payout)),
-          settlement: settlementByKey.get(`${draw.id}:${row.agentId}`),
+          settlement: settlementFactsOf(settlementByKey.get(`${draw.id}:${row.agentId}`)),
         });
         const rate = money(basis.rate);
         const commission = round2(money(basis.commission));

@@ -87,10 +87,10 @@ const drawProfitRanking = define({
     >`
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
-             SUM(s."gross") AS gross,
-             SUM(s."payout") AS payout,
-             SUM(s."commission") AS commission,
-             SUM(s."net") AS net
+             SUM((s."gross"::numeric / 100)) AS gross,
+             SUM((s."payout"::numeric / 100)) AS payout,
+             SUM((s."commission"::numeric / 100)) AS commission,
+             SUM((s."net"::numeric / 100)) AS net
       FROM ${table("settlements")} s
       JOIN ${table("draws")} d ON d."id" = s."drawId"
       WHERE s."organizationId" = ${actor.organizationId}
@@ -141,9 +141,9 @@ const customerRanking = define({
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
              COUNT(DISTINCT b."drawId") AS draws_played,
-             SUM(b."totalStake") AS spend,
-             AVG(b."totalStake") AS avg_bill,
-             SUM(b."totalPayout") AS winnings
+             SUM((b."totalStake"::numeric / 100)) AS spend,
+             AVG((b."totalStake"::numeric / 100)) AS avg_bill,
+             SUM((b."totalPayout"::numeric / 100)) AS winnings
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
@@ -188,8 +188,8 @@ const customerDetail = define({
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
              b."drawSequence" AS draw_sequence,
-             b."totalStake" AS stake,
-             b."totalPayout" AS payout,
+             (b."totalStake"::numeric / 100) AS stake,
+             (b."totalPayout"::numeric / 100) AS payout,
              (SELECT COUNT(*) FROM ${table("bill_items")} bi WHERE bi."billId" = b."id") AS items
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d."id" = b."drawId"
@@ -245,7 +245,7 @@ const numberDemand = define({
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM(bi."stake") AS stake
+             SUM((bi."stake"::numeric / 100)) AS stake
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -282,9 +282,9 @@ const prizeTypeMix = define({
     >`
       SELECT pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM(bi."stake") AS stake,
+             SUM((bi."stake"::numeric / 100)) AS stake,
              ROUND(
-               100.0 * SUM(bi."stake") / NULLIF(SUM(SUM(bi."stake")) OVER (), 0),
+               100.0 * SUM((bi."stake"::numeric / 100)) / NULLIF(SUM(SUM((bi."stake"::numeric / 100))) OVER (), 0),
                2
              ) AS share
       FROM ${table("bill_items")} bi
@@ -328,8 +328,8 @@ const agentPerformance = define({
              a."name" AS name,
              COUNT(b."id") AS bills,
              COUNT(DISTINCT b."title") AS customers,
-             COALESCE(SUM(b."totalStake"), 0) AS sales,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${table("agents")} a
       LEFT JOIN ${table("bills")} b
         ON b."agentId" = a."id"
@@ -366,8 +366,8 @@ const salesByMonth = define({
       SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
              COUNT(DISTINCT d."id") AS draws,
              COUNT(b."id") AS bills,
-             COALESCE(SUM(b."totalStake"), 0) AS sales,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${table("draws")} d
       LEFT JOIN ${table("bills")} b
         ON b."drawId" = d."id"
@@ -413,7 +413,7 @@ const churnedCustomers = define({
     >`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
-             SUM(b."totalStake") AS spend,
+             SUM((b."totalStake"::numeric / 100)) AS spend,
              (ARRAY_AGG(d."name" ORDER BY d."cutoffAt" DESC))[1] AS last_draw,
              MAX(d."cutoffAt") AS last_cutoff
       FROM ${table("bills")} b
@@ -466,8 +466,8 @@ const riskByNumber = define({
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM(bi."stake") AS stake,
-             SUM(bi."stake" * bi."payoutRateSnapshot") AS payout
+             SUM((bi."stake"::numeric / 100)) AS stake,
+             SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)) AS payout
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -523,7 +523,7 @@ const customerNumberRepeat = define({
       SELECT b."title" AS customer_reference,
              bi."number" AS number,
              COUNT(*) AS item_count,
-             SUM(bi."stake") AS stake,
+             SUM((bi."stake"::numeric / 100)) AS stake,
              COUNT(DISTINCT b."id") AS bills,
              COUNT(DISTINCT b."drawId") AS draws,
              COUNT(DISTINCT bi."prizeTypeId") AS prize_types

@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { beforeEach, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
@@ -41,11 +42,11 @@ describe("สรุปบัญชี", () => {
     expect(draw!.winners).toBe(2); // ลูกค้า ก และ ข
     for (const line of draw!.agents) {
       const settlement = byCode.get(line.code)!;
-      expect(line.commission).toBe(Number(settlement.commission));
+      expect(line.commission).toBe(Number(moneyDecimal(settlement.commission)));
       expect(line.estimated).toBe(false);
-      expect(line.net).toBe(Number(settlement.gross) - Number(settlement.commission));
+      expect(line.net).toBe(Number(moneyDecimal(settlement.gross)) - Number(moneyDecimal(settlement.commission)));
       // กำไร/ขาดทุน = ยอดสุทธิ − จ่ายรางวัล = net ของ Settlement
-      expect(line.profit).toBe(Number(settlement.net));
+      expect(line.profit).toBe(Number(moneyDecimal(settlement.net)));
     }
     expect(draw!.net).toBe(draw!.gross - draw!.commission);
     expect(draw!.profit).toBe(draw!.net - draw!.payout);

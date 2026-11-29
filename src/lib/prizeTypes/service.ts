@@ -6,7 +6,7 @@ import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { validatePrizeShape } from "@/lib/results/matching";
 import { isSupportedLaoSetPrizeCode } from "@/lib/lao/rules";
-import { moneyDecimal, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 /**
  * Rulebook เก็บประเภทรางวัลทั้งหมดเพื่อรักษาประวัติ แต่หน้าแทงแสดงเฉพาะรายการที่เปิดใช้
@@ -180,7 +180,7 @@ export async function updatePrizeType(
         resultDigits: existing.resultDigits,
         matchRule: existing.matchRule,
         payoutRate: rateDecimal(existing.payoutRate).toFixed(4),
-        maxStakePerItem: moneyDecimal(existing.maxStakePerItem)?.toFixed(2) ?? null,
+        maxStakePerItem: moneyDecimalOrNull(existing.maxStakePerItem)?.toFixed(2) ?? null,
         isActive: existing.isActive,
       },
       after: {

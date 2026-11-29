@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import type { SettlementStatus } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { prisma } from "@/lib/db";
@@ -94,8 +95,8 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
       })
     : [];
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
-  const thaiByAgent = new Map(thai.map((row) => [row.agentId, number(row._sum.commission)]));
-  const laoByAgent = new Map(lao.map((row) => [row.agentId, number(row._sum.commission)]));
+  const thaiByAgent = new Map(thai.map((row) => [row.agentId, number(moneyDecimal(row._sum.commission))]));
+  const laoByAgent = new Map(lao.map((row) => [row.agentId, number(moneyDecimal(row._sum.commission))]));
   const statusesByAgent = new Map<string, { status: SettlementStatus; count: number }[]>();
   for (const row of statuses) {
     const values = statusesByAgent.get(row.agentId) ?? [];
@@ -119,12 +120,12 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
       promotionDrawCount: promotionByAgent.get(row.agentId) ?? 0,
       baseRates: sortedRates(ratesByAgent.get(row.agentId)?.baseRates),
       promotionRates: sortedRates(ratesByAgent.get(row.agentId)?.promotionRates),
-      gross: number(row._sum.gross),
-      payout: number(row._sum.payout),
+      gross: number(moneyDecimal(row._sum.gross)),
+      payout: number(moneyDecimal(row._sum.payout)),
       thaiCommission: thaiByAgent.get(row.agentId) ?? 0,
       laoCommission: laoByAgent.get(row.agentId) ?? 0,
-      commission: number(row._sum.commission),
-      net: number(row._sum.net),
+      commission: number(moneyDecimal(row._sum.commission)),
+      net: number(moneyDecimal(row._sum.net)),
       draftCount,
       reconciledCount,
       approvedCount,

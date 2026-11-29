@@ -30,7 +30,7 @@ describe("หน้าแทงเลข: placeBill", () => {
     expect(bill.drawSequence).toBe(1);
     expect(placed.drawSequence).toBe(1);
     expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("100.00");
-    expect(bill.items.every((item) => rateDecimal(item.payoutRateSnapshot).equals(f.prizeTypes.threeTop.payoutRate))).toBe(true);
+    expect(bill.items.every((item) => rateDecimal(item.payoutRateSnapshot).equals(rateDecimal(f.prizeTypes.threeTop.payoutRate)))).toBe(true);
 
     const audits = await prisma.auditEvent.findMany({ where: { entityId: bill.id }, select: { action: true } });
     expect(audits.map((audit) => audit.action).sort()).toEqual(["CONFIRM", "CREATE"]);
@@ -161,8 +161,8 @@ describe("แก้ไขและลบบิลก่อนปิดรับ"
     const afterEdit = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } });
     await deleteBillItemBeforeCutoff(f.actors.AGENT1, placed.billId, afterEdit.items.find((item) => item.number === "456")!.id);
     const updated = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } });
-    expect(updated.items.map((item) => [item.number, Number(item.stake)])).toEqual([["789", 15]]);
-    expect(Number(updated.totalStake)).toBe(15);
+    expect(updated.items.map((item) => [item.number, Number(moneyDecimal(item.stake))])).toEqual([["789", 15]]);
+    expect(Number(moneyDecimal(updated.totalStake))).toBe(15);
     await expect(deleteBillItemBeforeCutoff(f.actors.AGENT1, placed.billId, updated.items[0]!.id)).rejects.toThrow(/รายการสุดท้าย/);
   });
 
@@ -301,7 +301,7 @@ describe("เลขเต็มและเลขอั้น", () => {
     });
     const items = await prisma.billItem.findMany({ where: { billId: placed.billId }, orderBy: { number: "asc" } });
     expect(rateDecimal(items[0]?.payoutRateSnapshot).toFixed(0)).toBe("450");
-    expect(rateDecimal(items[1]?.payoutRateSnapshot).equals(f.prizeTypes.threeTop.payoutRate)).toBe(true);
+    expect(rateDecimal(items[1]?.payoutRateSnapshot).equals(rateDecimal(f.prizeTypes.threeTop.payoutRate))).toBe(true);
   });
 
   test("เลขเต็มของรางวัลโต๊ดครอบคลุมเลขสลับหลัก", async () => {

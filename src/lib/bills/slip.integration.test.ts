@@ -138,7 +138,7 @@ describe("บิลเดียวหลายประเภทหวย", () =
     expect(new Set(bills.map((bill) => bill.drawSequence))).toEqual(new Set([1]));
     expect(bills[0]!.slipId).toBeNull();
     expect(bills.slice(1).every((bill) => bill.slipId === bills[0]!.id)).toBe(true);
-    expect(bills.reduce((sum, bill) => sum + Number(bill.totalStake), 0)).toBe(70);
+    expect(bills.reduce((sum, bill) => sum + Number(moneyDecimal(bill.totalStake)), 0)).toBe(70);
 
     const history = await listBetBills(f.actors.AGENT1, { tab: "ALL", pageSize: 5 });
     expect(history.total).toBe(1);

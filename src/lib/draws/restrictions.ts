@@ -4,7 +4,7 @@ import { writeAudit } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizedNumber, permutations } from "@/lib/bills/betting";
-import { moneyDecimal, rateDecimal, reducedPayoutRate, toRateE4, toRateE4OrNull, toSatang, toSatangOrNull } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, rateDecimal, reducedPayoutRate, toRateE4, toRateE4OrNull, toSatang, toSatangOrNull } from "@/lib/money";
 
 /**
  * เลขเต็มและเลขอั้นของงวด
@@ -45,7 +45,7 @@ type RestrictionPrizeType = {
   name: string;
   digits: number;
   matchRule: MatchRule;
-  payoutRate: Prisma.Decimal;
+  payoutRate: bigint | Prisma.Decimal;
 };
 
 async function updatePendingItemRates(
@@ -88,7 +88,7 @@ async function saveRestrictions(
   await prisma.$transaction(async (tx) => {
     for (const prizeType of prizeTypes) {
       const payoutRate = input.kind === "REDUCED_RATE"
-        ? reducedPayoutRate(prizeType.payoutRate, prizeType.code)
+        ? reducedPayoutRate(rateDecimal(prizeType.payoutRate), prizeType.code)
         : null;
       const number = normalizedNumber(raw, prizeType.matchRule);
       const existing = await tx.restrictedNumber.findUnique({
@@ -122,7 +122,7 @@ async function saveRestrictions(
         draw.id,
         prizeType,
         number,
-        effectiveRate,
+        rateDecimal(effectiveRate),
       );
 
       await writeAudit(tx, {
@@ -207,7 +207,7 @@ export async function removeRestriction(actor: Actor, restrictionId: string): Pr
       row.drawId,
       row.prizeType,
       row.number,
-      row.prizeType.payoutRate,
+      rateDecimal(row.prizeType.payoutRate),
     );
     await writeAudit(tx, {
       organizationId: actor.organizationId,
@@ -258,7 +258,7 @@ export async function updateNumberCap(actor: Actor, drawId: string, rawValue: st
       action: "UPDATE",
       entityType: "Draw",
       entityId: draw.id,
-      before: { numberCap: moneyDecimal(draw.numberCap)?.toFixed(2) ?? null },
+      before: { numberCap: moneyDecimalOrNull(draw.numberCap)?.toFixed(2) ?? null },
       after: { numberCap: cap?.toFixed(2) ?? null },
       reason: "เปลี่ยนเพดานรับต่อเลข",
     });

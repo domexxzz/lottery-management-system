@@ -13,7 +13,7 @@ import { PrizeTypeRow } from "./PrizeTypeRow";
 import { RulebookDrawPicker } from "./RulebookDrawPicker";
 import { buildLaoSetPayoutRows, LAO_SET_PAYOUT_COLUMNS } from "@/lib/lao/set-package-rates";
 import "./rulebook.css";
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +55,7 @@ export default async function PrizeTypesPage({
     : [];
   const prizeNameById = new Map(prizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
   const laoSetRateByCode = new Map(visiblePrizeTypes.filter((prizeType) => prizeType.lotteryType === "LAO_SET").map((prizeType) => [prizeType.code, prizeType.payoutRate]));
-  const laoSetPayoutRows = buildLaoSetPayoutRows((code) => laoSetRateByCode.get(code)?.toNumber() ?? 0);
+  const laoSetPayoutRows = buildLaoSetPayoutRows((code) => Number(rateDecimal(laoSetRateByCode.get(code) ?? null)));
 
   return (
     <main className="workspace-page rulebook-page">
@@ -185,7 +185,7 @@ export default async function PrizeTypesPage({
                 normalRate: compactRate(row.prizeType.payoutRate),
               }))}
               numberCap={selectedDraw.numberCap ? String(Number(selectedDraw.numberCap)) : ""}
-              capLabel={capLabel(moneyDecimal(selectedDraw.numberCap))}
+              capLabel={capLabel(moneyDecimalOrNull(selectedDraw.numberCap))}
               fullNumbers={fullNumberRows.map((row) => ({
                 key: `${row.prizeTypeId}:${row.number}`,
                 prizeTypeName: prizeNameById.get(row.prizeTypeId) ?? "-",

@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { databaseSchema } from "@/lib/db";
 
@@ -55,7 +56,8 @@ function table(name: "bills" | "bill_items" | "prize_types" | "number_cap_overri
 
 export type ExposureScope = {
   drawId: string;
-  cap: Prisma.Decimal | null;
+  /** รับทั้งค่าจากฐานข้อมูล (สตางค์) และค่าในหน่วยบาท แปลงเป็นบาทก่อนใช้ใน SQL */
+  cap: bigint | Prisma.Decimal | null;
   organizationId?: string;
   /** ไม่นับบิลใบนี้ ใช้ตอนตรวจบิลที่กำลังยืนยันหรือแก้ไข */
   excludeBillId?: string;
@@ -65,14 +67,17 @@ export type ExposureScope = {
 
 /** CTE "exposure" หนึ่งแถวต่อประเภทรางวัล + เลข พร้อมสถานะเทียบเพดาน */
 function exposureCte(scope: ExposureScope): Prisma.Sql {
-  const cap = scope.cap === null ? null : scope.cap.toFixed(2);
+  const cap = scope.cap === null ? null : moneyDecimal(scope.cap).toFixed(2);
   return Prisma.sql`
     WITH agg AS (
       SELECT bi."prizeTypeId" AS prize_type_id,
              CASE WHEN pt."matchRule" = 'PERMUTATION'
                   THEN array_to_string(ARRAY(SELECT d FROM unnest(string_to_array(bi.number, NULL)) AS d ORDER BY d), '')
                   ELSE bi.number END AS num,
-             SUM(bi.stake) AS used,
+             -- bi.stake เก็บเป็นจำนวนเต็มสตางค์ หารกลับเป็นบาทที่นี่
+             -- เพื่อให้ผู้เรียกยังได้ Decimal หน่วยบาทเหมือนเดิมทุกจุด
+             -- หารด้วย numeric ไม่ใช่ float จึงแม่นยำ ไม่มีเศษเพี้ยน
+             SUM(bi.stake)::numeric / 100 AS used,
              COUNT(*)::int AS item_count
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b.id = bi."billId"
@@ -86,7 +91,11 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
     ),
     capped AS (
       -- เพดานเฉพาะเลข (number_cap_overrides) ทับเพดานทั้งงวด
-      SELECT a.*, COALESCE(o.cap, ${cap}::numeric) AS eff_cap
+      -- o.cap เป็นสตางค์ ส่วนเพดานของงวดส่งมาเป็นบาทแล้ว จึงหารเฉพาะ o.cap
+      -- ห้ามเขียนชื่อตัวแปรแบบแทนค่าในคอมเมนต์ SQL เพราะ template literal
+      -- ยังแทนค่าให้ กลายเป็นพารามิเตอร์ที่ซ่อนอยู่ในคอมเมนต์และ Postgres
+      -- หาชนิดไม่ได้ (could not determine data type of parameter)
+      SELECT a.*, COALESCE(o.cap::numeric / 100, ${cap}::numeric) AS eff_cap
       FROM agg a
       LEFT JOIN ${table("number_cap_overrides")} o
         ON o."drawId" = ${scope.drawId} AND o."prizeTypeId" = a.prize_type_id AND o.number = a.num

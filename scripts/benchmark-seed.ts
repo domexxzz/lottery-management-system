@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 // import แบบ type เท่านั้น ถูกลบตอนคอมไพล์ จึงไม่ได้สร้าง client ก่อนตั้ง DATABASE_URL
 import { type Prisma } from "@prisma/client";
-import { rateDecimal, toRateE4 } from "@/lib/money";
+import { rateDecimal, toRateE4, toSatang } from "@/lib/money";
 
 /**
  * สร้างข้อมูลปริมาณจริงไว้วัดความเร็วคิวรี
@@ -130,8 +130,8 @@ async function main() {
   }
   console.log(`  draws ${draws.length} งวด`);
 
-  type BillRow = { id: string; organizationId: string; agentId: string; drawId: string; title: string; createdById: string; status: "SETTLED"; totalStake: Prisma.Decimal; totalPayout: Prisma.Decimal; billNumber: string; drawSequence: number; sequencePeriod: string; confirmedAt: Date; createdAt: Date };
-  type ItemRow = { organizationId: string; billId: string; prizeTypeId: string; number: string; stake: Prisma.Decimal; payoutRateSnapshot: Prisma.Decimal; isWinner: boolean; payout: Prisma.Decimal };
+  type BillRow = { id: string; organizationId: string; agentId: string; drawId: string; title: string; createdById: string; status: "SETTLED"; totalStake: bigint; totalPayout: bigint; billNumber: string; drawSequence: number; sequencePeriod: string; confirmedAt: Date; createdAt: Date };
+  type ItemRow = { organizationId: string; billId: string; prizeTypeId: string; number: string; stake: bigint; payoutRateSnapshot: bigint; isWinner: boolean; payout: bigint };
 
   const bills: BillRow[] = [];
   const items: ItemRow[] = [];
@@ -180,7 +180,7 @@ async function main() {
           items.push({
             organizationId: org.id, billId, prizeTypeId: prizeType.id,
             number: String(Math.floor(random() * 10 ** prizeType.digits)).padStart(prizeType.digits, "0"),
-            stake, payoutRateSnapshot: rateDecimal(prizeType.payoutRate), isWinner, payout: itemPayout,
+            stake: toSatang(stake), payoutRateSnapshot: prizeType.payoutRate, isWinner, payout: toSatang(itemPayout),
           });
           billStake = billStake.plus(stake);
           billPayout = billPayout.plus(itemPayout);
@@ -189,7 +189,7 @@ async function main() {
         bills.push({
           id: billId, organizationId: org.id, agentId: agent.id, drawId: draw.id,
           title: `ลูกค้า ${agent.code}-${sequence}`, createdById: owner.id, status: "SETTLED",
-          totalStake: billStake, totalPayout: billPayout,
+          totalStake: toSatang(billStake), totalPayout: toSatang(billPayout),
           // เลขบิล unique ต่อองค์กร ใช้ลำดับงวดไม่ใช่ตัด id เพราะ cuid ที่สร้าง
           // ในมิลลิวินาทีเดียวกันมี prefix เหมือนกัน ตัดมาหกตัวแล้วชนกันทุกงวด
           billNumber: `${agent.code}-D${String(drawIndex).padStart(3, "0")}-${String(sequence).padStart(4, "0")}`,
@@ -204,7 +204,7 @@ async function main() {
       const commission = gross.times(rateDecimal(agent.commissionRate)).dividedBy(100).toDecimalPlaces(2);
       settlements.push({
         organizationId: org.id, drawId: draw.id, agentId: agent.id,
-        gross, payout, commission, net: gross.minus(payout).minus(commission),
+        gross: toSatang(gross), payout: toSatang(payout), commission: toSatang(commission), net: toSatang(gross.minus(payout).minus(commission)),
         commissionRateSnapshot: agent.commissionRate, status: "APPROVED" as const,
       });
     }

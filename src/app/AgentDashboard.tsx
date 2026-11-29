@@ -8,7 +8,7 @@ import { statusLabel } from "@/lib/bills/lifecycle";
 import { DashboardIcon as Icon } from "./DashboardIcon";
 import { AgentRoundSwitcher } from "./AgentRoundSwitcher";
 import "./agent-dashboard.css";
-import { rateDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 const COUNTED = ["CONFIRMED", "LOCKED", "SETTLED"] as const;
 const MONEY = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -41,9 +41,9 @@ export async function AgentDashboard({ actor, drawId }: { actor: Actor; drawId?:
   const statusCount = (status: string) => statusRows.find((row) => row.status === status)?._count._all ?? 0;
   const totalBills = statusRows.reduce((sum, row) => sum + row._count._all, 0);
   const countedCount = COUNTED.reduce((sum, status) => sum + statusCount(status), 0);
-  const gross = Number(countedTotals._sum.totalStake ?? 0);
+  const gross = moneyDecimal(countedTotals._sum.totalStake).toNumber();
   const commission = settlements.reduce((sum, row) => sum + Number(row.commission), 0);
-  const creditGross = Number(creditTotals?._sum.totalStake ?? 0);
+  const creditGross = moneyDecimal(creditTotals?._sum.totalStake).toNumber();
   // แนวโน้ม 7 วัน ดึงเฉพาะบิลในช่วงนั้น
   const trendEnd = recentBills[0]?.createdAt ?? new Date();
   const trendStart = new Date(trendEnd.getTime() - 7 * 86400000);
@@ -55,7 +55,7 @@ export async function AgentDashboard({ actor, drawId }: { actor: Actor; drawId?:
   const donut = `conic-gradient(#cbd5da 0 ${draftEnd}%,#15979a ${draftEnd}% ${confirmedEnd}%,#efb136 ${confirmedEnd}% ${lockedEnd}%,#77b9df ${lockedEnd}% 100%)`;
   const salesByDay = new Map<string,number>(); for (const bill of trendBills) { const key = DAY.format(bill.createdAt); salesByDay.set(key,(salesByDay.get(key)??0)+Number(bill.totalStake)); }
   const trend = Array.from({ length: 7 }, (_, index) => { const date = new Date(trendEnd.getTime() - (6-index)*86400000); const label = DAY.format(date); return { label, value: salesByDay.get(label) ?? 0 }; }); const maxTrend = Math.max(...trend.map((row) => row.value),1); const points = trend.map((row,index)=>({ ...row,x:24+index*108.5,y:150-row.value/maxTrend*112 })); const pointString=points.map((p)=>`${p.x},${p.y}`).join(" "); const area=`M ${points[0]?.x??24} 150 L ${points.map((p)=>`${p.x} ${p.y}`).join(" L ")} L ${points.at(-1)?.x??675} 150 Z`;
-  const topNumbers: [string, number][] = topNumberRows.map((row) => [row.number, Number(row._sum.stake ?? 0)]); const perNumberLimit=Number(agent?.perNumberLimit??0);
+  const topNumbers: [string, number][] = topNumberRows.map((row) => [row.number, moneyDecimal(row._sum.stake).toNumber()]); const perNumberLimit=Number(agent?.perNumberLimit??0);
   const draftCount=statuses.DRAFT;
   const taskDraw = creditDraw;
   const tasks=[

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { drawSummary } from "@/lib/reports/service";
 import { sanitizeLabel } from "./sanitize";
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyText } from "@/lib/money";
 
 /**
  * ข้อมูลสรุปที่ส่งให้ผู้ช่วย AI
@@ -369,14 +369,14 @@ export async function buildOwnerSnapshot(
       }),
     ]);
 
-  const overallSales = Number(overallBillTotals._sum.totalStake ?? 0);
+  const overallSales = moneyDecimal(overallBillTotals._sum.totalStake).toNumber();
   const prizeTypeById = new Map(allPrizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
   const repeatCustomers = overallCustomerGroups.filter((row) => row._count._all > 1).length;
   const overallHighDemandNumbers = overallNumberDemand
     .map((row) => ({
       number: row.number,
       itemCount: row._count._all,
-      stake: Number(row._sum.stake ?? 0),
+      stake: moneyDecimal(row._sum.stake).toNumber(),
     }))
     .sort(
       (left, right) =>
@@ -390,7 +390,7 @@ export async function buildOwnerSnapshot(
     .map((row) => ({
       prizeType: sanitizeLabel(prizeTypeById.get(row.prizeTypeId)),
       itemCount: row._count._all,
-      stake: Number(row._sum.stake ?? 0),
+      stake: moneyDecimal(row._sum.stake).toNumber(),
     }))
     .sort((left, right) => right.stake - left.stake || right.itemCount - left.itemCount)
     .slice(0, 5)
@@ -413,10 +413,10 @@ export async function buildOwnerSnapshot(
       status: draw.status,
       cutoffAt: draw.cutoffAt.toISOString(),
       bills: totals?._count._all ?? 0,
-      sales: Number(totals?._sum.totalStake ?? 0).toFixed(2),
-      prizeExpense: Number(totals?._sum.totalPayout ?? 0).toFixed(2),
-      commission: settled ? Number(settled._sum.commission ?? 0).toFixed(2) : null,
-      net: settled ? Number(settled._sum.net ?? 0).toFixed(2) : null,
+      sales: moneyText(totals?._sum.totalStake),
+      prizeExpense: moneyText(totals?._sum.totalPayout),
+      commission: settled ? moneyText(settled._sum.commission) : null,
+      net: settled ? moneyText(settled._sum.net) : null,
       settlementCalculated: settled !== undefined,
     };
   });
@@ -439,8 +439,8 @@ export async function buildOwnerSnapshot(
     .map((row) => ({
       agent: agentById.get(row.agentId),
       bills: row._count._all,
-      sales: Number(row._sum.totalStake ?? 0),
-      prizeExpense: Number(row._sum.totalPayout ?? 0),
+      sales: moneyDecimal(row._sum.totalStake).toNumber(),
+      prizeExpense: moneyDecimal(row._sum.totalPayout).toNumber(),
     }))
     .filter((row) => row.agent !== undefined)
     .sort((left, right) => right.sales - left.sales || right.bills - left.bills)
@@ -566,7 +566,7 @@ export async function buildOwnerSnapshot(
       bills: overallBillTotals._count._all,
       items: overallItemCount,
       sales: overallSales.toFixed(2),
-      prizeExpense: Number(overallBillTotals._sum.totalPayout ?? 0).toFixed(2),
+      prizeExpense: moneyText(overallBillTotals._sum.totalPayout),
       uniqueCustomers: overallCustomerGroups.length,
       repeatCustomers,
       repeatRatePercent: (

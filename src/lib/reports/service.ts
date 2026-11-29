@@ -117,10 +117,10 @@ export async function drawSummary(actor: Actor, drawId?: string): Promise<DrawSu
     `),
   ]);
 
-  const gross = billAgg._sum.totalStake ?? ZERO;
-  const payout = billAgg._sum.totalPayout ?? ZERO;
-  const commission = settlementAgg._sum.commission ?? ZERO;
-  const net = settlementAgg._sum.net ?? ZERO;
+  const gross = moneyDecimal(billAgg._sum.totalStake);
+  const payout = moneyDecimal(billAgg._sum.totalPayout);
+  const commission = moneyDecimal(settlementAgg._sum.commission);
+  const net = moneyDecimal(settlementAgg._sum.net);
   const pendingSettlement = draw ? settlementCount === 0 : (pendingRows[0]?.pending ?? false);
 
   return {
@@ -171,8 +171,8 @@ export async function byAgent(actor: Actor, drawId?: string): Promise<AgentRow[]
     WITH bill_agg AS (
       SELECT b."agentId",
              COUNT(*)::int AS "billCount",
-             COALESCE(SUM(b."totalStake"), 0) AS gross,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${reportTable("bills")} b
       WHERE ${reportBillSql(actor, drawId)}
       GROUP BY b."agentId"
@@ -186,8 +186,8 @@ export async function byAgent(actor: Actor, drawId?: string): Promise<AgentRow[]
       GROUP BY b."agentId"
     ), settlement_agg AS (
       SELECT s."agentId",
-             COALESCE(SUM(s.commission), 0) AS commission,
-             COALESCE(SUM(s.net), 0) AS net
+             COALESCE(SUM((s.commission::numeric / 100)), 0) AS commission,
+             COALESCE(SUM((s.net::numeric / 100)), 0) AS net
       FROM ${reportTable("settlements")} s
       WHERE ${reportSettlementSql(actor, drawId)}
       GROUP BY s."agentId"
@@ -343,8 +343,8 @@ export async function chartMatrix(actor: Actor, input: ChartMatrixFilters = {}):
   const rows = await prisma.$queryRaw<MatrixRow[]>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."drawId", b."agentId", COUNT(*)::int AS bills,
-             COALESCE(SUM(b."totalStake"), 0) AS gross,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${reportTable("bills")} b
       WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(draws.map((draw) => draw.id))})
         ${agentIds.length ? Prisma.sql`AND b."agentId" IN (${Prisma.join(agentIds)})` : Prisma.empty}
@@ -361,8 +361,8 @@ export async function chartMatrix(actor: Actor, input: ChartMatrixFilters = {}):
     SELECT ba."drawId", ba."agentId", a.code AS "agentCode", a.name AS "agentName", a.status AS "agentStatus",
            ba.bills, COALESCE(ia.items, 0)::int AS items,
            COALESCE(ia.winners, 0)::int AS winners, ba.gross, ba.payout,
-           COALESCE(s.commission, 0) AS commission,
-           COALESCE(s.net, 0) AS net
+           COALESCE((s.commission::numeric / 100), 0) AS commission,
+           COALESCE((s.net::numeric / 100), 0) AS net
     FROM bill_agg ba
     JOIN ${reportTable("agents")} a ON a.id = ba."agentId"
     LEFT JOIN item_agg ia ON ia."drawId" = ba."drawId" AND ia."agentId" = ba."agentId"
@@ -448,8 +448,8 @@ export async function byDraw(actor: Actor, drawId?: string): Promise<DrawReportR
     WITH bill_agg AS (
       SELECT b."drawId",
              COUNT(*)::int AS "billCount",
-             COALESCE(SUM(b."totalStake"), 0) AS gross,
-             COALESCE(SUM(b."totalPayout"), 0) AS payout
+             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
+             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
       FROM ${reportTable("bills")} b
       WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(drawIds)})
       GROUP BY b."drawId"
@@ -463,8 +463,8 @@ export async function byDraw(actor: Actor, drawId?: string): Promise<DrawReportR
       GROUP BY b."drawId"
     ), settlement_agg AS (
       SELECT s."drawId",
-             COALESCE(SUM(s.commission), 0) AS commission,
-             COALESCE(SUM(s.net), 0) AS net
+             COALESCE(SUM((s.commission::numeric / 100)), 0) AS commission,
+             COALESCE(SUM((s.net::numeric / 100)), 0) AS net
       FROM ${reportTable("settlements")} s
       WHERE ${reportSettlementSql(actor)} AND s."drawId" IN (${Prisma.join(drawIds)})
       GROUP BY s."drawId"
@@ -524,8 +524,8 @@ export async function byPrizeType(actor: Actor, drawId?: string): Promise<PrizeT
            pt.name,
            COUNT(i.id)::int AS "itemCount",
            COUNT(i.id) FILTER (WHERE i."isWinner")::int AS "winnerCount",
-           COALESCE(SUM(i.stake), 0) AS gross,
-           COALESCE(SUM(i.payout), 0) AS payout
+           COALESCE(SUM((i.stake::numeric / 100)), 0) AS gross,
+           COALESCE(SUM((i.payout::numeric / 100)), 0) AS payout
     FROM ${reportTable("bill_items")} i
     JOIN ${reportTable("bills")} b ON b.id = i."billId"
     JOIN ${reportTable("prize_types")} pt ON pt.id = i."prizeTypeId"

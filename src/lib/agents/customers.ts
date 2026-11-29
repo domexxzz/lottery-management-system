@@ -27,7 +27,7 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
       SELECT b."agentId",
              CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(BTRIM(b.title)) END AS key,
              CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE BTRIM(b.title) END AS name,
-             b."totalStake", b."totalPayout", b."createdAt"
+             (b."totalStake"::numeric / 100) AS "totalStake", (b."totalPayout"::numeric / 100) AS "totalPayout", b."createdAt"
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
@@ -37,8 +37,8 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
     SELECT n."agentId", a.code AS "agentCode", a.name AS "agentName",
            n.key, MIN(n.name) AS name,
            COUNT(*)::int AS "billCount",
-           COALESCE(SUM(n."totalStake"), 0) AS gross,
-           COALESCE(SUM(n."totalPayout"), 0) AS payout,
+           COALESCE(SUM((n."totalStake"::numeric / 100)), 0) AS gross,
+           COALESCE(SUM((n."totalPayout"::numeric / 100)), 0) AS payout,
            MAX(n."createdAt") AS "lastBillAt"
     FROM normalized n
     JOIN ${table("agents")} a ON a.id = n."agentId"

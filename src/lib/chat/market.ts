@@ -74,8 +74,8 @@ async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"
     { prize_type: string; stake: unknown; share: unknown; item_count: unknown }[]
   >`
     SELECT pt."name" AS prize_type,
-           SUM(bi."stake") AS stake,
-           100.0 * SUM(bi."stake") / NULLIF(SUM(SUM(bi."stake")) OVER (), 0) AS share,
+           SUM((bi."stake"::numeric / 100)) AS stake,
+           100.0 * SUM((bi."stake"::numeric / 100)) / NULLIF(SUM(SUM((bi."stake"::numeric / 100))) OVER (), 0) AS share,
            COUNT(*) AS item_count
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
@@ -103,8 +103,8 @@ async function buildChannelMix(actor: Actor): Promise<MarketInsight["channelMix"
     { code: string; sales: unknown; share: unknown; customers: unknown }[]
   >`
     SELECT a."code" AS code,
-           SUM(b."totalStake") AS sales,
-           100.0 * SUM(b."totalStake") / NULLIF(SUM(SUM(b."totalStake")) OVER (), 0) AS share,
+           SUM((b."totalStake"::numeric / 100)) AS sales,
+           100.0 * SUM((b."totalStake"::numeric / 100)) / NULLIF(SUM(SUM((b."totalStake"::numeric / 100))) OVER (), 0) AS share,
            COUNT(DISTINCT b."title") AS customers
     FROM ${table("bills")} b
     JOIN ${table("agents")} a ON a."id" = b."agentId"
@@ -140,7 +140,7 @@ async function buildConcentration(
   >`
     WITH per_customer AS (
       SELECT b."title" AS title,
-             SUM(b."totalStake") AS spend,
+             SUM((b."totalStake"::numeric / 100)) AS spend,
              COUNT(DISTINCT b."drawId") AS draws
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
@@ -172,7 +172,7 @@ async function buildConcentration(
 async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
   const months = await prisma.$queryRaw<{ period: string; sales: unknown }[]>`
     SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
-           COALESCE(SUM(b."totalStake"), 0) AS sales
+           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"

@@ -23,7 +23,7 @@ import { releaseNumbers, reserveNumbers } from "@/lib/draws/number-usage";
 import { assertBillEvidenceReady } from "@/lib/evidence/service";
 import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
-import { moneyDecimal, moneyText, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, moneyText, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 export type ItemInput = {
   prizeTypeId: string;
@@ -261,7 +261,7 @@ async function loadPrizeRules(
   return new Map(rows.map((r) => [r.id, {
     ...r,
     payoutRate: rateDecimal(r.payoutRate),
-    maxStakePerItem: r.maxStakePerItem === null ? null : moneyDecimal(r.maxStakePerItem),
+    maxStakePerItem: r.maxStakePerItem === null ? null : moneyDecimalOrNull(r.maxStakePerItem),
   }]));
 }
 
@@ -307,7 +307,7 @@ export async function replaceDraftItems(
           stake: toSatang(item.stake),
           packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
-          payoutRateSnapshot: rules.get(item.prizeTypeId)?.payoutRate ?? new Prisma.Decimal(0),
+          payoutRateSnapshot: toRateE4(rateDecimal(rules.get(item.prizeTypeId)?.payoutRate ?? null)),
         })),
       });
     }
@@ -398,7 +398,7 @@ export async function updateBillBeforeCutoff(
 
     const rules = await loadPrizeRules(tx, bill.organizationId, bill.draw.lotteryType);
     const restrictions = await loadRestrictions(tx, bill.drawId);
-    const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimal(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
+    const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
     const parsed = parseItems(input.items, rules);
     const committed = await tx.bill.aggregate({
       where: {
@@ -415,7 +415,7 @@ export async function updateBillBeforeCutoff(
       rules,
       agent: agentLimitsOf(bill.agent),
       draw: bill.draw,
-      existingStakeInDraw: moneyDecimal(committed._sum.totalStake ?? new Prisma.Decimal(0)),
+      existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
       now: new Date(),
       ignoreDrawWindow: managerOverride,
       restrictions,
@@ -816,7 +816,7 @@ async function confirmInTx(
 
   const rules = await loadPrizeRules(tx, bill.organizationId, bill.draw.lotteryType);
   const restrictions = await loadRestrictions(tx, bill.drawId);
-  const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimal(bill.draw.numberCap), bill.id, bill.items.map((item) => item.prizeTypeId));
+  const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, bill.items.map((item) => item.prizeTypeId));
 
   // ยอดที่ Agent ใช้ไปแล้วในรอบนี้ นับเฉพาะบิลที่มีผลผูกพัน ไม่รวมร่างและบิลที่ลบแล้ว
   const committed = await tx.bill.aggregate({
@@ -833,8 +833,8 @@ async function confirmInTx(
   const draftItems: DraftItem[] = bill.items.map((item) => draftItemOf({
     prizeTypeId: item.prizeTypeId,
     number: item.number,
-    stake: toSatang(item.stake),
-    packagePrice: toSatangOrNull(item.packagePrice),
+    stake: toSatang(moneyDecimal(item.stake)),
+    packagePrice: toSatangOrNull(moneyDecimalOrNull(item.packagePrice)),
     quantity: item.quantity,
   }));
 
@@ -843,7 +843,7 @@ async function confirmInTx(
     rules,
     agent: agentLimitsOf(bill.agent),
     draw: { status: bill.draw.status, cutoffAt: bill.draw.cutoffAt },
-    existingStakeInDraw: moneyDecimal(committed._sum.totalStake ?? new Prisma.Decimal(0)),
+    existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
     now: new Date(),
     restrictions,
     numberCap,
@@ -1112,7 +1112,7 @@ async function placeSlipOnce(
           stake: toSatang(item.stake),
           packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
-          payoutRateSnapshot: rules.get(item.prizeTypeId)?.payoutRate ?? new Prisma.Decimal(0),
+          payoutRateSnapshot: toRateE4(rateDecimal(rules.get(item.prizeTypeId)?.payoutRate ?? null)),
         })),
       });
 
@@ -1426,7 +1426,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
      */
     parts AS (
       SELECT COALESCE(b."slipId", b."id") AS slip_id,
-             b."id", b."status", b."totalStake", b."totalPayout", b."createdAt", b."drawSequence"
+             b."id", b."status", (b."totalStake"::numeric / 100) AS "totalStake", (b."totalPayout"::numeric / 100) AS "totalPayout", b."createdAt", b."drawSequence"
       FROM ${table("bills")} b
       JOIN matched m ON m.slip_id = COALESCE(b."slipId", b."id")
       WHERE b."organizationId" = ${actor.organizationId}

@@ -8,7 +8,7 @@ import { toBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
 import { LAO_PRIZE_TYPES } from "./rules";
 import { createLaoDraws, enterLaoResult, removeCapOverride, setCapOverride } from "./service";
-import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, toRateE4, toSatang } from "@/lib/money";
 
 let f: Fixtures;
 let lao: { id: string };
@@ -124,7 +124,7 @@ describe("รับบิลหวยลาว", () => {
     });
     expect(placed.billNumber).toMatch(/^A00103\d{6}0001-/);
     const packageItems = await prisma.billItem.findMany({ where: { billId: placed.billId, prizeTypeId: pt[201] }, orderBy: { stake: "asc" } });
-    expect(packageItems.map((item) => [moneyDecimal(item.packagePrice)?.toFixed(0), item.quantity, moneyDecimal(item.stake).toFixed(0)])).toEqual([["30", 1, "30"], ["60", 1, "60"], ["120", 1, "120"]]);
+    expect(packageItems.map((item) => [moneyDecimalOrNull(item.packagePrice)?.toFixed(0), item.quantity, moneyDecimal(item.stake).toFixed(0)])).toEqual([["30", 1, "30"], ["60", 1, "60"], ["120", 1, "120"]]);
     await expect(placeBill(f.actors.AGENT1, { drawId: laoSet.id, title: "ประเภทเดิม", items: [bet(202, "123", "5")] }))
       .rejects.toThrow(/ประเภทรางวัล/);
     await expect(placeBill(f.actors.AGENT1, { drawId: laoSet.id, title: "โต๊ดแยกไม่ได้แล้ว", items: [bet(203, "2143", "60")] }))
@@ -175,9 +175,9 @@ describe("รับบิลหวยลาว", () => {
     const removed = before.items.find((item) => item.number === "0751")!;
     await deleteBillItemBeforeCutoff(f.actors.AGENT1, placed.billId, removed.id);
     const after = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } });
-    expect(after.items.map((item) => [item.number, Number(item.packagePrice), item.quantity, Number(item.stake)]))
+    expect(after.items.map((item) => [item.number, Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.stake))]))
       .toEqual([["1234", 60, 2, 120]]);
-    expect(Number(after.totalStake)).toBe(120);
+    expect(Number(moneyDecimal(after.totalStake))).toBe(120);
   });
 
   test("เพดาน 2,000 แยกตามประเภท และ Owner ตั้งเพดานเฉพาะเลขได้ (Admin ตั้งไม่ได้)", async () => {
@@ -253,7 +253,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       where: { bill: { drawId: laoSet.id } },
       select: { number: true, payout: true, isWinner: true },
     });
-    expect(Object.fromEntries(setItems.map((item) => [item.number, { payout: Number(item.payout), isWinner: item.isWinner }]))).toEqual({
+    expect(Object.fromEntries(setItems.map((item) => [item.number, { payout: Number(moneyDecimal(item.payout)), isWinner: item.isWinner }]))).toEqual({
       "9441": { payout: 25_500, isWinner: true },
       "4194": { payout: 1_125, isWinner: true },
       "0441": { payout: 9_250, isWinner: true },
@@ -299,7 +299,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
     expect(preview!.payout.toFixed(2)).toBe("178500.00");
     expect(preview!.winningItems).toBe(3);
     const items = await prisma.billItem.findMany({ where: { bill: { drawId: laoSet.id } }, orderBy: { stake: "asc" }, select: { id: true, stake: true, payout: true } });
-    expect(items.map((item) => [Number(item.stake), Number(item.payout)])).toEqual([[30, 25_500], [60, 51_000], [120, 102_000]]);
+    expect(items.map((item) => [Number(moneyDecimal(item.stake)), Number(moneyDecimal(item.payout))])).toEqual([[30, 25_500], [60, 51_000], [120, 102_000]]);
     expect(await prisma.billItemWinningPrize.count({ where: { isPaid: true, billItem: { bill: { drawId: laoSet.id } } } })).toBe(3);
     expect(await prisma.billItemWinningPrize.count({ where: { billItem: { bill: { drawId: laoSet.id } } } })).toBe(24);
   });
@@ -315,7 +315,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       include: { items: { orderBy: { packagePrice: "asc" } } },
     });
     expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("630.00");
-    expect(bill.items.map((item) => [Number(item.packagePrice), item.quantity, Number(item.stake)]))
+    expect(bill.items.map((item) => [Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.stake))]))
       .toEqual([[30, 5, 150], [60, 4, 240], [120, 2, 240]]);
 
     await lockDrawManually(f.actors.ADMIN, laoSet.id);
@@ -328,7 +328,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       orderBy: { payout: "asc" },
       select: { payout: true, billItem: { select: { packagePrice: true, quantity: true } } },
     });
-    expect(paid.map((row) => [Number(row.billItem.packagePrice), row.billItem.quantity, Number(row.payout)]))
+    expect(paid.map((row) => [Number(moneyDecimal(row.billItem.packagePrice)), row.billItem.quantity, Number(moneyDecimal(row.payout))]))
       .toEqual([[30, 5, 127_500], [60, 4, 204_000], [120, 2, 204_000]]);
   });
 
@@ -343,7 +343,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       include: { items: { orderBy: { createdAt: "asc" } } },
     });
     expect(before.items).toHaveLength(2);
-    expect(before.items.map((item) => [item.id, item.quantity, Number(item.stake)]))
+    expect(before.items.map((item) => [item.id, item.quantity, Number(moneyDecimal(item.stake))]))
       .toEqual([[before.items[0]!.id, 5, 150], [before.items[1]!.id, 1, 30]]);
     expect(moneyDecimal(before.totalStake).toFixed(2)).toBe("180.00");
 
@@ -356,7 +356,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       include: { items: { orderBy: { createdAt: "asc" }, include: { winningPrizes: true } } },
     });
     expect(after.items).toHaveLength(2);
-    expect(after.items.map((item) => [item.quantity, Number(item.payout)]))
+    expect(after.items.map((item) => [item.quantity, Number(moneyDecimal(item.payout))]))
       .toEqual([[5, 5_625], [1, 1_125]]);
     expect(after.items.every((item) => item.winningPrizes.filter((row) => row.isPaid).length === 1)).toBe(true);
 
@@ -377,9 +377,9 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
     const [preview] = await calculateSettlement(f.actors.ADMIN, laoSet.id);
     expect(preview!.payout.toFixed(2)).toBe("1775.00");
     const items = await prisma.billItem.findMany({ where: { bill: { drawId: laoSet.id } }, orderBy: { number: "asc" }, select: { number: true, payout: true } });
-    expect(items.map((item) => [item.number, Number(item.payout)])).toEqual([["1134", 350], ["1239", 1_425]]);
+    expect(items.map((item) => [item.number, Number(moneyDecimal(item.payout))])).toEqual([["1134", 350], ["1239", 1_425]]);
     const selected = await prisma.billItemWinningPrize.findMany({ where: { isPaid: true, billItem: { bill: { drawId: laoSet.id } } }, orderBy: { payout: "asc" }, select: { prizeKey: true, payout: true } });
-    expect(selected.map((row) => [row.prizeKey, Number(row.payout)])).toEqual([["LAST_2", 350], ["FIRST_3_EXACT", 1_425]]);
+    expect(selected.map((row) => [row.prizeKey, Number(moneyDecimal(row.payout))])).toEqual([["LAST_2", 350], ["FIRST_3_EXACT", 1_425]]);
   });
 
   test("Test F: เลขและราคาชุดเดียวกันคนละบิลคำนวณแยกตาม Bet ID", async () => {
@@ -399,7 +399,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       const { preview, bill } = await settleLaoSet("Test 1", [bet(201, "1234", "30", 5)], "561342");
       const item = bill.items[0]!;
       expect(item.winningPrizes.map((row) => row.prizeKey).sort()).toEqual(["LAST_3_PERMUTATION", "PERMUTATION_4"]);
-      expect(item.winningPrizes.filter((row) => row.isPaid).map((row) => [row.prizeKey, Number(row.payout)])).toEqual([["PERMUTATION_4", 5_625]]);
+      expect(item.winningPrizes.filter((row) => row.isPaid).map((row) => [row.prizeKey, Number(moneyDecimal(row.payout))])).toEqual([["PERMUTATION_4", 5_625]]);
       expect(preview.payout.toFixed(2)).toBe("5625.00");
       expect(moneyDecimal(bill.totalPayout).toFixed(2)).toBe("5625.00");
       expect(bill.status).toBe("SETTLED");
@@ -411,7 +411,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         bet(201, "1234", "60", 4),
         bet(201, "1234", "120", 2),
       ], "561342");
-      expect(bill.items.map((item) => [Number(item.packagePrice), item.quantity, Number(item.payout)]))
+      expect(bill.items.map((item) => [Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.payout))]))
         .toEqual([[30, 5, 5_625], [60, 4, 9_000], [120, 2, 9_000]]);
       expect(bill.items.every((item) => item.winningPrizes.length === 2 && item.winningPrizes.filter((row) => row.isPaid).length === 1)).toBe(true);
       expect(bill.items.flatMap((item) => item.winningPrizes.filter((row) => row.isPaid).map((row) => row.prizeKey)))
@@ -426,7 +426,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         bet(201, "4567", "60", 10),
         bet(201, "4567", "120", 3),
       ], "125467");
-      expect(bill.items.map((item) => [Number(item.packagePrice), item.quantity, Number(item.payout)]))
+      expect(bill.items.map((item) => [Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.payout))]))
         .toEqual([[30, 1, 1_125], [60, 10, 22_500], [120, 3, 13_500]]);
       expect(bill.items.every((item) => item.winningPrizes.length === 3 && item.winningPrizes.filter((row) => row.isPaid)[0]?.prizeKey === "PERMUTATION_4")).toBe(true);
       expect(preview.payout.toFixed(2)).toBe("37125.00");
@@ -441,7 +441,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         bet(201, "5678", "120", 2),
         bet(201, "9999", "60", 5),
       ], "561278");
-      expect(bill.items.map((item) => [item.number, Number(item.packagePrice), item.quantity, Number(item.payout), item.isWinner]))
+      expect(bill.items.map((item) => [item.number, Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.payout)), item.isWinner]))
         .toEqual([
           ["1234", 30, 5, 1_750, true],
           ["1234", 60, 4, 2_800, true],

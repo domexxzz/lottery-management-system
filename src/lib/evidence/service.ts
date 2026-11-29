@@ -1,3 +1,4 @@
+import { toSatang } from "@/lib/money";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { Prisma, type AttachmentStatus, type AttachmentType } from "@prisma/client";
@@ -206,9 +207,11 @@ export async function uploadBillAttachment(
             organizationId: bill.organizationId,
             billId: bill.id,
             ...parsedPayment,
+            amount: toSatang(parsedPayment.amount),
           },
           update: {
             ...parsedPayment,
+            amount: toSatang(parsedPayment.amount),
             verificationStatus: "PENDING",
             verifiedById: null,
             verifiedAt: null,

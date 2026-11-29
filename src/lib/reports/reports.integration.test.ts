@@ -7,7 +7,7 @@ import { approveResult, enterResult } from "@/lib/results/service";
 import { calculateSettlement } from "@/lib/settlement/service";
 import { byAgent, byDraw, byPrizeType, chartMatrix, drawSummary, searchBills } from "@/lib/reports/service";
 import { getAgentReport, getSimpleAgentReport } from "@/lib/reports/agent-report";
-import { sumMoney, toRateE4, toSatang } from "@/lib/money";
+import { moneyDecimal, sumMoney, toRateE4, toSatang } from "@/lib/money";
 import { loadWinningBillsReport } from "@/lib/reports/winning-bills";
 import { loadAccountingReport } from "@/lib/reports/accounting";
 import { parseAccountingQuery } from "@/lib/reports/accounting-period";
@@ -420,7 +420,7 @@ describe("Agent เห็นเป้าโปรโมชั่นของต�
     const report = await getSimpleAgentReport(f.actors.AGENT1);
     expect(report.promotionProgress).toHaveLength(1);
     const target = report.promotionProgress[0]!;
-    expect(target.gross.toFixed(2)).toBe("400.00");
+    expect(moneyDecimal(target.gross).toFixed(2)).toBe("400.00");
     expect(target.minGross.toFixed(2)).toBe("1000.00");
     expect(target.remaining.toFixed(2)).toBe("600.00");
     expect(target.reached).toBe(false);

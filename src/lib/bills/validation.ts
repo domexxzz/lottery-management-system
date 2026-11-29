@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { MAX_STAKE_PER_ITEM, MIN_STAKE_PER_ITEM } from "./betting";
 import type { MatchRule } from "@prisma/client";
@@ -334,7 +334,7 @@ export function draftItemOf(row: BillItemRow): DraftItem {
     prizeTypeId: row.prizeTypeId,
     number: row.number,
     stake: moneyDecimal(row.stake),
-    packagePrice: row.packagePrice === null || row.packagePrice === undefined ? null : moneyDecimal(row.packagePrice),
+    packagePrice: row.packagePrice === null || row.packagePrice === undefined ? null : moneyDecimalOrNull(row.packagePrice),
     quantity: row.quantity,
   };
 }
@@ -345,7 +345,7 @@ export function agentLimitsOf(row: {
   perNumberLimit: bigint | Prisma.Decimal | null;
 }): AgentLimits {
   return {
-    creditLimit: row.creditLimit === null ? null : moneyDecimal(row.creditLimit),
-    perNumberLimit: row.perNumberLimit === null ? null : moneyDecimal(row.perNumberLimit),
+    creditLimit: row.creditLimit === null ? null : moneyDecimalOrNull(row.creditLimit),
+    perNumberLimit: row.perNumberLimit === null ? null : moneyDecimalOrNull(row.perNumberLimit),
   };
 }

@@ -197,9 +197,9 @@ export async function reconcileNumberUsage(
              CASE WHEN pt."matchRule" = 'PERMUTATION'
                   THEN array_to_string(ARRAY(SELECT ch FROM unnest(string_to_array(bi."number", NULL)) AS ch ORDER BY ch), '')
                   ELSE bi."number" END AS num,
-             -- bill_items.stake ยังเป็นบาท (จะแปลงในขั้นถัดไปของ Phase 2c)
-             -- คูณร้อยให้เป็นสตางค์ก่อน ไม่งั้นเทียบกับยอดสะสมไม่ได้
-             ROUND(SUM(bi."stake") * 100)::bigint AS used
+             -- bill_items.stake เป็นสตางค์แล้วเหมือนกับ usedStake จึงรวมตรง ๆ
+             -- รอยต่อที่เคยต้องคูณร้อยหายไปตอนแปลง bill_items ใน Phase 2c
+             SUM(bi."stake")::bigint AS used
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"

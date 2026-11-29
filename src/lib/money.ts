@@ -274,3 +274,28 @@ export function toSatangOrNull(value: Prisma.Decimal | string | number | null | 
 export function toRateE4OrNull(value: Prisma.Decimal | string | number | null | undefined): RateE4 | null {
   return value === null || value === undefined ? null : toRateE4(value);
 }
+
+/*
+ * คู่แฝดฝั่งอ่านที่รักษาค่า null ไว้
+ *
+ * moneyDecimal(null) คืนศูนย์ ซึ่งสะดวกตอนรวมยอดแต่เป็นกับดักร้ายแรงกับคอลัมน์
+ * ที่ null หมายถึง "ไม่กำหนด" ไม่ใช่ "ศูนย์"
+ *
+ * เจอจริงตอนย้าย: เพดานเลขของงวดที่ตั้งเป็นไม่จำกัด (numberCap = null) ถูกแปลง
+ * เป็นศูนย์ ทำให้ทุกบิลถูกปฏิเสธด้วยข้อความ "เลขเต็ม ยอดครบ 0 บาทแล้ว"
+ * ซึ่งอ่านแล้วไม่มีทางเดาว่าต้นเหตุคือการแปลงหน่วย
+ *
+ * คอลัมน์ที่ null มีความหมาย: numberCap, creditLimit, perNumberLimit,
+ * maxStakePerItem, packagePrice, capStake, commissionBaseRateSnapshot
+ * และ commissionPromotion* ทั้งชุด
+ */
+
+/** เงิน -> Decimal บาท โดย null ยังเป็น null */
+export function moneyDecimalOrNull(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal | null {
+  return value === null || value === undefined ? null : moneyDecimal(value);
+}
+
+/** อัตรา -> Decimal โดย null ยังเป็น null */
+export function rateDecimalOrNull(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal | null {
+  return value === null || value === undefined ? null : rateDecimal(value);
+}
