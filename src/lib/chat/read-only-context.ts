@@ -1,6 +1,7 @@
 import type { Actor } from "@/lib/auth/context";
 import { orgScope } from "@/lib/auth/context";
-import { prisma } from "@/lib/db";
+import { Prisma } from "@prisma/client";
+import { databaseSchema, prisma } from "@/lib/db";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { sanitizeLabel } from "./sanitize";
 
@@ -14,6 +15,49 @@ function includesAny(query: string, words: string[]): boolean {
 
 function iso(value: Date | null): string | null {
   return value?.toISOString() ?? null;
+}
+
+/** ย้อนหลังเท่านี้เมื่อค้นชื่อลูกค้าจากคำถาม */
+const CUSTOMER_LOOKBACK_DAYS = 365;
+
+/**
+ * ชื่อลูกค้าที่ถูกเอ่ยถึงในคำถาม
+ *
+ * ของเดิมโหลดชื่อลูกค้าที่ไม่ซ้ำกันทั้งองค์กรขึ้นมาแล้วค่อยกรองใน JS ซึ่งทำงาน
+ * ทุกครั้งที่มีคนพิมพ์ถาม บนข้อมูลพัฒนามันเร็วเพราะมีบิลไม่กี่ใบ แต่โตตาม
+ * จำนวนบิลทั้งหมดแบบไม่มีเพดาน ระบบที่ใช้งานมาหลายปีจะดึงชื่อหลายหมื่นแถว
+ * มาไว้ในหน่วยความจำของ Worker ทุกข้อความ ซึ่งเป็นจุดที่จะล้มก่อนอย่างอื่น
+ *
+ * ย้ายการเทียบลงไปให้ Postgres ทำ และคืนเฉพาะชื่อที่ตรงจริง ซึ่งมีไม่กี่แถว
+ * เสมอ พร้อมจำกัดช่วงเวลาให้ใช้ index (organizationId, createdAt) ได้ แทนที่
+ * จะไล่ทั้งตาราง
+ *
+ * ผลข้างเคียงที่ยอมรับ: ถามถึงลูกค้าที่ไม่ได้ซื้อเกินหนึ่งปีจะไม่ถูกจับชื่อ
+ * อัตโนมัติ ผู้ช่วยยังค้นผ่านเครื่องมืออื่นได้ และคำถามจริงเกือบทั้งหมดถามถึง
+ * ลูกค้าที่ยังซื้ออยู่
+ */
+function matchedCustomerTitles(organizationId: string, query: string): Promise<{ title: string }[]> {
+  const since = new Date(Date.now() - CUSTOMER_LOOKBACK_DAYS * 86_400_000);
+  // ILIKE กลับทาง: ถาม Postgres ว่าชื่อไหน "อยู่ข้างใน" คำถาม ไม่ใช่ขอชื่อทั้งหมดมาเทียบเอง
+  return prisma.$queryRaw<{ title: string }[]>`
+    SELECT DISTINCT b."title"
+    FROM ${billsTable()} b
+    WHERE b."organizationId" = ${organizationId}
+      AND b."createdAt" >= ${since}
+      AND length(trim(b."title")) >= 2
+      AND ${query} ILIKE '%' || replace(replace(replace(trim(b."title"), '\', '\\'), '%', '\%'), '_', '\_') || '%'
+    LIMIT ${DETAIL_LIMIT}
+  `;
+}
+
+/*
+ * $queryRaw ไม่ได้ schema จาก Prisma adapter ติดไปด้วย ถ้าปล่อยชื่อตารางเปล่า ๆ
+ * Postgres จะหาใน search_path ซึ่งคือ public ทำให้ integration test ที่รันใน
+ * schema แยกไปอ่านฐาน development แทนโดยไม่มี error
+ * ชื่อ schema มาจาก DATABASE_URL ไม่ได้มาจากผู้ใช้ และกรองอักขระก่อนใส่
+ */
+function billsTable(): Prisma.Sql {
+  return Prisma.raw(`"${databaseSchema().replace(/[^A-Za-z0-9_]/g, "")}"."bills"`);
 }
 
 /**
@@ -106,7 +150,7 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
       select: { id: true, name: true, status: true, opensAt: true, cutoffAt: true, lockedAt: true, closedAt: true },
     }),
     wantsBills
-      ? prisma.bill.findMany({ where: scope, select: { title: true }, distinct: ["title"] })
+      ? matchedCustomerTitles(actor.organizationId, query)
       : Promise.resolve([]),
   ]);
 
@@ -119,10 +163,9 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
     const name = draw.name.toLocaleLowerCase("th-TH");
     return name.length >= 1 && query.includes(name);
   });
-  const mentionedCustomers = customerTitles.filter((row) => {
-    const title = row.title.trim().toLocaleLowerCase("th-TH");
-    return title.length >= 2 && query.includes(title);
-  });
+  // ไม่กรองซ้ำใน JS แล้ว เพราะคิวรีคืนเฉพาะชื่อที่อยู่ในคำถามอยู่แล้ว
+  // กรองสองที่ด้วยกฎที่เขียนต่างกันคือทางที่ทำให้สองฝั่งเพี้ยนจากกันเงียบ ๆ
+  const mentionedCustomers = customerTitles;
   const billNumbers = [...new Set(query.match(/\b\d{8}\b/g) ?? [])];
   const hasSpecificBillFilter = billNumbers.length > 0 || mentionedCustomers.length > 0 || mentionedAgents.length > 0 || mentionedDraws.length > 0;
 

@@ -88,7 +88,20 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     ? { ...listWhere, status: "SETTLED" }
     : { ...listWhere, status: { in: [] } };
 
-  const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, pendingCancellations, anomalyCount, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates] = await Promise.all([
+  /*
+   * ดึง Agent มาพร้อมก้อนเดียวกัน ไม่รอให้รู้ก่อนว่าใช้ Agent คนไหน
+   *
+   * ของเดิมรอผล groupBy ก่อน แล้วค่อยถามด้วย id: { in: agentIds } หน้านี้จึงมี
+   * สามชั้นที่ต้องรอกันเป็นลำดับ: ดึงงวด แล้ว Promise.all 14 คิวรี แล้วดึง Agent
+   *
+   * บนเครื่องพัฒนาไม่เห็นผล เพราะคุยกับ Postgres ผ่าน localhost แต่ production
+   * เดิน Worker ไป Hyperdrive ไป Render ทุกชั้นคือค่าหน่วงเครือข่ายหนึ่งรอบเต็ม
+   * ตัดชั้นที่สามออกจึงลดค่าหน่วงลงหนึ่งในสามของหน้านี้
+   *
+   * แลกกับการดึง Agent ทุกคนในองค์กรแทนเฉพาะคนที่ใช้ ซึ่งตาราง Agent มีหนึ่ง
+   * แถวต่อตัวแทนหนึ่งราย เป็นหลักสิบถึงหลักร้อย ไม่ได้โตตามจำนวนบิล
+   */
+  const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, pendingCancellations, anomalyCount, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates, agents] = await Promise.all([
     prisma.bill.aggregate({ where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.count({ where: { bill: moneyWhere } }),
     prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true } }),
@@ -129,6 +142,18 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
       where: { ...scope, ...(drawScope.drawIds === undefined ? {} : { drawId: { in: drawScope.drawIds } }), ...(filters.agentId ? { agentId: filters.agentId } : {}) },
       select: { drawId: true, agentId: true, commissionRateSnapshot: true },
     }),
+    prisma.agent.findMany({
+      where: scope,
+      select: {
+        id: true, code: true, name: true, commissionRate: true, laoCommissionRate: true,
+        commissionPromotionStartsOn: true,
+        commissionPromotionEndsOn: true,
+        commissionPromotionThaiMinGross: true,
+        commissionPromotionLaoMinGross: true,
+        commissionPromotionThaiRate: true,
+        commissionPromotionLaoRate: true,
+      },
+    }),
   ]);
 
   // งวดปัจจุบัน: งวดที่เลือก หรืองวดล่าสุดที่ยังไม่ปิด หรืองวดล่าสุด — ใช้รายการงวดที่ดึงมาแล้ว ไม่ query ซ้ำ
@@ -138,24 +163,6 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     ?? drawScope.logicalDraws[0]
     ?? null;
 
-  const agentIds = [...new Set([
-    ...perAgentDraw.map((row) => row.agentId),
-    ...settlementByAgent.map((row) => row.agentId),
-    ...winningGroups.map((row) => row.agentId),
-    ...losingGroups.map((row) => row.agentId),
-  ])];
-  const agents = agentIds.length === 0 ? [] : await prisma.agent.findMany({
-    where: { ...scope, id: { in: agentIds } },
-    select: {
-      id: true, code: true, name: true, commissionRate: true, laoCommissionRate: true,
-      commissionPromotionStartsOn: true,
-      commissionPromotionEndsOn: true,
-      commissionPromotionThaiMinGross: true,
-      commissionPromotionLaoMinGross: true,
-      commissionPromotionThaiRate: true,
-      commissionPromotionLaoRate: true,
-    },
-  });
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
 
   /** อัตราของคู่ Agent × งวด คิดโปรโมชั่นจากยอดของงวดนั้น ไม่ใช่เรตปกติเสมอ */

@@ -73,3 +73,61 @@ describe("Owner AI read-only business context", () => {
     expect(after).toEqual(before);
   });
 });
+
+/*
+ * การจับชื่อลูกค้าจากคำถาม
+ *
+ * ของเดิมโหลดชื่อลูกค้าที่ไม่ซ้ำกันทั้งองค์กรมากรองใน JS ซึ่งโตตามจำนวนบิล
+ * แบบไม่มีเพดาน ย้ายไปให้ Postgres เทียบแล้ว เทสชุดนี้จึงล็อกพฤติกรรมที่
+ * ต้องไม่เปลี่ยน และล็อกกรณีที่โค้ดใหม่พลาดได้ง่ายกว่าเดิม
+ */
+/*
+ * การจับชื่อลูกค้าจากคำถาม
+ *
+ * ของเดิมโหลดชื่อลูกค้าที่ไม่ซ้ำกันทั้งองค์กรขึ้นมากรองใน JS ซึ่งโตตามจำนวนบิล
+ * แบบไม่มีเพดาน และทำงานทุกครั้งที่มีคนพิมพ์ถาม ย้ายไปให้ Postgres เทียบแล้ว
+ * เทสชุดนี้ล็อกพฤติกรรมที่ต้องไม่เปลี่ยน โดยดูที่บิลที่ถูกส่งเข้าบริบทจริง
+ * ไม่ใช่ดูค่ากลางทาง เพราะบิลคือสิ่งที่โมเดลได้เห็น
+ */
+describe("จับชื่อลูกค้าที่ถูกเอ่ยถึงในคำถาม", () => {
+  async function billFor(title: string) {
+    const { createDraftBill, replaceDraftItems } = await import("@/lib/bills/service");
+    const { billId } = await createDraftBill(f.actors.AGENT1, { drawId: f.draw.id, title });
+    await replaceDraftItems(f.actors.AGENT1, billId, [
+      { prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake: "10" },
+    ]);
+    return billId;
+  }
+
+  const customersIn = (context: Awaited<ReturnType<typeof buildReadOnlyBusinessContext>>) =>
+    context.details.bills.map((bill) => bill.customerReference);
+
+  test("ถามถึงชื่อไหน ได้บิลของคนนั้น ไม่พาคนอื่นมาด้วย", async () => {
+    await billFor("สมชาย");
+    await billFor("วิภาดา");
+
+    const customers = customersIn(await buildReadOnlyBusinessContext(f.actors.OWNER, "บิลของลูกค้าสมชายมีกี่ใบ"));
+
+    expect(customers).toContain("สมชาย");
+    expect(customers).not.toContain("วิภาดา");
+  });
+
+  test("ไม่เอ่ยชื่อใครเลย ได้บิลล่าสุดตามปกติ ไม่ใช่ว่าง", async () => {
+    await billFor("สมชาย");
+    const customers = customersIn(await buildReadOnlyBusinessContext(f.actors.OWNER, "ขอดูบิลล่าสุด"));
+    expect(customers).toContain("สมชาย");
+  });
+
+  /*
+   * % กับ _ เป็นอักขระแทนตัวอื่นของ LIKE ถ้าไม่ escape ลูกค้าชื่อ "ลูกค้า100%"
+   * จะกลายเป็นแพตเทิร์นที่ตรงกับทุกคำถามที่มีคำว่า ลูกค้า100 อยู่
+   */
+  test("ชื่อที่มีอักขระของ LIKE ไม่กลายเป็นตัวแทนตัวอื่น", async () => {
+    await billFor("ลูกค้า100%");
+    await billFor("วิภาดา");
+
+    const exact = customersIn(await buildReadOnlyBusinessContext(f.actors.OWNER, "บิลของลูกค้า100% วันนี้"));
+    expect(exact).toContain("ลูกค้า100%");
+    expect(exact).not.toContain("วิภาดา");
+  });
+});

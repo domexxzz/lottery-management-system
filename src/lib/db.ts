@@ -45,25 +45,41 @@ function cloudflareContext(): CloudflareContext | undefined {
  * เปิด socket ใหม่ให้ อาการจึงออกมาเป็น "ค้างหนึ่งครั้งแล้วหายเอง" ซึ่งหาต้นเหตุยาก
  * และโผล่เฉพาะตอนมีคนใช้งานจริง ไม่โผล่ตอนกดทดสอบทีละครั้ง
  *
- * กันสองชั้น
- *   1. WeakMap ผูก client กับ ExecutionContext ของ request จึงไม่ข้าม request
- *      ใช้ WeakMap เพื่อให้ client ถูกเก็บกวาดพร้อม request ไม่ต้องปิดเอง
- *   2. maxUses = 1 บอก pg ให้ทิ้ง connection หลังใช้ครั้งเดียว เผื่อชั้นแรกพลาด
- *      socket จึงไม่มีทางถูกใช้ซ้ำข้าม request แม้ client จะหลงไปถูกแชร์
+ * วิธีกัน
+ *   WeakMap ผูก client กับ ExecutionContext ของ request ซึ่งเป็น object ใหม่
+ *   ทุกครั้ง pool จึงเกิดและตายไปพร้อม request และ socket ไม่มีทางข้าม request
+ *   ใช้ WeakMap เพื่อให้ client ถูกเก็บกวาดพร้อม request ไม่ต้องปิดเอง
+ *
+ *   ถ้าบาง path ไม่ส่ง ExecutionContext มาให้ ต้องถอยไปผูกกับตัว context เอง
+ *   ซึ่งไม่รู้ว่าถูกใช้ซ้ำหรือไม่ เส้นทางนั้นจึงเปิด maxUses = 1 เพิ่มให้ pg
+ *   ทิ้ง connection หลังใช้ครั้งเดียว ยอมช้าแลกความถูกต้อง (ดู createClient)
  *
  * Node (dev, test, Docker) ยังใช้ client ตัวเดียวร่วมกันเหมือนเดิม เพราะที่นั่น
  * socket ไม่ผูกกับ request และการสร้าง pool ใหม่ทุก request จะเปลืองเปล่า ๆ
  */
 const clientsByRequest = new WeakMap<object, PrismaClient>();
 
-function createClient(connectionString: string, perRequest: boolean): PrismaClient {
+/*
+ * singleUseSockets บังคับทิ้ง connection หลังใช้คำสั่งเดียว
+ *
+ * วัดแล้วว่าหน้าแดชบอร์ดผู้บริหารยิง SQL 19 คำสั่งต่อการเปิดหนึ่งครั้ง โดย
+ * 14 คำสั่งอยู่ใน Promise.all เดียว ถ้าเปิดค่านี้ไว้ทุก request คำสั่งพวกนั้น
+ * ต้องเปิด connection คนละเส้นและทิ้งทันที บน Hyperdrive ทุกการเปิดมีค่า
+ * handshake ของตัวเอง หน้านั้นจะช้าขึ้นเท่ากับค่าหน่วงคูณจำนวนคำสั่ง
+ * (วัดบนเครื่องพัฒนาตอนใช้ connection ซ้ำได้: 19 คำสั่งเปิดแค่ 4 เส้น)
+ *
+ * ไม่จำเป็นเมื่อ client เป็นของ request นั้นคนเดียว เพราะ pool เกิดและตายไป
+ * พร้อม request socket จึงไม่มีทางข้าม request อยู่แล้ว เปิดเฉพาะกรณีที่
+ * ผูก client ไว้กับ object ที่ไม่แน่ใจว่าเป็นของ request เดียวจริง
+ */
+function createClient(connectionString: string, singleUseSockets: boolean): PrismaClient {
   const schema = new URL(connectionString).searchParams.get("schema") ?? undefined;
 
   return new PrismaClient({
     // Prisma 7 driver adapters do not infer `?schema=` from the connection URL.
     // Passing it explicitly keeps development and integration-test schemas isolated.
     adapter: new PrismaPg(
-      perRequest ? { connectionString, maxUses: 1, idleTimeoutMillis: 1 } : { connectionString },
+      singleUseSockets ? { connectionString, maxUses: 1, idleTimeoutMillis: 1 } : { connectionString },
       schema ? { schema } : undefined,
     ),
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
@@ -75,12 +91,17 @@ function currentClient(): PrismaClient {
   const hyperdriveUrl = context?.env?.HYPERDRIVE?.connectionString;
 
   if (context && hyperdriveUrl) {
-    // ถ้าไม่มี ExecutionContext ให้ผูก (บาง path ของ OpenNext) ใช้ตัว context เองเป็นกุญแจ
-    // ซึ่งแย่ที่สุดก็เท่ากับ cache ต่อ invocation ไม่ใช่ตลอดอายุ isolate
-    const key = context.ctx ?? context;
+    /*
+     * ExecutionContext เป็น object ใหม่ทุก request จึงเป็นกุญแจที่เชื่อถือได้
+     * ถ้าบาง path ของ OpenNext ไม่ส่งมาให้ ต้องถอยไปใช้ตัว context เองซึ่ง
+     * ไม่รู้ว่าถูกใช้ซ้ำข้าม request หรือไม่ เส้นทางนั้นจึงบังคับทิ้ง socket
+     * ทุกคำสั่ง ยอมช้าแลกกับความถูกต้อง ส่วนเส้นทางปกติได้ใช้ connection ซ้ำ
+     */
+    const requestContext = context.ctx;
+    const key = requestContext ?? context;
     const cached = clientsByRequest.get(key);
     if (cached) return cached;
-    const client = createClient(hyperdriveUrl, true);
+    const client = createClient(hyperdriveUrl, requestContext === undefined);
     clientsByRequest.set(key, client);
     return client;
   }
