@@ -183,7 +183,9 @@ export async function uploadBillAttachment(
     declaredMimeType: input.declaredMimeType,
   });
 
-  const storageKey = `organizations/${bill.organizationId}/draws/${bill.drawId}/bills/${bill.id}/${randomUUID()}.webp`;
+  // นามสกุลตามเนื้อไฟล์จริง ไม่ fix เป็น .webp แล้ว เพราะการแปลงฟอร์แมตย้ายไป
+  // ทำที่เบราว์เซอร์ ไฟล์ที่ยิง API ตรงจึงยังเป็น jpg หรือ png ได้ (ดู image.ts)
+  const storageKey = `organizations/${bill.organizationId}/draws/${bill.drawId}/bills/${bill.id}/${randomUUID()}.${processed.extension}`;
   await storage.upload({
     key: storageKey,
     body: processed.body,

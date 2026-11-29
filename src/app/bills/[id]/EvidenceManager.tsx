@@ -4,6 +4,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { visibleBillNumber } from "@/lib/bills/numbering";
+import { prepareEvidenceImage } from "@/lib/evidence/client-image";
 import { useRouter } from "next/navigation";
 import type { AttachmentStatus, AttachmentType, BillStatus } from "@prisma/client";
 import { AppDropdown } from "../../AppDropdown";
@@ -107,14 +108,24 @@ export function EvidenceManager({
   const canAddNew = canUpload && (billStatus === "DRAFT" || billStatus === "CONFIRMED") && activeItems.length < maxFiles;
   const hasCorrectedPending = activeItems.some((item) => item.status === "PENDING" && item.replacesId !== null);
 
-  function upload(file: File, type: AttachmentType, replacesId?: string) {
+  async function upload(file: File, type: AttachmentType, replacesId?: string) {
     if (uploading) return;
     setError(null);
     setFailedUpload(null);
     setUploading(true);
     setProgress(0);
+
+    /*
+     * ย่อรูปในเครื่องก่อนส่ง รูปจากมือถือ 3–5 MB เหลือราว 200–400 KB
+     * จึงอัปโหลดเร็วขึ้นหลายเท่าบนเน็ตมือถือ
+     *
+     * ถ้าย่อไม่สำเร็จจะได้ไฟล์เดิมกลับมา ไม่โยน error เพราะเซิร์ฟเวอร์ตรวจ
+     * และลบ metadata ให้อีกชั้นอยู่แล้ว การย่อพลาดต้องไม่ทำให้แนบไม่ได้
+     */
+    const prepared = await prepareEvidenceImage(file);
+
     const form = new FormData();
-    form.set("file", file);
+    form.set("file", prepared.file);
     form.set("type", type);
     form.set("idempotencyKey", crypto.randomUUID());
     if (replacesId) form.set("replacesId", replacesId);

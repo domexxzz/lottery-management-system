@@ -60,13 +60,13 @@ describe("private bill evidence with real MinIO", () => {
     expect(uploaded.status).toBe("PENDING");
 
     const stored = await prisma.billAttachment.findUniqueOrThrow({ where: { id: uploaded.id } });
-    expect(stored.storageKey).toMatch(new RegExp(`^organizations/${f.org.id}/draws/${f.draw.id}/bills/${billId}/[0-9a-f-]+\\.webp$`));
+    expect(stored.storageKey).toMatch(new RegExp(`^organizations/${f.org.id}/draws/${f.draw.id}/bills/${billId}/[0-9a-f-]+\\.png$`));
     expect(await getStorageProvider().objectExists(stored.storageKey)).toBe(true);
 
     const url = await signedAttachmentUrl(f.actors.AGENT1, uploaded.id, "inline");
     const response = await fetch(url);
     expect(response.ok).toBe(true);
-    expect(response.headers.get("content-type")).toContain("image/webp");
+    expect(response.headers.get("content-type")).toContain("image/png");
     await expect(signedAttachmentUrl(f.actors.AGENT2, uploaded.id, "inline")).rejects.toThrow(/ไม่พบหลักฐาน/);
 
     await confirmBill(f.actors.AGENT1, billId);
