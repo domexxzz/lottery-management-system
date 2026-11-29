@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { MONEY_COLUMNS, multiplierFor } from "@/lib/money-columns";
 import {
   commissionOf,
   commissionOfSatang,
@@ -168,30 +169,50 @@ async function checkSettlements() {
   }
 }
 
-/** ตรวจว่าค่าทุกตัวในคอลัมน์เงินมีทศนิยมไม่เกินสองตำแหน่งจริง */
-async function checkPrecisionAssumption() {
-  const offenders = await prisma.$queryRaw<{ table_name: string; column_name: string; bad: bigint }[]>`
-    SELECT 'bill_items' AS table_name, 'stake' AS column_name, COUNT(*) AS bad
-      FROM bill_items WHERE stake <> ROUND(stake, 2)
-    UNION ALL
-    SELECT 'bill_items', 'payout', COUNT(*) FROM bill_items WHERE payout <> ROUND(payout, 2)
-    UNION ALL
-    SELECT 'settlements', 'gross', COUNT(*) FROM settlements WHERE gross <> ROUND(gross, 2)
-    UNION ALL
-    SELECT 'settlements', 'payout', COUNT(*) FROM settlements WHERE payout <> ROUND(payout, 2)
-    UNION ALL
-    SELECT 'settlements', 'commission', COUNT(*) FROM settlements WHERE commission <> ROUND(commission, 2)
-    UNION ALL
-    SELECT 'settlements', 'net', COUNT(*) FROM settlements WHERE net <> ROUND(net, 2)
-  `;
+/**
+ * ด่านก่อนแปลงชนิดคอลัมน์ — ตรวจทุกคอลัมน์เงินและอัตราทั้ง 31 ตัว
+ *
+ * ของเดิมตรวจว่าทศนิยมไม่เกินสองตำแหน่ง ซึ่งคิดดูแล้วไม่มีประโยชน์เลย เพราะ
+ * Postgres บังคับ scale ของคอลัมน์ numeric(18,2) ให้อยู่แล้ว เงื่อนไขนั้นจึง
+ * เป็นจริงเสมอโดยไม่ต้องตรวจ
+ *
+ * สิ่งที่ตรวจแล้วมีประโยชน์จริงคือสองอย่างที่ทำให้การแปลงพังได้
+ *   1. NaN — ชนิด numeric ของ Postgres เก็บ NaN ได้ ซึ่งคูณแล้วยังเป็น NaN
+ *      และแปลงเป็นจำนวนเต็มไม่ได้ ถ้ามีแถวแบบนี้ migration จะล้มกลางทาง
+ *   2. ค่าที่คูณแล้วทะลุช่วง bigint — ปลายทางเป็นจำนวนเต็ม 64 บิต ตามนิยาม
+ *      ของ scale ค่าสูงสุดยังอยู่ในช่วง แต่ต้องตรวจของจริงไม่ใช่เชื่อนิยาม
+ *
+ * ไล่จากบัญชีใน src/lib/money-columns.ts ซึ่งมีเทสเทียบกับ schema อยู่
+ * จึงไม่มีคอลัมน์ไหนหลุดการตรวจเพราะมีคนลืมมาเพิ่มในสคริปต์นี้
+ */
+const BIGINT_LIMIT = 9_223_372_036_854_775_807n;
 
-  const bad = offenders.filter((row) => Number(row.bad) > 0);
-  if (bad.length === 0) {
-    console.log("✓ ทุกคอลัมน์เงินมีทศนิยมไม่เกินสองตำแหน่ง — สตางค์แทนได้ครบไม่เสียค่า");
+async function checkConvertible() {
+  const problems: string[] = [];
+
+  for (const column of MONEY_COLUMNS) {
+    const reference = Prisma.raw(`"${column.table}"."${column.column}"`);
+    const target = Prisma.raw(`"${column.table}"`);
+    const multiplier = multiplierFor(column);
+
+    const [row] = await prisma.$queryRaw<{ nan: bigint; overflow: bigint; rows: bigint }[]>(Prisma.sql`
+      SELECT COUNT(*) FILTER (WHERE ${reference} IS NOT NULL AND ${reference} = 'NaN'::numeric) AS nan,
+             COUNT(*) FILTER (WHERE ${reference} IS NOT NULL AND ${reference} <> 'NaN'::numeric
+                              AND ABS(${reference}) * ${multiplier} > ${BIGINT_LIMIT}::numeric) AS overflow,
+             COUNT(*) AS rows
+      FROM ${target}
+    `);
+
+    if (Number(row?.nan ?? 0) > 0) problems.push(`${column.table}.${column.column}: NaN ${row!.nan} แถว`);
+    if (Number(row?.overflow ?? 0) > 0) problems.push(`${column.table}.${column.column}: ล้น bigint ${row!.overflow} แถว`);
+  }
+
+  if (problems.length === 0) {
+    console.log(`✓ ทั้ง ${MONEY_COLUMNS.length} คอลัมน์แปลงเป็นจำนวนเต็มได้ครบ ไม่มี NaN และไม่ล้น bigint`);
     return true;
   }
-  console.log("✗ พบค่าที่ละเอียดกว่าสตางค์ ซึ่งจะถูกปัดตอนย้าย:");
-  for (const row of bad) console.log(`    ${row.table_name}.${row.column_name}: ${row.bad} แถว`);
+  console.log("✗ มีคอลัมน์ที่แปลงไม่ได้ ต้องแก้ข้อมูลก่อนย้าย:");
+  for (const problem of problems) console.log(`    ${problem}`);
   return false;
 }
 
@@ -199,7 +220,7 @@ async function main() {
   const target = new URL(process.env.DATABASE_URL ?? "postgresql://unknown/unknown");
   console.log(`ฐานข้อมูล: ${target.host}${target.pathname}  (อ่านอย่างเดียว)\n`);
 
-  const precisionOk = await checkPrecisionAssumption();
+  const convertible = await checkConvertible();
   console.log("");
 
   await checkBillItems();
@@ -223,7 +244,7 @@ async function main() {
 
   await prisma.$disconnect();
   // ออกด้วยรหัสไม่เป็นศูนย์เมื่อเจอปัญหา เพื่อให้เอาไปใส่ CI หรือ pipeline ได้
-  process.exitCode = mismatches.length === 0 && precisionOk ? 0 : 1;
+  process.exitCode = mismatches.length === 0 && convertible ? 0 : 1;
 }
 
 // ไม่ใช้ top-level await เพราะ tsx คอมไพล์ไฟล์ในโฟลเดอร์นี้เป็น CommonJS

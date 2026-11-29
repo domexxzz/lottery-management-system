@@ -27,6 +27,7 @@
     "job:notify:watch": "tsx scripts/run-notify.ts --watch",
     "job:daily-summary": "tsx scripts/run-daily-summary.ts",
     "verify:satang": "tsx scripts/verify-satang-equivalence.ts",
+    "satang:sql": "tsx scripts/generate-satang-migration.ts",
     "benchmark:seed": "tsx scripts/benchmark-seed.ts",
     "benchmark:queries": "tsx scripts/benchmark-queries.ts",
     "benchmark:proxy": "tsx scripts/latency-proxy.ts",
