@@ -1,5 +1,6 @@
 import { AuditAction, Prisma } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
+import { DIALECT_SWITCH_MARKER, SQL_DIALECT } from "@/lib/sql-dialect";
 
 /**
  * เขียนหลายคำสั่งแบบอะตอมโดยไม่ใช้ interactive transaction (Phase 3)
@@ -229,11 +230,7 @@ export function jsonTextSql(parts: readonly (string | Prisma.Sql)[]): JsonTextSq
   return { jsonTextSql: Prisma.join(parts.map((part) => (typeof part === "string" ? Prisma.sql`${part}` : part)), " || ") };
 }
 
-/**
- * ภาษา SQL ของฐานปลายทาง จุดเดียวที่สลับเมื่อขึ้น D1 (Phase 5) พร้อมกับ jsonValue และ runBatch
- * ฟังก์ชันที่ต่างกันระหว่างสองฐานต้องผ่านตัวช่วยที่อ่านค่านี้ ห้ามเขียนตรงในโค้ดธุรกิจ
- */
-export const SQL_DIALECT: "postgres" | "sqlite" = "postgres";
+export { DIALECT_SWITCH_MARKER, SQL_DIALECT } from "@/lib/sql-dialect";
 
 /**
  * อาร์เรย์ JSON ของ id จากคิวรี (เช่น บิลที่ถูกปิดพร้อมกันทั้งงวด) ใช้ใน audit ระดับงวด
@@ -241,12 +238,27 @@ export const SQL_DIALECT: "postgres" | "sqlite" = "postgres";
  * id ในระบบเป็น cuid/UUID ไม่มีเครื่องหมายคำพูดหรือ backslash จึงต่อเป็น JSON ได้ตรง ๆ
  * Postgres ใช้ string_agg ส่วน SQLite ใช้ group_concat ไม่ระบุลำดับ เพราะ SQLite รุ่นเก่าไม่รองรับ ORDER BY ใน group_concat
  */
-export function idListJsonSql(column: Prisma.Sql, fromWhere: Prisma.Sql): Prisma.Sql {
+export function idListJsonSql(column: Prisma.Sql, fromWhere: Prisma.Sql, dialect = SQL_DIALECT): Prisma.Sql {
   const separator = '","';
-  const aggregate = SQL_DIALECT === "postgres"
-    ? Prisma.sql`string_agg(${column}, ${separator})`
+  const aggregate = dialect === "postgres"
+    ? Prisma.sql`${Prisma.raw(DIALECT_SWITCH_MARKER)} string_agg(${column}, ${separator})`
     : Prisma.sql`group_concat(${column}, ${separator})`;
   return Prisma.sql`CASE WHEN EXISTS (SELECT 1 ${fromWhere}) THEN ${'["'} || (SELECT ${aggregate} ${fromWhere}) || ${'"]'} ELSE ${"[]"} END`;
+}
+
+/**
+ * ชั่วโมง (0–23) ตามเวลาไทยของคอลัมน์ DateTime ที่เก็บเป็นเวลา UTC
+ *
+ * Postgres: คอลัมน์เป็น timestamp(3) ไม่มีโซนเวลา (Prisma เขียนเป็น UTC) บวก 7 ชั่วโมงตรง ๆ
+ *   ห้ามใช้ AT TIME ZONE 'Asia/Bangkok' กับคอลัมน์ชนิดนี้ มันตีความค่าเป็นเวลาไทยแล้วแปลงกลับเป็น UTC
+ *   ผลจึงเพี้ยน 14 ชั่วโมงบนเซิร์ฟเวอร์ที่ตั้งโซนเป็น UTC (บัคเดิมของกราฟช่วงเวลาในหน้าวิเคราะห์)
+ * SQLite: รองรับทั้งที่เก็บเป็นมิลลิวินาที (integer) และข้อความ ISO เพราะรูปแบบที่ Prisma เก็บบน D1 ยืนยันใน Phase 5
+ */
+export function bangkokHourSql(column: Prisma.Sql, dialect = SQL_DIALECT): Prisma.Sql {
+  if (dialect === "postgres") {
+    return Prisma.sql`${Prisma.raw(DIALECT_SWITCH_MARKER)} CAST(EXTRACT(HOUR FROM (${column} + INTERVAL '7 hours')) AS INTEGER)`;
+  }
+  return Prisma.sql`CAST(strftime('%H', CASE WHEN typeof(${column}) IN ('integer', 'real') THEN datetime(${column} / 1000, 'unixepoch') ELSE ${column} END, '+7 hours') AS INTEGER)`;
 }
 
 /** ข้อความใน JSON string โดยไม่มีเครื่องหมายคำพูดหัวท้าย ใช้ต่อกับส่วนที่มาจาก SQL */

@@ -6,7 +6,8 @@ import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { resolveRange, type AccountingQuery, type ResolvedRange } from "./accounting-period";
 import { groupReportDraws, type ReportCategory } from "./draw-groups";
 import { drawCommission, settlementFactsOf } from "@/lib/agents/commission-basis";
-import { drawDay } from "@/lib/draws/range";
+import { drawDay, inRange } from "@/lib/draws/range";
+import { MAX_PARAMS_PER_STATEMENT } from "@/lib/batch";
 
 /**
  * สรุปบัญชีรายงวด สำหรับ Owner/Admin ทำบัญชี
@@ -137,7 +138,8 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
   requirePermission(actor, "report.viewAllAgents");
   let range = resolveRange(query, now);
 
-  let drawFilter: Prisma.Sql;
+  /** id ของงวดที่อยู่ในรายงาน null = ไม่กรอง (ทุกงวด) */
+  let reportDrawIds: string[] | null;
   if (query.drawIds) {
     // เปรียบเทียบรายงวด: ดูเฉพาะงวดที่ระบุ (งวดของ org นี้เท่านั้น ด้วยเงื่อนไข organizationId ด้านล่าง)
     const selected = query.drawIds.length > 0 ? await prisma.draw.findMany({
@@ -150,10 +152,10 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
       select: { id: true },
     }) : [];
     const selectedIds = [...new Set([...selected.map((draw) => draw.id), ...paired.map((draw) => draw.id)])];
-    drawFilter = selectedIds.length > 0 ? Prisma.sql`AND b."drawId" IN (${Prisma.join(selectedIds)})` : Prisma.sql`AND FALSE`;
+    reportDrawIds = selectedIds;
     range = { from: "", to: "", label: "งวดที่เลือก" };
   } else if (query.period === "all") {
-    drawFilter = Prisma.empty;
+    reportDrawIds = null;
   } else if (query.period === "current_draw" || query.period === "previous_draw") {
     const drawIndex = query.period === "current_draw" ? 0 : 1;
     // หาแยกตามหมวดรายงาน: รัฐบาล และลาวรวมลาวชุด (หนึ่ง family = หนึ่งงวด)
@@ -168,23 +170,39 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
       select: { id: true, name: true, lotteryType: true, drawDate: true, cutoffAt: true, status: true, laoFamilyId: true },
     })));
     const drawIds = candidatesByCategory.flatMap((draws) => groupReportDraws(draws)[drawIndex]?.memberIds ?? []);
-    drawFilter = drawIds.length > 0
-      ? Prisma.sql`AND b."drawId" IN (${Prisma.join(drawIds)})`
-      : Prisma.sql`AND FALSE`;
+    reportDrawIds = drawIds;
     range = { ...range, label: query.period === "current_draw" ? "งวดนี้ (ล่าสุดของแต่ละประเภทหวย)" : "งวดที่แล้ว (ก่อนหน้าของแต่ละประเภทหวย)" };
   } else {
-    drawFilter = Prisma.sql`AND COALESCE(d."drawDate", (d."cutoffAt" + INTERVAL '7 hours')::date) BETWEEN ${range.from}::date AND ${range.to}::date`;
+    /*
+     * วันของงวด = drawDate ถ้ามี ไม่งั้นวันปิดรับตามเวลาไทย (drawDay) คิดใน TS แทน INTERVAL/::date ของ Postgres
+     * ซึ่ง SQLite/D1 ไม่มี ดึงงวดที่อาจอยู่ในช่วงด้วยขอบเวลา UTC ที่กว้างพอ แล้วตัดด้วย drawDay ตัวเดียวกับที่หน้ารายงานแสดง
+     */
+    const from = range.from ? new Date(`${range.from}T00:00:00Z`) : undefined;
+    const to = range.to ? new Date(`${range.to}T00:00:00Z`) : undefined;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const candidates = await prisma.draw.findMany({
+      where: {
+        ...orgScope(actor),
+        OR: [
+          { drawDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } },
+          { drawDate: null, cutoffAt: { ...(from ? { gte: new Date(from.getTime() - DAY_MS) } : {}), ...(to ? { lt: new Date(to.getTime() + DAY_MS) } : {}) } },
+        ],
+      },
+      select: { id: true, drawDate: true, cutoffAt: true },
+    });
+    reportDrawIds = candidates.filter((draw) => inRange(drawDay(draw), range.from || undefined, range.to || undefined)).map((draw) => draw.id);
   }
   const lotteryFilter = query.lotteries.length === 0
     ? Prisma.sql`AND FALSE`
     // เทียบเป็น text เพื่อให้ raw query ทำงานได้ทั้ง public schema และ schema แยกของ integration test
     : Prisma.sql`AND CAST(d."lotteryType" AS TEXT) IN (${Prisma.join(query.lotteries)})`;
 
-  const rows = await prisma.$queryRaw<{
+  type SalesRow = {
     drawId: string; agentId: string; bills: number; winners: number;
     /** จำนวนเต็มสตางค์ */
     gross: bigint | null; payout: bigint | null;
-  }[]>(Prisma.sql`
+  };
+  const salesRows = (drawFilter: Prisma.Sql) => prisma.$queryRaw<SalesRow[]>(Prisma.sql`
     SELECT b."drawId", b."agentId",
            CAST(COUNT(*) AS INTEGER) AS bills,
            CAST(COUNT(DISTINCT LOWER(TRIM(b.title))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS winners,
@@ -199,6 +217,18 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
       ${query.agentId ? Prisma.sql`AND b."agentId" = ${query.agentId}` : Prisma.empty}
     GROUP BY b."drawId", b."agentId"
   `);
+  /*
+   * แบ่ง id งวดเป็นก้อนให้ไม่เกินจำนวนพารามิเตอร์ต่อคำสั่งของ D1 (ช่วงวันยาวมีงวดได้หลายร้อย)
+   * GROUP BY มี drawId แถวของแต่ละก้อนจึงไม่ทับกัน ต่อกันแล้วได้ผลเท่าคิวรีเดียว
+   */
+  const DRAW_IDS_PER_QUERY = MAX_PARAMS_PER_STATEMENT - 10;
+  const drawIdChunks: string[][] = [];
+  for (let start = 0; reportDrawIds && start < reportDrawIds.length; start += DRAW_IDS_PER_QUERY) {
+    drawIdChunks.push(reportDrawIds.slice(start, start + DRAW_IDS_PER_QUERY));
+  }
+  const rows = reportDrawIds === null
+    ? await salesRows(Prisma.empty)
+    : (await Promise.all(drawIdChunks.map((ids) => salesRows(Prisma.sql`AND b."drawId" IN (${Prisma.join(ids)})`)))).flat();
 
   const drawIds = [...new Set(rows.map((row) => row.drawId))];
   const agentIds = [...new Set(rows.map((row) => row.agentId))];

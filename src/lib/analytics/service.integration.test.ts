@@ -113,3 +113,35 @@ describe("การนับลูกค้า", () => {
     expect(analytics.namedSales).toBe(0);
   });
 });
+
+describe("ช่วงเวลาที่รับบิล (เวลาไทย)", () => {
+  /*
+   * เดิมใช้ EXTRACT(HOUR FROM "createdAt" AT TIME ZONE 'Asia/Bangkok') กับคอลัมน์ timestamp ที่ไม่มีโซนเวลา
+   * Postgres ตีความค่าเป็นเวลาไทยแล้วแปลงกลับเป็น UTC ผลเพี้ยน 14 ชั่วโมงบนเซิร์ฟเวอร์ UTC
+   * บิล 10:00 น. ไปอยู่ "เย็น/ค่ำ" ตอนนี้ใช้ bangkokHourSql (บวก 7 ชั่วโมง) ตัวเดียวกับที่ D1 จะใช้
+   */
+  test("บิลถูกนับเข้าช่วงตามชั่วโมงเวลาไทย รวมกรณีข้ามวัน", async () => {
+    const { placeBill } = await import("@/lib/bills/service");
+    const placeAt = async (createdAt: string, stake: string) => {
+      const placed = await placeBill(f.actors.AGENT1, {
+        drawId: f.draw.id,
+        title: `ลูกค้า ${createdAt}`,
+        items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake }],
+      });
+      await prisma.bill.update({ where: { id: placed.billId }, data: { createdAt: new Date(createdAt) } });
+    };
+    await placeAt("2026-11-30T03:00:00.000Z", "10"); // 10:00 เช้า
+    await placeAt("2026-11-30T04:59:59.000Z", "20"); // 11:59 เช้า
+    await placeAt("2026-11-30T05:00:00.000Z", "30"); // 12:00 บ่าย
+    await placeAt("2026-11-30T10:00:00.000Z", "40"); // 17:00 เย็น/ค่ำ
+    await placeAt("2026-11-30T20:30:00.000Z", "50"); // 03:30 ของวันถัดไป เช้า
+
+    const analytics = await getAnalyticsData({ organizationId: f.org.id, drawId: f.draw.id });
+    const byLabel = Object.fromEntries(analytics.times.map((row) => [row.label, { bills: row.bills, sales: row.sales }]));
+    expect(byLabel).toEqual({
+      "เช้า": { bills: 3, sales: 80 },
+      "บ่าย": { bills: 1, sales: 30 },
+      "เย็น/ค่ำ": { bills: 1, sales: 40 },
+    });
+  });
+});

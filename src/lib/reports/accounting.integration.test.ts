@@ -166,3 +166,42 @@ describe("เปรียบเทียบรายงวด", () => {
     expect(onlyOther.totals.gross).toBe(40);
   });
 });
+
+describe("ช่วงวันที่ของงวด (เลิกใช้ INTERVAL/::date เพื่อให้รันบน D1 ได้)", () => {
+  /*
+   * วันของงวด = drawDate ถ้ามี ไม่งั้นวันปิดรับตามเวลาไทย ปิดรับ 17:30 UTC ของ 30 พ.ย. คือ 00:30 ของ 1 ธ.ค. เวลาไทย
+   * งวดนี้ต้องอยู่ในช่วง 1 ธ.ค. ไม่ใช่ 30 พ.ย. ส่วนงวดที่มี drawDate ใช้ drawDate แม้วันปิดรับจะอยู่วันอื่น
+   */
+  test("งวดไม่มี drawDate ใช้วันปิดรับตามเวลาไทย งวดมี drawDate ใช้ drawDate", async () => {
+    const top = f.prizeTypes.threeTop.id;
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ก", items: [bet(top, "123", "100")] });
+    await prisma.draw.update({ where: { id: f.draw.id }, data: { drawDate: null, cutoffAt: new Date("2026-11-30T17:30:00.000Z") } });
+    const custom = (from: string, to: string) => loadAccountingReport(f.actors.OWNER, parseAccountingQuery({ period: "custom", from, to }));
+
+    expect((await custom("2026-11-30", "2026-11-30")).draws).toEqual([]);
+    expect((await custom("2026-12-01", "2026-12-01")).totals.gross).toBe(100);
+    expect((await custom("2026-11-01", "2026-12-31")).totals.gross).toBe(100);
+
+    await prisma.draw.update({ where: { id: f.draw.id }, data: { drawDate: new Date("2026-11-16T00:00:00.000Z") } });
+    expect((await custom("2026-12-01", "2026-12-01")).draws).toEqual([]);
+    expect((await custom("2026-11-16", "2026-11-16")).totals.gross).toBe(100);
+  });
+
+  /*
+   * ช่วงวันยาวมีงวดได้หลายร้อย id งวดถูกแบ่งเป็นก้อนให้ไม่เกินพารามิเตอร์ต่อคำสั่งของ D1
+   * บิลอยู่คนละก้อน (งวดแรกกับงวดสุดท้ายจาก 101 งวด) ยอดรวมต้องครบเท่าคิวรีเดียว
+   */
+  test("งวดในช่วงมากกว่าหนึ่งก้อนพารามิเตอร์ ยอดรวมครบทุกก้อน", async () => {
+    const top = f.prizeTypes.threeTop.id;
+    const drawDate = new Date("2026-11-16T00:00:00.000Z");
+    const { id: _id, createdAt: _c, updatedAt: _u, ...template } = await prisma.draw.update({ where: { id: f.draw.id }, data: { drawDate } });
+    await prisma.draw.createMany({ data: Array.from({ length: 100 }, (_, index) => ({ ...template, name: `งวดเพิ่ม ${index}` })) });
+    const last = await prisma.draw.findFirstOrThrow({ where: { name: "งวดเพิ่ม 99" } });
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ก", items: [bet(top, "123", "100")] });
+    await placeBill(f.actors.AGENT2, { drawId: last.id, title: "ข", items: [bet(top, "456", "7")] });
+
+    const report = await loadAccountingReport(f.actors.OWNER, parseAccountingQuery({ period: "custom", from: "2026-11-16", to: "2026-11-16" }));
+    expect(report.totals.gross).toBe(107);
+    expect(report.draws.map((draw) => draw.gross).sort((a, b) => a - b)).toEqual([7, 100]);
+  });
+});

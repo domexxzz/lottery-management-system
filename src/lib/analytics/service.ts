@@ -1,4 +1,5 @@
 import { moneyDecimal } from "@/lib/money";
+import { bangkokHourSql } from "@/lib/batch";
 import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -215,8 +216,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     `),
     prisma.$queryRaw<TimeRow[]>(Prisma.sql`
       SELECT CASE
-               WHEN EXTRACT(HOUR FROM b."createdAt" AT TIME ZONE 'Asia/Bangkok') < 12 THEN 'เช้า'
-               WHEN EXTRACT(HOUR FROM b."createdAt" AT TIME ZONE 'Asia/Bangkok') < 17 THEN 'บ่าย'
+               WHEN ${bangkokHourSql(Prisma.sql`b."createdAt"`)} < 12 THEN 'เช้า'
+               WHEN ${bangkokHourSql(Prisma.sql`b."createdAt"`)} < 17 THEN 'บ่าย'
                ELSE 'เย็น/ค่ำ'
              END AS label,
              CAST(COUNT(*) AS INTEGER) AS bills,

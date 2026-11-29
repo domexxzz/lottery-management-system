@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { DIALECT_SWITCH_MARKER } from "../src/lib/sql-dialect";
 
 /**
  * ตรวจว่าคิวรีดิบทุกประโยคที่ระบบยิงจริง SQLite ยอมรับหรือไม่
@@ -160,6 +161,15 @@ async function main() {
     const sql = normalize(row.sql, schema);
     if (row.origin === "test") {
       const why = "SQL ที่โค้ดเทสเขียนเอง (Postgres โดยเจตนา ไม่รันบน D1)";
+      skipped.set(why, (skipped.get(why) ?? 0) + 1);
+      continue;
+    }
+    /*
+     * ตัวช่วยใน batch.ts ที่สลับ SQL ตาม SQL_DIALECT (bangkokHourSql, idListJsonSql) ใส่ป้ายไว้ในสาขา Postgres
+     * ประโยคที่บันทึกได้ตอนรันบน Postgres จึงเป็นสาขาที่ D1 ไม่ใช้ สาขา SQLite ถูกรันจริงบน node:sqlite ใน batch.test.ts
+     */
+    if (sql.includes(DIALECT_SWITCH_MARKER)) {
+      const why = "ใช้ตัวช่วยที่สลับตาม SQL_DIALECT (สาขา SQLite ตรวจใน src/lib/batch.test.ts)";
       skipped.set(why, (skipped.get(why) ?? 0) + 1);
       continue;
     }
