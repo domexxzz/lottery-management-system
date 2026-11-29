@@ -1,7 +1,6 @@
-import { Prisma } from "@prisma/client";
-import type { AgentStatus } from "@prisma/client";
+import { AgentStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { writeAudit } from "@/lib/audit";
+import { auditStatement, BatchGuardError, enumLiteral, execute, guard, newToken, runBatch, table } from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { revokeAllSessionsForUser } from "@/lib/auth/session";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -86,35 +85,38 @@ export async function createAgent(actor: Actor, input: AgentInput): Promise<{ ag
   });
   if (duplicate) throw new ConflictError(`รหัส Agent "${code}" ถูกใช้ไปแล้ว`);
 
-  const agent = await prisma.$transaction(async (tx) => {
-    const created = await tx.agent.create({
-      data: {
+  // batch เดียว (Phase 3): ตรวจรหัสซ้ำด้านบนเพื่อข้อความที่อ่านรู้เรื่องเท่านั้น ถ้ามีคนสร้างรหัสเดียวกันตัดหน้า
+  // ON CONFLICT ทำให้ไม่มีแถวของเรา guard ย้อนทั้ง batch (รวม audit) แล้วตอบข้อความรหัสซ้ำเดิม
+  const now = new Date();
+  const agentId = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        INSERT INTO ${table("agents")}
+          ("id", "organizationId", "code", "name", "commissionRate", "laoCommissionRate", "commissionRateUpdatedAt",
+           "creditLimit", "perNumberLimit", "status", "createdAt", "updatedAt")
+        VALUES (${agentId}, ${actor.organizationId}, ${code}, ${name}, CAST(${toRateE4(commissionRate)} AS BIGINT),
+                CAST(${toRateE4(laoCommissionRate)} AS BIGINT), ${now}, CAST(${toSatangOrNull(creditLimit)} AS BIGINT),
+                CAST(${toSatangOrNull(perNumberLimit)} AS BIGINT), 'ACTIVE', ${now}, ${now})
+        ON CONFLICT ("organizationId", "code") DO NOTHING`),
+      guard("agent-created", Prisma.sql`EXISTS (SELECT 1 FROM ${table("agents")} WHERE "id" = ${agentId})`),
+      auditStatement({
         organizationId: actor.organizationId,
-        code,
-        name,
-        commissionRate: toRateE4(commissionRate),
-        laoCommissionRate: toRateE4(laoCommissionRate),
-        creditLimit: toSatangOrNull(creditLimit),
-        perNumberLimit: toSatangOrNull(perNumberLimit),
-      },
-      select: { id: true, code: true, name: true, status: true },
-    });
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "CREATE",
+        entityType: "Agent",
+        entityId: agentId,
+        after: { id: agentId, code, name, status: "ACTIVE" },
+      }, now),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw new ConflictError(`รหัส Agent "${code}" ถูกใช้ไปแล้ว`);
+    throw error;
+  }
 
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "CREATE",
-      entityType: "Agent",
-      entityId: created.id,
-      after: created,
-    });
-
-    return created;
-  });
-
-  return { agentId: agent.id };
+  return { agentId };
 }
 
 /**
@@ -143,22 +145,39 @@ export async function setAgentStatus(
     throw new ConflictError("Agent อยู่ในสถานะนี้อยู่แล้ว");
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.agent.update({ where: { id: agent.id }, data: { status } });
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: status === "ACTIVE" ? "REACTIVATE" : "SUSPEND",
-      entityType: "Agent",
-      entityId: agent.id,
-      before: { status: agent.status },
-      after: { status },
-      reason: trimmed,
-    });
-  });
+  // batch เดียว (Phase 3): agents ไม่มี writeToken จึงจองด้วยสถานะที่อ่านมา สถานะเดิมใน audit จึงตรงกับ
+  // ที่ถูกเปลี่ยนจริง guard ตรวจผลด้วยเวลาของการเขียนครั้งนี้ด้วย ไม่ใช่แค่สถานะปลายทาง เพราะคำขอที่ตั้ง
+  // สถานะเดียวกันตัดหน้าก็ทำให้สถานะตรงได้โดยที่คำขอนี้ไม่ได้เปลี่ยนอะไร
+  const now = new Date();
+  const statusSql = enumLiteral(AgentStatus, status);
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${table("agents")} SET "status" = ${statusSql}, "updatedAt" = ${now}
+         WHERE "id" = ${agent.id} AND "status" = ${enumLiteral(AgentStatus, agent.status)}`),
+      guard("agent-status-changed", Prisma.sql`
+        EXISTS (SELECT 1 FROM ${table("agents")} WHERE "id" = ${agent.id} AND "status" = ${statusSql} AND "updatedAt" = ${now})`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: status === "ACTIVE" ? "REACTIVATE" : "SUSPEND",
+        entityType: "Agent",
+        entityId: agent.id,
+        before: { status: agent.status },
+        after: { status },
+        reason: trimmed,
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.agent.findUnique({ where: { id: agent.id }, select: { status: true } });
+    if (!current) throw new NotFoundError("ไม่พบ Agent");
+    // อีกคำขอเปลี่ยนเป็นสถานะนี้ไปก่อน ตอบเหมือนเรียกซ้ำทีละครั้ง (คำขอนั้นตัด session ให้เองแล้ว)
+    if (current.status === status) throw new ConflictError("Agent อยู่ในสถานะนี้อยู่แล้ว");
+    throw new ConflictError("สถานะ Agent ถูกเปลี่ยนพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
 
   if (status !== "ACTIVE" && agent.userId !== null) {
     await revokeAllSessionsForUser(agent.userId);

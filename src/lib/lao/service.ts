@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, type LotteryType } from "@prisma/client";
+import { LotteryType, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { writeAudit } from "@/lib/audit";
+import { auditStatement, BatchGuardError, enumLiteral, execute, guard, newToken, runBatch, table, type BatchStatement } from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizedNumber } from "@/lib/bills/betting";
@@ -58,40 +58,39 @@ export async function createLaoDraws(actor: Actor, input: LaoDrawInput): Promise
   const drawDate = new Date(Date.UTC(year!, month! - 1, day!));
   const laoFamilyId = types.length === 2 ? randomUUID() : null;
 
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.draw.findMany({
-      where: { ...orgScope(actor), drawDate, lotteryType: { in: types } },
-      select: { lotteryType: true },
-    });
-    // สร้างซ้ำวันเดียวกันได้ (เหมือนหวยรัฐบาล) ระบบเก็บเป็นคนละงวดและแจ้งว่าเป็นงวดซ้ำ
-    const duplicates = [...new Set(existing.map((row) => LAO_LOTTERY_LABEL[row.lotteryType as "LAO" | "LAO_SET"]))];
-    const drawIds: string[] = [];
-    for (const lotteryType of types) {
-      const created = await tx.draw.create({
-        data: {
-          organizationId: actor.organizationId,
-          name: laoDrawName(lotteryType, input.drawDate),
-          lotteryType,
-          drawDate,
-          laoFamilyId,
-          opensAt,
-          cutoffAt,
-          resultAt,
-          status: "OPEN",
-        },
-        select: { id: true, name: true },
-      });
-      drawIds.push(created.id);
-      await writeAudit(tx, {
+  // งวดซ้ำใช้บอกผู้ใช้และบันทึกใน audit เท่านั้น ไม่ได้ใช้ตัดสินอะไร จึงอ่านนอก batch ได้
+  const existing = await prisma.draw.findMany({
+    where: { ...orgScope(actor), drawDate, lotteryType: { in: types } },
+    select: { lotteryType: true },
+  });
+  // สร้างซ้ำวันเดียวกันได้ (เหมือนหวยรัฐบาล) ระบบเก็บเป็นคนละงวดและแจ้งว่าเป็นงวดซ้ำ
+  const duplicates = [...new Set(existing.map((row) => LAO_LOTTERY_LABEL[row.lotteryType as "LAO" | "LAO_SET"]))];
+
+  // batch เดียว (Phase 3): คู่งวดและ audit ของทุกงวดเกิดพร้อมกันหรือไม่เกิดเลย
+  // ถ้าเกิดได้งวดเดียว งวดนั้นจะมี laoFamilyId ที่ไม่มีคู่ ปิดรับและลงผลร่วมกันไม่ได้
+  const now = new Date();
+  const drawIds: string[] = [];
+  const statements: BatchStatement[] = [];
+  for (const lotteryType of types) {
+    const drawId = newToken();
+    const name = laoDrawName(lotteryType, input.drawDate);
+    drawIds.push(drawId);
+    statements.push(
+      execute(Prisma.sql`
+        INSERT INTO ${table("draws")}
+          ("id", "organizationId", "name", "lotteryType", "drawDate", "laoFamilyId", "opensAt", "cutoffAt", "resultAt", "status", "createdAt", "updatedAt")
+        VALUES (${drawId}, ${actor.organizationId}, ${name}, ${enumLiteral(LotteryType, lotteryType)}, ${drawDate}, ${laoFamilyId},
+                ${opensAt}, ${cutoffAt}, ${resultAt}, 'OPEN', ${now}, ${now})`),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
         ipAddress: actor.ipAddress,
         action: "CREATE",
         entityType: "Draw",
-        entityId: created.id,
+        entityId: drawId,
         after: {
-          name: created.name,
+          name,
           lotteryType,
           laoFamilyId,
           opensAt: opensAt.toISOString(),
@@ -99,10 +98,11 @@ export async function createLaoDraws(actor: Actor, input: LaoDrawInput): Promise
           resultAt: resultAt.toISOString(),
           duplicate: existing.some((row) => row.lotteryType === lotteryType),
         },
-      });
-    }
-    return { drawIds, duplicates };
-  });
+      }, now),
+    );
+  }
+  await runBatch(statements);
+  return { drawIds, duplicates };
 }
 
 // ---------------------------------------------------------------- ลงผล
@@ -217,6 +217,20 @@ export async function listCapOverrides(actor: Actor, drawId: string) {
 }
 
 /**
+ * แตะแถวงวดเป็นคำสั่งแรกและตรวจว่างวดยังเปิดรับ ณ ตอนเขียน (แบบเดียวกับเลขเต็ม/เลขอั้น)
+ *
+ * การยืนยันบิลและการปิดงวดแตะแถวงวดเป็นคำสั่งแรกเหมือนกัน ทุกฝั่งจึงต่อคิวกันที่แถวงวด
+ * งวดที่ปิดไปแล้วระหว่างอ่านกับเขียนจะไม่ได้เพดานใหม่ และคำขอแก้เพดานเลขเดียวกันพร้อมกัน
+ * คำขอหลังเห็นผลของคำขอแรกเสมอ (เงื่อนไข updatedAt จึงตัดสินได้ถูก)
+ */
+function openDrawStatements(drawId: string): BatchStatement[] {
+  return [
+    execute(Prisma.sql`UPDATE ${table("draws")} SET "status" = "status" WHERE "id" = ${drawId}`),
+    guard("draw-open", Prisma.sql`EXISTS (SELECT 1 FROM ${table("draws")} d WHERE d."id" = ${drawId} AND d."status" = 'OPEN')`),
+  ];
+}
+
+/**
  * Owner ตั้งเพดานเฉพาะเลข (ทับเพดานทั้งงวด) ใช้ทั้งปลดเลขเต็มและลดเพดานเลขเสี่ยง
  * มีผลกับบิลที่ยืนยันหลังจากนี้ บิลเดิมไม่ถูกแตะ
  */
@@ -251,53 +265,95 @@ export async function setCapOverride(
   if (cap.greaterThan(100_000_000)) throw new ValidationError("เพดานสูงเกินไป");
   const normalized = normalizedNumber(number, prizeType.matchRule);
 
-  await prisma.$transaction(async (tx) => {
-    const existing = await tx.numberCapOverride.findUnique({
-      where: { drawId_prizeTypeId_number: { drawId: draw.id, prizeTypeId: prizeType.id, number: normalized } },
-      select: { id: true, cap: true },
-    });
-    const saved = await tx.numberCapOverride.upsert({
-      where: { drawId_prizeTypeId_number: { drawId: draw.id, prizeTypeId: prizeType.id, number: normalized } },
-      update: { cap: toSatang(cap) },
-      create: { organizationId: actor.organizationId, drawId: draw.id, prizeTypeId: prizeType.id, number: normalized, cap: toSatang(cap), createdById: actor.userId },
-      select: { id: true },
-    });
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: existing ? "UPDATE" : "CREATE",
-      entityType: "NumberCapOverride",
-      entityId: saved.id,
-      before: existing ? { cap: moneyDecimal(existing.cap).toFixed(2) } : undefined,
-      after: { drawId: draw.id, prizeType: prizeType.name, number: normalized, cap: cap.toFixed(2) },
-      reason: "ตั้งเพดานเฉพาะเลข",
-    });
-  });
+  const capSatang = toSatang(cap);
+  const key = { drawId_prizeTypeId_number: { drawId: draw.id, prizeTypeId: prizeType.id, number: normalized } };
+  const existing = await prisma.numberCapOverride.findUnique({ where: key, select: { id: true, cap: true, updatedAt: true } });
+
+  // batch เดียว (Phase 3): ค่าเดิมใน audit ต้องเป็นค่าก่อนเปลี่ยนจริง แก้แถวเดิมจึงมีเงื่อนไขว่า updatedAt
+  // ยังเป็นค่าที่อ่านมา ส่วนสร้างใหม่ใช้ DO NOTHING ถ้ามีคนสร้างเลขเดียวกันตัดหน้า guard ท้ายตรวจผลว่า
+  // แถวนั้นเป็นของการเขียนครั้งนี้ (id, cap, เวลา) ไม่งั้น audit จะชี้แถวหรือค่าเดิมผิด
+  const now = new Date();
+  const id = existing?.id ?? newToken();
+  const write = existing
+    ? execute(Prisma.sql`
+        UPDATE ${table("number_cap_overrides")} SET "cap" = CAST(${capSatang} AS BIGINT), "updatedAt" = ${now}
+         WHERE "id" = ${existing.id} AND "updatedAt" = ${existing.updatedAt}`)
+    : execute(Prisma.sql`
+        INSERT INTO ${table("number_cap_overrides")} ("id", "organizationId", "drawId", "prizeTypeId", "number", "cap", "createdById", "createdAt", "updatedAt")
+        VALUES (${id}, ${actor.organizationId}, ${draw.id}, ${prizeType.id}, ${normalized}, CAST(${capSatang} AS BIGINT), ${actor.userId}, ${now}, ${now})
+        ON CONFLICT ("drawId", "prizeTypeId", "number") DO NOTHING`);
+  try {
+    await runBatch([
+      ...openDrawStatements(draw.id),
+      write,
+      guard("cap-override-written", Prisma.sql`
+        EXISTS (SELECT 1 FROM ${table("number_cap_overrides")}
+                 WHERE "id" = ${id} AND "cap" = CAST(${capSatang} AS BIGINT) AND "updatedAt" = ${now})`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: existing ? "UPDATE" : "CREATE",
+        entityType: "NumberCapOverride",
+        entityId: id,
+        before: existing ? { cap: moneyDecimal(existing.cap).toFixed(2) } : undefined,
+        after: { drawId: draw.id, prizeType: prizeType.name, number: normalized, cap: cap.toFixed(2) },
+        reason: "ตั้งเพดานเฉพาะเลข",
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const [current, latestDraw] = await Promise.all([
+      prisma.numberCapOverride.findUnique({ where: key, select: { cap: true } }),
+      prisma.draw.findUnique({ where: { id: draw.id }, select: { status: true } }),
+    ]);
+    if (latestDraw?.status !== "OPEN") throw new ConflictError("ตั้งเพดานเฉพาะเลขได้เฉพาะงวดที่ยังเปิดรับ");
+    // คำขอซ้ำ (กดซ้ำหรือเน็ตส่งซ้ำ) ที่อีกคำขอตั้งค่าเดียวกันไปแล้ว ผลเหมือนตั้งสำเร็จ
+    if (current?.cap === capSatang) return;
+    throw new ConflictError("เพดานเฉพาะเลขนี้ถูกแก้พร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
 }
 
 export async function removeCapOverride(actor: Actor, overrideId: string): Promise<{ drawId: string }> {
   requirePermission(actor, "number.capOverride");
   const row = await prisma.numberCapOverride.findFirst({
     where: { ...orgScope(actor), id: overrideId },
-    select: { id: true, drawId: true, number: true, cap: true, prizeType: { select: { name: true } }, draw: { select: { status: true } } },
+    select: { id: true, drawId: true, number: true, cap: true, updatedAt: true, prizeType: { select: { name: true } }, draw: { select: { status: true } } },
   });
   if (!row) throw new NotFoundError("ไม่พบเพดานเฉพาะเลข");
   if (row.draw.status !== "OPEN") throw new ConflictError("แก้เพดานเฉพาะเลขได้เฉพาะงวดที่ยังเปิดรับ");
-  await prisma.$transaction(async (tx) => {
-    await tx.numberCapOverride.delete({ where: { id: row.id } });
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "CANCEL",
-      entityType: "NumberCapOverride",
-      entityId: row.id,
-      before: { drawId: row.drawId, prizeType: row.prizeType.name, number: row.number, cap: moneyDecimal(row.cap).toFixed(2) },
-      reason: "ยกเลิกเพดานเฉพาะเลข กลับไปใช้เพดานทั้งงวด",
-    });
-  });
+
+  // batch เดียว (Phase 3): ลบได้เฉพาะเมื่อแถวยังเป็นค่าที่อ่านมา เพดานเดิมใน audit จึงตรงกับที่ถูกลบจริง
+  const now = new Date();
+  try {
+    await runBatch([
+      ...openDrawStatements(row.drawId),
+      guard("cap-override-unchanged", Prisma.sql`
+        EXISTS (SELECT 1 FROM ${table("number_cap_overrides")} WHERE "id" = ${row.id} AND "updatedAt" = ${row.updatedAt})`),
+      execute(Prisma.sql`DELETE FROM ${table("number_cap_overrides")} WHERE "id" = ${row.id}`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "CANCEL",
+        entityType: "NumberCapOverride",
+        entityId: row.id,
+        before: { drawId: row.drawId, prizeType: row.prizeType.name, number: row.number, cap: moneyDecimal(row.cap).toFixed(2) },
+        reason: "ยกเลิกเพดานเฉพาะเลข กลับไปใช้เพดานทั้งงวด",
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const [current, latestDraw] = await Promise.all([
+      prisma.numberCapOverride.findUnique({ where: { id: row.id }, select: { id: true } }),
+      prisma.draw.findUnique({ where: { id: row.drawId }, select: { status: true } }),
+    ]);
+    // อีกคำขอยกเลิกไปแล้ว (กดซ้ำ) ผลเหมือนยกเลิกสำเร็จ และ audit มีจากคำขอนั้นแล้ว
+    if (!current) return { drawId: row.drawId };
+    if (latestDraw?.status !== "OPEN") throw new ConflictError("แก้เพดานเฉพาะเลขได้เฉพาะงวดที่ยังเปิดรับ");
+    throw new ConflictError("เพดานเฉพาะเลขนี้ถูกแก้พร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
   return { drawId: row.drawId };
 }
