@@ -19,6 +19,7 @@ const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
   prismaSchemaVersion?: number;
 };
+let runtimeClient: PrismaClient | undefined;
 
 type CloudflareHyperdriveContext = {
   env?: { HYPERDRIVE?: { connectionString?: string } };
@@ -51,11 +52,40 @@ function createClient(): PrismaClient {
   });
 }
 
-const cachedClientIsCurrent =
-  globalForPrisma.prisma !== undefined
-  && globalForPrisma.prismaSchemaVersion === PRISMA_SCHEMA_VERSION;
+function currentClient(): PrismaClient {
+  if (runtimeClient) return runtimeClient;
 
-export const prisma = cachedClientIsCurrent ? globalForPrisma.prisma! : createClient();
+  const cachedClientIsCurrent =
+    globalForPrisma.prisma !== undefined
+    && globalForPrisma.prismaSchemaVersion === PRISMA_SCHEMA_VERSION;
+
+  if (cachedClientIsCurrent) {
+    runtimeClient = globalForPrisma.prisma!;
+    return runtimeClient;
+  }
+
+  const client = createClient();
+  runtimeClient = client;
+  if (process.env.NODE_ENV !== "production") {
+    if (globalForPrisma.prisma) void globalForPrisma.prisma.$disconnect();
+    globalForPrisma.prisma = client;
+    globalForPrisma.prismaSchemaVersion = PRISMA_SCHEMA_VERSION;
+  }
+  return client;
+}
+
+/**
+ * เลื่อนการสร้าง client ไปจนถึงตอน query แรก ตอนนั้น OpenNext ได้ใส่
+ * Hyperdrive binding ลงใน request context แล้ว การสร้าง client ตอน import
+ * module จะเกิดเร็วเกินไปและเผลอใช้ DATABASE_URL ตรงจน Worker ค้าง
+ */
+export const prisma = new Proxy({} as PrismaClient, {
+  get(_target, property) {
+    const client = currentClient();
+    const value = Reflect.get(client, property, client) as unknown;
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});
 
 /**
  * Schema ที่ client ตัวนี้ทำงานอยู่
@@ -69,12 +99,4 @@ export function databaseSchema(): string {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) return "public";
   return new URL(connectionString).searchParams.get("schema") ?? "public";
-}
-
-if (process.env.NODE_ENV !== "production") {
-  if (!cachedClientIsCurrent && globalForPrisma.prisma) {
-    void globalForPrisma.prisma.$disconnect();
-  }
-  globalForPrisma.prisma = prisma;
-  globalForPrisma.prismaSchemaVersion = PRISMA_SCHEMA_VERSION;
 }
