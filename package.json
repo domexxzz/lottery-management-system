@@ -26,6 +26,7 @@
     "job:notify": "tsx scripts/run-notify.ts",
     "job:notify:watch": "tsx scripts/run-notify.ts --watch",
     "job:daily-summary": "tsx scripts/run-daily-summary.ts",
+    "verify:satang": "tsx scripts/verify-satang-equivalence.ts",
     "notify:link": "tsx scripts/link-telegram-user.ts",
     "notify:probe": "tsx scripts/probe-updates.ts",
     "contract:emit": "prisma contract emit",
