@@ -1,4 +1,4 @@
-import { argon2Verify, argon2id } from "hash-wasm";
+import { argon2Verify } from "hash-wasm";
 
 /**
  * แฮชรหัสผ่านด้วย Argon2id แบบ WebAssembly
@@ -17,43 +17,61 @@ import { argon2Verify, argon2id } from "hash-wasm";
  * ของ Workers แผนฟรี การขึ้น Workers จึงต้องใช้แผนเสียเงินเท่านั้น
  */
 
-/** พารามิเตอร์ตามคำแนะนำ OWASP สำหรับ Argon2id */
-const MEMORY_COST = 19456;
-const TIME_COST = 2;
-const PARALLELISM = 1;
+const PBKDF2_ITERATIONS = 210_000;
 const HASH_LENGTH = 32;
 const SALT_BYTES = 16;
 
 const MIN_PASSWORD_LENGTH = 10;
 
 export async function hashPassword(plain: string): Promise<string> {
-  /*
-   * สุ่ม salt เองเพราะ hash-wasm ไม่สุ่มให้เหมือน @node-rs/argon2
-   *
-   * ใช้ crypto.getRandomValues ซึ่งเป็น Web Crypto มีทั้งบน Node และ Workers
-   * ไม่ใช่ node:crypto เพื่อให้โมดูลนี้ไม่ผูกกับ runtime ใดรันไทม์หนึ่ง
-   */
   const salt = new Uint8Array(SALT_BYTES);
   crypto.getRandomValues(salt);
-
-  return argon2id({
-    password: plain,
-    salt,
-    parallelism: PARALLELISM,
-    iterations: TIME_COST,
-    memorySize: MEMORY_COST,
-    hashLength: HASH_LENGTH,
-    outputType: "encoded",
-  });
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(plain), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITERATIONS },
+    key,
+    HASH_LENGTH * 8,
+  );
+  return `$pbkdf2-sha256$${PBKDF2_ITERATIONS}$${base64Url(salt)}$${base64Url(new Uint8Array(bits))}`;
 }
 
 export async function verifyPassword(storedHash: string, plain: string): Promise<boolean> {
   try {
+    if (storedHash.startsWith("$pbkdf2-sha256$")) {
+      const [, algorithm, iterationsRaw, saltRaw, expectedRaw] = storedHash.split("$");
+      if (algorithm !== "pbkdf2-sha256" || !iterationsRaw || !saltRaw || !expectedRaw) return false;
+      const iterations = Number(iterationsRaw);
+      if (!Number.isSafeInteger(iterations) || iterations < 100_000) return false;
+      const salt = fromBase64Url(saltRaw);
+      const expected = fromBase64Url(expectedRaw);
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(plain), "PBKDF2", false, ["deriveBits"]);
+      const actual = new Uint8Array(await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: Uint8Array.from(salt), iterations },
+        key,
+        expected.byteLength * 8,
+      ));
+      if (actual.byteLength !== expected.byteLength) return false;
+      let difference = 0;
+      for (let index = 0; index < actual.byteLength; index += 1) difference |= actual[index]! ^ expected[index]!;
+      return difference === 0;
+    }
     return await argon2Verify({ password: plain, hash: storedHash });
   } catch {
     // hash เสียรูปหรือ algorithm ไม่ตรง — ถือว่าไม่ผ่าน ไม่โยน error ออกไป
     return false;
   }
+}
+
+function base64Url(value: Uint8Array): string {
+  let binary = "";
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(value: string): Uint8Array {
+  const normalized = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
+  const binary = atob(normalized);
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 export function validatePasswordStrength(plain: string): string | null {

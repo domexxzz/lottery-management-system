@@ -22,9 +22,9 @@ describe("ความเข้ากันได้กับแฮชเดิ�
 });
 
 describe("แฮชและตรวจรหัสผ่าน", () => {
-  test("แฮชแล้วตรวจกลับได้ และได้รูปแบบ PHC ของ argon2id", async () => {
+  test("แฮชแล้วตรวจกลับได้ และได้รูปแบบ PBKDF2 สำหรับ Web Crypto", async () => {
     const hash = await hashPassword("SomePassword99");
-    expect(hash.startsWith("$argon2id$v=19$m=19456,t=2,p=1$")).toBe(true);
+    expect(hash.startsWith("$pbkdf2-sha256$210000$")).toBe(true);
     expect(await verifyPassword(hash, "SomePassword99")).toBe(true);
     expect(await verifyPassword(hash, "SomePassword98")).toBe(false);
   });

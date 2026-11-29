@@ -1,5 +1,5 @@
 import pg from "pg";
-import { argon2Verify } from "hash-wasm";
+import { verifyPassword } from "../src/lib/auth/password.ts";
 
 const connectionString = process.env.RENDER_DATABASE_URL;
 const resetJson = process.env.RESET_PASSWORDS_JSON;
@@ -16,7 +16,7 @@ await client.connect();
 try {
   for (const [login, password] of Object.entries(resets)) {
     const result = await client.query(`SELECT "passwordHash" FROM users WHERE login = $1`, [login]);
-    if (result.rowCount !== 1 || !(await argon2Verify({ password, hash: result.rows[0].passwordHash }))) {
+    if (result.rowCount !== 1 || !(await verifyPassword(result.rows[0].passwordHash, password))) {
       throw new Error(`Password verification failed for ${login}`);
     }
   }

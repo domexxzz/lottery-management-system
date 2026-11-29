@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import pg from "pg";
-import { argon2Verify, argon2id } from "hash-wasm";
+import { hashPassword, verifyPassword } from "../src/lib/auth/password.ts";
 
 const connectionString = process.env.RENDER_DATABASE_URL;
 const resetJson = process.env.RESET_PASSWORDS_JSON;
@@ -17,24 +17,11 @@ function sqlString(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-async function hashPassword(password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await argon2id({
-    password,
-    salt,
-    parallelism: 1,
-    iterations: 2,
-    memorySize: 19456,
-    hashLength: 32,
-    outputType: "encoded",
-  });
-  if (!(await argon2Verify({ password, hash }))) throw new Error("Password hash verification failed");
-  return hash;
-}
-
 const hashed = [];
 for (const [login, password] of Object.entries(resets)) {
-  hashed.push({ login, hash: await hashPassword(password) });
+  const hash = await hashPassword(password);
+  if (!(await verifyPassword(hash, password))) throw new Error("Password hash verification failed");
+  hashed.push({ login, hash });
 }
 
 await client.connect();
