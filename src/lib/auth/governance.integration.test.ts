@@ -15,6 +15,7 @@ import {
   calculateSettlement,
 } from "@/lib/settlement/service";
 import { searchBills } from "@/lib/reports/service";
+import { rateDecimal } from "@/lib/money";
 
 /**
  * ด่านกำกับที่ต้องไม่พังโดยไม่มีใครรู้
@@ -284,7 +285,7 @@ describe("Owner และ Admin สร้างบิลในนามผู้
     expect(bill.createdById).toBe(f.users.owner.id);
     expect(bill.agent.userId).toBe(f.users.owner.id);
     expect(bill.agent.name).toBe(f.users.owner.displayName);
-    expect(bill.agent.commissionRate.toFixed(2)).toBe("0.00");
+    expect(rateDecimal(bill.agent.commissionRate).toFixed(2)).toBe("0.00");
   });
 
   test("Admin สร้างบิลในนามตัวเองหรือ Agent ได้ แต่สร้างในนาม Owner ไม่ได้", async () => {

@@ -8,6 +8,7 @@ import { toBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
 import { LAO_PRIZE_TYPES } from "./rules";
 import { createLaoDraws, enterLaoResult, removeCapOverride, setCapOverride } from "./service";
+import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
 
 let f: Fixtures;
 let lao: { id: string };
@@ -32,7 +33,7 @@ beforeEach(async () => {
         digits: prize.digits,
         matchRule: prize.matchRule,
         lotteryType: prize.lotteryType,
-        payoutRate: new Prisma.Decimal(prize.payoutRate),
+        payoutRate: toRateE4(new Prisma.Decimal(prize.payoutRate)),
         isActive: prize.isActive,
       },
     });
@@ -123,7 +124,7 @@ describe("รับบิลหวยลาว", () => {
     });
     expect(placed.billNumber).toMatch(/^A00103\d{6}0001-/);
     const packageItems = await prisma.billItem.findMany({ where: { billId: placed.billId, prizeTypeId: pt[201] }, orderBy: { stake: "asc" } });
-    expect(packageItems.map((item) => [item.packagePrice?.toFixed(0), item.quantity, item.stake.toFixed(0)])).toEqual([["30", 1, "30"], ["60", 1, "60"], ["120", 1, "120"]]);
+    expect(packageItems.map((item) => [moneyDecimal(item.packagePrice)?.toFixed(0), item.quantity, moneyDecimal(item.stake).toFixed(0)])).toEqual([["30", 1, "30"], ["60", 1, "60"], ["120", 1, "120"]]);
     await expect(placeBill(f.actors.AGENT1, { drawId: laoSet.id, title: "ประเภทเดิม", items: [bet(202, "123", "5")] }))
       .rejects.toThrow(/ประเภทรางวัล/);
     await expect(placeBill(f.actors.AGENT1, { drawId: laoSet.id, title: "โต๊ดแยกไม่ได้แล้ว", items: [bet(203, "2143", "60")] }))
@@ -276,7 +277,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
     expect(preview!.payout.toFixed(2)).toBe("25500.00");
     expect(preview!.winningItems).toBe(1);
     const item = await prisma.billItem.findFirstOrThrow({ where: { bill: { drawId: laoSet.id } } });
-    expect(item.payout.toFixed(2)).toBe("25500.00");
+    expect(moneyDecimal(item.payout).toFixed(2)).toBe("25500.00");
     expect(await prisma.billItemWinningPrize.count({ where: { billItemId: item.id } })).toBe(8);
     expect(await prisma.billItemWinningPrize.count({ where: { billItemId: item.id, isPaid: true } })).toBe(1);
     expect((await prisma.billItemWinningPrize.findFirstOrThrow({ where: { billItemId: item.id, isPaid: true } })).prizeKey).toBe("EXACT_4");
@@ -313,7 +314,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       where: { id: placed.billId },
       include: { items: { orderBy: { packagePrice: "asc" } } },
     });
-    expect(bill.totalStake.toFixed(2)).toBe("630.00");
+    expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("630.00");
     expect(bill.items.map((item) => [Number(item.packagePrice), item.quantity, Number(item.stake)]))
       .toEqual([[30, 5, 150], [60, 4, 240], [120, 2, 240]]);
 
@@ -344,7 +345,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
     expect(before.items).toHaveLength(2);
     expect(before.items.map((item) => [item.id, item.quantity, Number(item.stake)]))
       .toEqual([[before.items[0]!.id, 5, 150], [before.items[1]!.id, 1, 30]]);
-    expect(before.totalStake.toFixed(2)).toBe("180.00");
+    expect(moneyDecimal(before.totalStake).toFixed(2)).toBe("180.00");
 
     await lockDrawManually(f.actors.ADMIN, laoSet.id);
     await enterLaoResult(f.actors.ADMIN, laoSet.id, "561342");
@@ -362,7 +363,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
     const ledgerCount = await prisma.billItemWinningPrize.count({ where: { billItem: { billId: placed.billId } } });
     await calculateSettlement(f.actors.ADMIN, laoSet.id);
     expect(await prisma.billItemWinningPrize.count({ where: { billItem: { billId: placed.billId } } })).toBe(ledgerCount);
-    expect((await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId } })).totalPayout.toFixed(2)).toBe("6750.00");
+    expect(moneyDecimal((await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId } })).totalPayout).toFixed(2)).toBe("6750.00");
   });
 
   test("Test E/G: หลายเงื่อนไขเลือกยอดสูงสุด และถูกเฉพาะ 2 ตัวหลังจ่าย 350", async () => {
@@ -400,7 +401,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       expect(item.winningPrizes.map((row) => row.prizeKey).sort()).toEqual(["LAST_3_PERMUTATION", "PERMUTATION_4"]);
       expect(item.winningPrizes.filter((row) => row.isPaid).map((row) => [row.prizeKey, Number(row.payout)])).toEqual([["PERMUTATION_4", 5_625]]);
       expect(preview.payout.toFixed(2)).toBe("5625.00");
-      expect(bill.totalPayout.toFixed(2)).toBe("5625.00");
+      expect(moneyDecimal(bill.totalPayout).toFixed(2)).toBe("5625.00");
       expect(bill.status).toBe("SETTLED");
     });
 
@@ -460,7 +461,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         bet(201, "2222", "60", 3),
         bet(201, "3333", "120", 2),
       ], "125678");
-      expect(bill.items.every((item) => !item.isWinner && item.payout.isZero() && item.winningPrizes.length === 0)).toBe(true);
+      expect(bill.items.every((item) => !item.isWinner && moneyDecimal(item.payout).isZero() && item.winningPrizes.length === 0)).toBe(true);
       expect(preview.payout.toFixed(2)).toBe("0.00");
       expect(preview.winningItems).toBe(0);
       expect(bill.status).toBe("SETTLED");
@@ -486,7 +487,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       expect(settlementCountAfter).toBe(1);
       expect(ledgerAfter).toEqual(ledgerBefore);
       expect(recalculated!.payout.toFixed(2)).toBe(preview.payout.toFixed(2));
-      expect(afterBill.totalPayout.toFixed(2)).toBe(bill.totalPayout.toFixed(2));
+      expect(moneyDecimal(afterBill.totalPayout).toFixed(2)).toBe(moneyDecimal(bill.totalPayout).toFixed(2));
       expect(afterBill.status).toBe("SETTLED");
     });
   });
@@ -521,8 +522,8 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         billId: placed.billId,
         prizeTypeId: pt[206]!,
         number: "94",
-        stake: new Prisma.Decimal(5),
-        payoutRateSnapshot: new Prisma.Decimal(500),
+        stake: toSatang(new Prisma.Decimal(5)),
+        payoutRateSnapshot: toRateE4(new Prisma.Decimal(500)),
       },
     });
     await lockDrawManually(f.actors.ADMIN, lao.id);

@@ -1,5 +1,5 @@
 import type { LotteryType, Prisma } from "@prisma/client";
-import { commissionOf, ZERO } from "@/lib/money";
+import { ZERO, commissionOf, moneyDecimal, rateDecimal } from "@/lib/money";
 import {
   commissionDecision,
   commissionRateForLottery,
@@ -114,5 +114,26 @@ export function summarizeCommissionRates(rows: DrawCommission[]): CommissionRate
     promotionRates: sorted(promotionRates),
     promotionDraws,
     estimated,
+  };
+}
+
+/**
+ * แปลงแถว Settlement จากฐานข้อมูลให้เป็นรูปที่ drawCommission ใช้
+ *
+ * คอลัมน์เงินและอัตราเก็บเป็นจำนวนเต็ม ส่วนตรรกะคิดบน Decimal หน่วยบาท
+ * รวมการแปลงไว้ที่นี่จุดเดียว เหมือน agentPromotionOf ของฝั่ง Agent
+ */
+export function settlementFactsOf(row: {
+  commission: bigint | Prisma.Decimal;
+  commissionRateSnapshot: bigint | Prisma.Decimal;
+  commissionBaseRateSnapshot: bigint | Prisma.Decimal | null;
+  commissionPromotionApplied: boolean;
+} | null | undefined): SettlementCommissionFacts | null {
+  if (!row) return null;
+  return {
+    commission: moneyDecimal(row.commission),
+    commissionRateSnapshot: rateDecimal(row.commissionRateSnapshot),
+    commissionBaseRateSnapshot: row.commissionBaseRateSnapshot === null ? null : rateDecimal(row.commissionBaseRateSnapshot),
+    commissionPromotionApplied: row.commissionPromotionApplied,
   };
 }

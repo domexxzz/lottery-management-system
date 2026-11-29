@@ -4,7 +4,7 @@ import { databaseSchema, prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { NotFoundError } from "@/lib/errors";
-import { ZERO } from "@/lib/money";
+import { ZERO, moneyDecimal } from "@/lib/money";
 
 /**
  * รายงานและ Dashboard (P4)
@@ -129,10 +129,10 @@ export async function drawSummary(actor: Actor, drawId?: string): Promise<DrawSu
     drawStatus: draw?.status ?? "ALL",
     billCount: billAgg._count._all,
     itemCount: itemAgg._count._all,
-    gross,
-    payout,
-    commission,
-    net,
+    gross: moneyDecimal(gross),
+    payout: moneyDecimal(payout),
+    commission: moneyDecimal(commission),
+    net: moneyDecimal(net),
     pendingSettlement,
   };
 }

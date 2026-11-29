@@ -2,19 +2,7 @@ import "dotenv/config";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { MONEY_COLUMNS, multiplierFor } from "@/lib/money-columns";
-import {
-  commissionOf,
-  commissionOfSatang,
-  fromSatang,
-  itemPayout,
-  itemPayoutSatang,
-  netOf,
-  netOfSatang,
-  sumMoney,
-  sumSatang,
-  toRateE4,
-  toSatang,
-} from "@/lib/money";
+import { commissionOf, commissionOfSatang, fromSatang, itemPayout, itemPayoutSatang, moneyDecimal, netOf, netOfSatang, rateDecimal, sumMoney, sumSatang, toRateE4, toSatang } from "@/lib/money";
 
 /**
  * เทียบสูตรคำนวณเงินสองชุดบนข้อมูลจริง — อ่านอย่างเดียว ไม่เขียนอะไรเลย
@@ -102,8 +90,8 @@ async function checkBillItems() {
       compare(
         "billItem.payout",
         item.id,
-        itemPayout(item.stake, item.payoutRateSnapshot),
-        itemPayoutSatang(toSatang(item.stake), toRateE4(item.payoutRateSnapshot)),
+        itemPayout(moneyDecimal(item.stake), rateDecimal(item.payoutRateSnapshot)),
+        itemPayoutSatang(toSatang(moneyDecimal(item.stake)), toRateE4(rateDecimal(item.payoutRateSnapshot))),
         // payout ที่เก็บไว้เป็นศูนย์เมื่อไม่ถูกรางวัล จึงเทียบเฉพาะแถวที่ถูก
         item.isWinner && !isGroupPriced ? item.payout : undefined,
       );
@@ -125,7 +113,7 @@ async function checkBills() {
       bill.id,
       sumMoney(stakes),
       sumSatang(stakes.map(toSatang)),
-      bill.totalStake,
+      moneyDecimal(bill.totalStake),
     );
   }
 }
@@ -143,28 +131,28 @@ async function checkSettlements() {
       "settlement.commission",
       settlement.id,
       commissionOf({
-        gross: settlement.gross,
-        payout: settlement.payout,
-        commissionRatePercent: settlement.commissionRateSnapshot,
+        gross: moneyDecimal(settlement.gross),
+        payout: moneyDecimal(settlement.payout),
+        commissionRatePercent: rateDecimal(settlement.commissionRateSnapshot),
       }),
       commissionOfSatang({
-        gross: toSatang(settlement.gross),
-        payout: toSatang(settlement.payout),
-        commissionRatePercent: toRateE4(settlement.commissionRateSnapshot),
+        gross: toSatang(moneyDecimal(settlement.gross)),
+        payout: toSatang(moneyDecimal(settlement.payout)),
+        commissionRatePercent: toRateE4(rateDecimal(settlement.commissionRateSnapshot)),
       }),
-      settlement.commission,
+      moneyDecimal(settlement.commission),
     );
 
     compare(
       "settlement.net",
       settlement.id,
-      netOf({ gross: settlement.gross, payout: settlement.payout, commission: settlement.commission }),
+      netOf({ gross: moneyDecimal(settlement.gross), payout: moneyDecimal(settlement.payout), commission: moneyDecimal(settlement.commission)}),
       netOfSatang({
-        gross: toSatang(settlement.gross),
-        payout: toSatang(settlement.payout),
-        commission: toSatang(settlement.commission),
+        gross: toSatang(moneyDecimal(settlement.gross)),
+        payout: toSatang(moneyDecimal(settlement.payout)),
+        commission: toSatang(moneyDecimal(settlement.commission)),
       }),
-      settlement.net,
+      moneyDecimal(settlement.net),
     );
   }
 }

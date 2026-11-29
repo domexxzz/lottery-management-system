@@ -1,3 +1,4 @@
+import { agentPromotionOf } from "@/lib/agents/commission";
 import { Prisma, type DrawStatus, type LotteryType } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -245,7 +246,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
          * และสมุดบัญชีก็ไม่มีอะไรบอกว่างวดไหนใช้เรตพิเศษ
          */
         const basis = drawCommission({
-          agent,
+          agent: agentPromotionOf(agent),
           lotteryType: draw.lotteryType,
           drawDay: drawDay(draw),
           gross: new Prisma.Decimal(gross),

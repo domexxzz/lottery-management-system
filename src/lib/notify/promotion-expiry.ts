@@ -1,5 +1,5 @@
 import { writeAudit } from "@/lib/audit";
-import { promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
+import { agentPromotionOf, promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
 import { prisma } from "@/lib/db";
 import { todayInBangkok } from "@/lib/draws/range";
 import { logger } from "@/lib/logger";
@@ -123,7 +123,7 @@ export async function runPromotionExpiryAlerts(now: Date = new Date()): Promise<
 
   const candidates: DueRow[] = [];
   for (const agent of agents) {
-    const status = promotionStatus(agent, today, WARN_DAYS_BEFORE);
+    const status = promotionStatus(agentPromotionOf(agent), today, WARN_DAYS_BEFORE);
     if (status.state !== "ENDING_SOON") continue;
     const stage: Stage = status.daysLeft === 0 ? "LAST_DAY" : "BEFORE";
     candidates.push({

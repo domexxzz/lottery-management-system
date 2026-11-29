@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { MAX_STAKE_PER_ITEM, MIN_STAKE_PER_ITEM } from "./betting";
 import type { MatchRule } from "@prisma/client";
@@ -308,4 +309,43 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
 
 export function totalStake(items: readonly DraftItem[]): Prisma.Decimal {
   return items.reduce<Prisma.Decimal>((sum, item) => sum.plus(item.stake), ZERO);
+}
+
+/* ======================================================================
+ * ตัวแปลงจากแถวในฐานข้อมูลเป็นรูปที่ตรรกะตรวจบิลใช้
+ *
+ * คอลัมน์เงินเก็บเป็นจำนวนเต็มสตางค์ ส่วนการตรวจบิลและการคิดยอดจ่ายคิดบน
+ * Prisma.Decimal หน่วยบาท รวมการแปลงไว้ที่นี่ เพื่อไม่ให้แต่ละผู้เรียกแปลงเอง
+ * ซึ่งจะกลายเป็นจุดแปลงกระจายหลายสิบจุด แต่ละจุดคือโอกาสหยิบสเกลผิด
+ * ====================================================================== */
+
+/** แถวรายการบิลที่อ่านจากฐานข้อมูล ซึ่งคอลัมน์เงินเป็นจำนวนเต็ม */
+export type BillItemRow = {
+  prizeTypeId: string;
+  number: string;
+  stake: bigint | Prisma.Decimal;
+  packagePrice?: bigint | Prisma.Decimal | null;
+  quantity?: number;
+};
+
+/** แปลงแถวรายการบิลให้เป็นรูปที่ validateBill และ itemPayout ใช้ */
+export function draftItemOf(row: BillItemRow): DraftItem {
+  return {
+    prizeTypeId: row.prizeTypeId,
+    number: row.number,
+    stake: moneyDecimal(row.stake),
+    packagePrice: row.packagePrice === null || row.packagePrice === undefined ? null : moneyDecimal(row.packagePrice),
+    quantity: row.quantity,
+  };
+}
+
+/** แปลงวงเงินของ Agent จากฐานข้อมูลให้เป็นรูปที่ validateBill ใช้ */
+export function agentLimitsOf(row: {
+  creditLimit: bigint | Prisma.Decimal | null;
+  perNumberLimit: bigint | Prisma.Decimal | null;
+}): AgentLimits {
+  return {
+    creditLimit: row.creditLimit === null ? null : moneyDecimal(row.creditLimit),
+    perNumberLimit: row.perNumberLimit === null ? null : moneyDecimal(row.perNumberLimit),
+  };
 }

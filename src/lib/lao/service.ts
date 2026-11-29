@@ -8,6 +8,7 @@ import { normalizedNumber } from "@/lib/bills/betting";
 import { parseBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { enterResultsBatch } from "@/lib/results/service";
 import { isLaoLottery, LAO_DEFAULT_TIMES, LAO_SET_ACTIVE_CODES, laoResultForCode, laoResultProblem } from "./rules";
+import { moneyDecimal, toSatang } from "@/lib/money";
 
 /**
  * งานของหวยลาว/หวยลาวชุด ที่ต่างจากหวยไทย
@@ -257,8 +258,8 @@ export async function setCapOverride(
     });
     const saved = await tx.numberCapOverride.upsert({
       where: { drawId_prizeTypeId_number: { drawId: draw.id, prizeTypeId: prizeType.id, number: normalized } },
-      update: { cap },
-      create: { organizationId: actor.organizationId, drawId: draw.id, prizeTypeId: prizeType.id, number: normalized, cap, createdById: actor.userId },
+      update: { cap: toSatang(cap) },
+      create: { organizationId: actor.organizationId, drawId: draw.id, prizeTypeId: prizeType.id, number: normalized, cap: toSatang(cap), createdById: actor.userId },
       select: { id: true },
     });
     await writeAudit(tx, {
@@ -269,7 +270,7 @@ export async function setCapOverride(
       action: existing ? "UPDATE" : "CREATE",
       entityType: "NumberCapOverride",
       entityId: saved.id,
-      before: existing ? { cap: existing.cap.toFixed(2) } : undefined,
+      before: existing ? { cap: moneyDecimal(existing.cap).toFixed(2) } : undefined,
       after: { drawId: draw.id, prizeType: prizeType.name, number: normalized, cap: cap.toFixed(2) },
       reason: "ตั้งเพดานเฉพาะเลข",
     });
@@ -294,7 +295,7 @@ export async function removeCapOverride(actor: Actor, overrideId: string): Promi
       action: "CANCEL",
       entityType: "NumberCapOverride",
       entityId: row.id,
-      before: { drawId: row.drawId, prizeType: row.prizeType.name, number: row.number, cap: row.cap.toFixed(2) },
+      before: { drawId: row.drawId, prizeType: row.prizeType.name, number: row.number, cap: moneyDecimal(row.cap).toFixed(2) },
       reason: "ยกเลิกเพดานเฉพาะเลข กลับไปใช้เพดานทั้งงวด",
     });
   });

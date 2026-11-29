@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { Role } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { Actor } from "@/lib/auth/context";
+import { toRateE4 } from "@/lib/money";
 
 /**
  * ข้อมูลตั้งต้นสำหรับ integration test
@@ -95,7 +96,7 @@ export async function createFixtures() {
       organizationId: org.id,
       code: "A001",
       name: "ตัวแทนหนึ่ง",
-      commissionRate: new Prisma.Decimal("25"),
+      commissionRate: toRateE4(new Prisma.Decimal("25")),
       userId: agentUser1.id,
     },
   });
@@ -105,7 +106,7 @@ export async function createFixtures() {
       organizationId: org.id,
       code: "A002",
       name: "ตัวแทนสอง",
-      commissionRate: new Prisma.Decimal("20"),
+      commissionRate: toRateE4(new Prisma.Decimal("20")),
       userId: agentUser2.id,
     },
   });
@@ -119,7 +120,7 @@ export async function createFixtures() {
         name: "3 ตัวบน",
         digits: 3,
         matchRule: "EXACT",
-        payoutRate: new Prisma.Decimal("900"),
+        payoutRate: toRateE4(new Prisma.Decimal("900")),
       },
     }),
     prisma.prizeType.create({
@@ -129,7 +130,7 @@ export async function createFixtures() {
         name: "3 ตัวโต๊ด",
         digits: 3,
         matchRule: "PERMUTATION",
-        payoutRate: new Prisma.Decimal("150"),
+        payoutRate: toRateE4(new Prisma.Decimal("150")),
       },
     }),
     prisma.prizeType.create({
@@ -141,7 +142,7 @@ export async function createFixtures() {
         digits: 1,
         resultDigits: 3,
         matchRule: "CONTAINS_DIGIT",
-        payoutRate: new Prisma.Decimal("2.5"),
+        payoutRate: toRateE4(new Prisma.Decimal("2.5")),
       },
     }),
   ]);

@@ -154,8 +154,12 @@ function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
  * ใช้ Decimal ทำการปัดตรงนี้จุดเดียว ไม่แปลงผ่าน Number เพราะ Number
  * จะทำให้ค่าเพี้ยนก่อนถึงมือเรา ซึ่งเป็นปัญหาที่การย้ายมาสตางค์ต้องการกำจัด
  */
-export function toSatang(value: Prisma.Decimal): Satang {
-  return BigInt(value.times(SATANG_PER_BAHT_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as Satang;
+export function toSatang(value: Prisma.Decimal | string | number): Satang {
+  // รับสตริงและตัวเลขด้วย เพราะผู้เรียกจำนวนมากส่งค่าที่พิมพ์มาจากฟอร์มหรือ
+  // จากเทสเป็นสตริง การบังคับให้ห่อ Decimal ก่อนทุกจุดไม่ได้เพิ่มความปลอดภัย
+  // อะไร แต่เพิ่มโอกาสเขียนผิดในจุดที่ไม่จำเป็น
+  const decimal = Prisma.Decimal.isDecimal(value) ? value : new Prisma.Decimal(value);
+  return BigInt(decimal.times(SATANG_PER_BAHT_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as Satang;
 }
 
 /** แปลงสตางค์กลับเป็น Decimal บาท สำหรับโค้ดและหน้าจอที่ยังใช้ Decimal */
@@ -164,8 +168,9 @@ export function fromSatang(value: Satang): Prisma.Decimal {
 }
 
 /** แปลงอัตราจาก Decimal เป็น RateE4 ปัดครึ่งขึ้นที่ทศนิยมตำแหน่งที่สี่ */
-export function toRateE4(value: Prisma.Decimal): RateE4 {
-  return BigInt(value.times(RATE_SCALE_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as RateE4;
+export function toRateE4(value: Prisma.Decimal | string | number): RateE4 {
+  const decimal = Prisma.Decimal.isDecimal(value) ? value : new Prisma.Decimal(value);
+  return BigInt(decimal.times(RATE_SCALE_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as RateE4;
 }
 
 /** แปลง RateE4 กลับเป็น Decimal สำหรับแสดงผล */
@@ -211,4 +216,61 @@ export function netOfSatang(input: { gross: Satang; payout: Satang; commission: 
 /** รวมเงินหลายตัว แม่นยำสัมบูรณ์เพราะเป็นการบวกจำนวนเต็ม */
 export function sumSatang(values: readonly Satang[]): Satang {
   return values.reduce<bigint>((accumulator, value) => accumulator + value, 0n) as Satang;
+}
+
+/* ======================================================================
+ * ตัวช่วยจัดรูปแบบและแปลงหน่วย สำหรับจุดที่อ่านค่าจากคอลัมน์เงิน
+ *
+ * ทำไมต้องมี
+ *   ตอนเปลี่ยนคอลัมน์เงินเป็นจำนวนเต็มสตางค์ มีจุดที่เรียก .toFixed() อยู่
+ *   เกือบร้อยจุด ถ้าแก้มือทีละจุดด้วย fromSatang(x).toFixed(2) จะมีโอกาส
+ *   หยิบสเกลผิด (คูณร้อยกับคูณหนึ่งหมื่น) ซึ่งทำให้ตัวเลขเพี้ยนร้อยเท่า
+ *   และความผิดแบบนั้นอ่านโค้ดแล้วไม่เห็น
+ *
+ *   แยกเป็นสองชุดตามความหมาย ชื่อฟังก์ชันจึงบอกสเกลเอง ที่เรียกใช้ไม่ต้องรู้
+ *   ว่าต้องหารเท่าไร และหยิบผิดฟังก์ชันจะเห็นได้จากชื่อ
+ *
+ * รับ Decimal ด้วย เพราะระหว่างการย้ายจะมีทั้งคอลัมน์ที่แปลงแล้วและยังไม่แปลง
+ * อยู่ในนิพจน์เดียวกัน เมื่อย้ายครบแล้วค่อยบีบชนิดให้แคบลง
+ * ====================================================================== */
+
+/** เงินเป็น Decimal บาท รับสตางค์ (bigint) หรือบาท (Decimal) ก็ได้ */
+export function moneyDecimal(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal {
+  if (value === null || value === undefined) return ZERO;
+  return typeof value === "bigint" ? fromSatang(value as Satang) : value;
+}
+
+/** อัตราเป็น Decimal รับหน่วยหนึ่งในหมื่น (bigint) หรืออัตราตรง (Decimal) ก็ได้ */
+export function rateDecimal(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal {
+  if (value === null || value === undefined) return ZERO;
+  return typeof value === "bigint" ? fromRateE4(value as RateE4) : value;
+}
+
+/** เงินเป็นสตริงสองตำแหน่ง */
+export function moneyText(value: bigint | Prisma.Decimal | null | undefined): string {
+  return moneyDecimal(value).toFixed(MONEY_DECIMALS);
+}
+
+/** อัตราเป็นสตริงสี่ตำแหน่ง */
+export function rateText(value: bigint | Prisma.Decimal | null | undefined): string {
+  return rateDecimal(value).toFixed(4);
+}
+
+/*
+ * คู่แฝดที่รับค่าว่างได้ สำหรับคอลัมน์ที่เป็น null ได้ เช่น เพดานที่ไม่จำกัด
+ * หรือวงเงินที่ไม่ได้กำหนด
+ *
+ * แยกเป็นฟังก์ชันคนละตัวโดยตั้งใจ ไม่ให้ toSatang รับ null แล้วคืน 0 เพราะ
+ * null หมายถึง "ไม่กำหนด" ไม่ใช่ "ศูนย์" การกลืนความต่างนี้จะทำให้เพดานที่
+ * ไม่จำกัดกลายเป็นเพดานศูนย์ ซึ่งปฏิเสธทุกบิลโดยไม่มีใครรู้ว่าทำไม
+ */
+
+/** เงินที่อาจเป็นค่าว่าง -> สตางค์ หรือ null */
+export function toSatangOrNull(value: Prisma.Decimal | string | number | null | undefined): Satang | null {
+  return value === null || value === undefined ? null : toSatang(value);
+}
+
+/** อัตราที่อาจเป็นค่าว่าง -> หน่วยหนึ่งในหมื่น หรือ null */
+export function toRateE4OrNull(value: Prisma.Decimal | string | number | null | undefined): RateE4 | null {
+  return value === null || value === undefined ? null : toRateE4(value);
 }

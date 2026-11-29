@@ -5,6 +5,7 @@ import { deleteBillItemBeforeCutoff, listBetBills, placeBill, recentCustomerName
 import { addRestriction, removeRestriction } from "@/lib/draws/restrictions";
 import { BillItemsRejectedError } from "@/lib/errors";
 import { lockDrawManually } from "@/lib/draws/service";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 let f: Fixtures;
 
@@ -28,8 +29,8 @@ describe("หน้าแทงเลข: placeBill", () => {
     expect(bill.billNumber).toBe(placed.billNumber);
     expect(bill.drawSequence).toBe(1);
     expect(placed.drawSequence).toBe(1);
-    expect(bill.totalStake.toFixed(2)).toBe("100.00");
-    expect(bill.items.every((item) => item.payoutRateSnapshot.equals(f.prizeTypes.threeTop.payoutRate))).toBe(true);
+    expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("100.00");
+    expect(bill.items.every((item) => rateDecimal(item.payoutRateSnapshot).equals(f.prizeTypes.threeTop.payoutRate))).toBe(true);
 
     const audits = await prisma.auditEvent.findMany({ where: { entityId: bill.id }, select: { action: true } });
     expect(audits.map((audit) => audit.action).sort()).toEqual(["CONFIRM", "CREATE"]);
@@ -179,10 +180,10 @@ describe("แก้ไขและลบบิลก่อนปิดรับ"
 
     const bill = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } });
     expect(bill.title).toBe("ลูกค้าแก้แล้ว");
-    expect(bill.totalStake.toFixed(2)).toBe("25.00");
+    expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("25.00");
     expect(bill.items).toHaveLength(1);
     expect(bill.items[0]?.number).toBe("456");
-    expect(bill.items[0]?.stake.toFixed(2)).toBe("25.00");
+    expect(moneyDecimal(bill.items[0]?.stake).toFixed(2)).toBe("25.00");
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { entityId: placed.billId, action: "UPDATE" }, orderBy: { createdAt: "desc" } });
     expect(audit.actorId).toBe(f.actors.AGENT1.userId);
     expect(audit.before).toMatchObject({ title: "ลูกค้าเดิม", items: [{ number: "123", stake: "10.00" }] });
@@ -299,8 +300,8 @@ describe("เลขเต็มและเลขอั้น", () => {
       ],
     });
     const items = await prisma.billItem.findMany({ where: { billId: placed.billId }, orderBy: { number: "asc" } });
-    expect(items[0]?.payoutRateSnapshot.toFixed(0)).toBe("450");
-    expect(items[1]?.payoutRateSnapshot.equals(f.prizeTypes.threeTop.payoutRate)).toBe(true);
+    expect(rateDecimal(items[0]?.payoutRateSnapshot).toFixed(0)).toBe("450");
+    expect(rateDecimal(items[1]?.payoutRateSnapshot).equals(f.prizeTypes.threeTop.payoutRate)).toBe(true);
   });
 
   test("เลขเต็มของรางวัลโต๊ดครอบคลุมเลขสลับหลัก", async () => {
@@ -327,7 +328,7 @@ describe("เลขเต็มและเลขอั้น", () => {
     });
 
     const item = await prisma.billItem.findFirstOrThrow({ where: { billId: placed.billId } });
-    expect(item.payoutRateSnapshot.equals(f.prizeTypes.threeTop.payoutRate.dividedBy(2))).toBe(true);
+    expect(rateDecimal(item.payoutRateSnapshot).equals(rateDecimal(f.prizeTypes.threeTop.payoutRate).dividedBy(2))).toBe(true);
   });
 
   test("เลขอั้นโต๊ดที่ประกาศภายหลังปรับบิลเดิมทุกลำดับของเลขชุดเดียวกัน", async () => {
@@ -345,7 +346,7 @@ describe("เลขเต็มและเลขอั้น", () => {
     });
 
     const item = await prisma.billItem.findFirstOrThrow({ where: { billId: placed.billId } });
-    expect(item.payoutRateSnapshot.equals(f.prizeTypes.threeTod.payoutRate.dividedBy(2))).toBe(true);
+    expect(rateDecimal(item.payoutRateSnapshot).equals(rateDecimal(f.prizeTypes.threeTod.payoutRate).dividedBy(2))).toBe(true);
   });
 
   test("Agent ตั้งเลขเต็มหรือเลขอั้นไม่ได้", async () => {

@@ -5,7 +5,7 @@ import { getOrganizationMapData } from "@/lib/agents/organization-map";
 import { customerProfileKey } from "@/lib/customers/profile-key";
 import { prisma } from "@/lib/db";
 import { drawDay, inRange, monthShortcuts, parseDay, recentMonths, thaiDayLabel, todayInBangkok } from "@/lib/draws/range";
-import { promotionStatus } from "@/lib/agents/commission";
+import { agentPromotionOf, promotionStatus } from "@/lib/agents/commission";
 import { pickCurrentDraw } from "@/lib/bills/draw-scope";
 import { DashboardIcon } from "../DashboardIcon";
 import { AgentTable, type AgentTableRow } from "./AgentTable";
@@ -63,7 +63,7 @@ export default async function AgentsPage({ searchParams }: { searchParams: Promi
   const promotionToday = todayInBangkok();
   const nodes: AgentTableRow[] = mapData.agents
     .map((agent) => {
-      const promotion = promotionStatus(agent, promotionToday);
+      const promotion = promotionStatus(agentPromotionOf(agent), promotionToday);
       const stats = performance.get(agent.id) ?? { sales: 0, billCount: 0, payout: 0, thaiCommission: 0, laoCommission: 0, thaiBaseRates: [], thaiPromotionRates: [], laoBaseRates: [], laoPromotionRates: [], thaiPromotionDraws: 0, laoPromotionDraws: 0, settledDraws: 0, commission: 0, net: 0 };
       const customers = customerRows.get(agent.id) ?? [];
       const drawQuery = currentDraw ? `?drawId=${currentDraw.id}` : "";

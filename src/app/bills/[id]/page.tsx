@@ -19,6 +19,7 @@ import { BET_STATUS_LABEL, betStatusOf, drawDateLabel, lotteryLabel } from "@/li
 import { LotteryFlag } from "../ThaiFlag";
 import { laoSetPackageLabel } from "@/lib/lao/rules";
 import { publicSlipCode } from "@/lib/bills/numbering";
+import { moneyDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -126,12 +127,12 @@ export default async function BillDetailPage({
             billCode={slipCode}
             customer={bill.title}
             itemCount={isMultiSlip ? slipItemCount : bill.items.length}
-            totalStake={isMultiSlip ? slipTotal.toFixed(2) : bill.totalStake.toFixed(2)}
+            totalStake={isMultiSlip ? slipTotal.toFixed(2) : moneyDecimal(bill.totalStake).toFixed(2)}
             lotteryType={bill.draw.lotteryType}
             parts={isMultiSlip ? activeParts.map((part) => ({
               label: `${lotteryLabel(part.draw.lotteryType)} งวด ${drawDateLabel(part.draw)}`,
               itemCount: part._count.items,
-              totalStake: part.totalStake.toFixed(2),
+              totalStake: moneyDecimal(part.totalStake).toFixed(2),
             })) : []}
             draftScope={`${actor.userId}:slip`}
             duplicate={dup === "1"}
@@ -212,7 +213,7 @@ export default async function BillDetailPage({
                       prizeTypeId: item.prizeTypeId,
                       prizeTypeName: item.prizeType.name,
                       number: item.number,
-                      stake: (item.packagePrice ?? item.stake).toFixed(2),
+                      stake: moneyDecimal(item.packagePrice ?? item.stake).toFixed(2),
                       quantity: item.quantity,
                       digits: item.prizeType.digits,
                       packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(item.packagePrice ?? item.stake) : null,
@@ -283,7 +284,7 @@ export default async function BillDetailPage({
             canDelete={canDeleteEvidence}
             maxFiles={evidenceConfig.maxFilesPerBill}
             maxFileSizeMb={Math.round(evidenceConfig.maxFileSizeBytes / 1024 / 1024)}
-            billTotalStake={bill.totalStake.toFixed(2)}
+            billTotalStake={moneyDecimal(bill.totalStake).toFixed(2)}
             initialItems={attachmentDetails.map((attachment) => ({
               id: attachment.id,
               type: attachment.type,
@@ -300,7 +301,7 @@ export default async function BillDetailPage({
               duplicateCount: attachment.duplicateCount,
             }))}
             initialPayment={bill.payment ? {
-              amount: bill.payment.amount.toFixed(2),
+              amount: moneyDecimal(bill.payment.amount).toFixed(2),
               paidAt: paidAtInput,
               paymentMethod: bill.payment.paymentMethod,
               bankName: bill.payment.bankName ?? "",

@@ -5,6 +5,7 @@ import { writeAudit } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { revokeAllSessionsForUser } from "@/lib/auth/session";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 export type AgentInput = {
   code: string;
@@ -91,10 +92,10 @@ export async function createAgent(actor: Actor, input: AgentInput): Promise<{ ag
         organizationId: actor.organizationId,
         code,
         name,
-        commissionRate,
-        laoCommissionRate,
-        creditLimit,
-        perNumberLimit,
+        commissionRate: toRateE4(commissionRate),
+        laoCommissionRate: toRateE4(laoCommissionRate),
+        creditLimit: toSatangOrNull(creditLimit),
+        perNumberLimit: toSatangOrNull(perNumberLimit),
       },
       select: { id: true, code: true, name: true, status: true },
     });

@@ -12,6 +12,7 @@ import { daysUntilExpiry, evidenceExpiresAt, evidenceSummaryByDraw, purgeExpired
 import { DeleteAllEvidence } from "./DeleteAllEvidence";
 import { DashboardFilters } from "../DashboardFilters";
 import { ReviewQueue } from "./ReviewQueue";
+import { moneyDecimal } from "@/lib/money";
 
 type SearchValues = Record<string, string | string[] | undefined>;
 
@@ -51,8 +52,8 @@ export async function EvidenceReviewScreen({ actor, params, mode }: { actor: Act
     daysLeft: daysUntilExpiry(item.createdAt, now),
     remaining: remainingLabel(daysUntilExpiry(item.createdAt, now)),
     uploadedBy: item.uploadedBy.displayName, verifiedBy: item.verifiedBy?.displayName ?? null,
-    bill: { id: item.bill.id, drawSequence: item.bill.drawSequence, title: item.bill.title, status: item.bill.status, totalStake: item.bill.totalStake.toFixed(2), agentCode: item.bill.agent.code, agentName: item.bill.agent.name, drawName: item.bill.draw.name },
-    payment: item.payment ? { amount: item.payment.amount.toFixed(2), paidAt: item.payment.paidAt.toISOString(), paymentMethod: item.payment.paymentMethod, note: item.payment.note, verificationStatus: item.payment.verificationStatus } : null,
+    bill: { id: item.bill.id, drawSequence: item.bill.drawSequence, title: item.bill.title, status: item.bill.status, totalStake: moneyDecimal(item.bill.totalStake).toFixed(2), agentCode: item.bill.agent.code, agentName: item.bill.agent.name, drawName: item.bill.draw.name },
+    payment: item.payment ? { amount: moneyDecimal(item.payment.amount).toFixed(2), paidAt: item.payment.paidAt.toISOString(), paymentMethod: item.payment.paymentMethod, note: item.payment.note, verificationStatus: item.payment.verificationStatus } : null,
   }));
   const buildPageLink = (target: number) => { const next = new URLSearchParams(); for (const [key, raw] of Object.entries(params)) { const value = first(raw); if (value && key !== "page" && !(mode === "verified" && key === "status")) next.set(key, value); } next.set("page", String(target)); return `${basePath}?${next}`; };
   const verified = mode === "verified";

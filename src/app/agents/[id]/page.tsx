@@ -1,3 +1,4 @@
+import { agentPromotionOf } from "@/lib/agents/commission";
 import Link from "next/link";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { notFound, redirect } from "next/navigation";
@@ -14,6 +15,7 @@ import { drawCommission, summarizeCommissionRates, type DrawCommission } from "@
 import { CommissionRateNote } from "@/components/CommissionRateNote";
 import { drawDay } from "@/lib/draws/range";
 import "./profile.css";
+import { rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -113,7 +115,7 @@ export default async function AgentProfilePage({
     const settlement = settlementByDraw.get(drawId);
     const draw = drawById.get(drawId);
     const basis: DrawCommission = drawCommission({
-      agent,
+      agent: agentPromotionOf(agent),
       lotteryType: draw?.lotteryType ?? "THAI_GOVERNMENT",
       drawDay: draw ? drawDay(draw) : "",
       gross: new Prisma.Decimal(drawGross),
@@ -177,7 +179,7 @@ export default async function AgentProfilePage({
     </header>
 
     <p className="agent-profile-accounting"><Link href={`/reports/accounting?period=month&agentId=${agent.id}`}>ดูสรุปบัญชีของ Agent นี้ รายงวด / รายเดือน / รายปี →</Link></p>
-    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{agent.commissionRate.toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{agent.laoCommissionRate.toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(Number(agent.creditLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(Number(agent.perNumberLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
+    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(Number(agent.creditLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(Number(agent.perNumberLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
 
     <section className="agent-profile-kpis" aria-label={`ตัวเลขสรุป ${selectedLabel}`}>
       <article><span><Icon name="bill" /></span><div><small>{selectedDraw ? "ยอดขายงวดนี้" : "ยอดขายรวม"}</small><strong>{MONEY.format(gross)}</strong><em>เงินที่ลูกค้าแทงทั้งหมด · {billCount} บิล · เฉลี่ย {MONEY.format(averageBill)} บาท/บิล</em></div></article>

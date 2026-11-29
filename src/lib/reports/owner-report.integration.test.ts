@@ -8,6 +8,7 @@ import { calculateSettlement } from "@/lib/settlement/service";
 import { defaultReportDraw, loadOwnerReport, parseReportLottery, type LotteryBreakdown } from "./owner-report";
 import { loadAccountingReport } from "./accounting";
 import { parseAccountingQuery } from "./accounting-period";
+import { moneyDecimal } from "@/lib/money";
 
 let f: Fixtures;
 
@@ -46,10 +47,10 @@ describe("รายงาน Owner", () => {
     });
     expect(selected.draw.id).toBe(f.draw.id);
     expect(selected.settled).toBe(true);
-    expect(selected.gross.toFixed(2)).toBe(settlements._sum.gross?.toFixed(2));
-    expect(selected.payout.toFixed(2)).toBe(settlements._sum.payout?.toFixed(2));
-    expect(selected.commission.toFixed(2)).toBe(settlements._sum.commission?.toFixed(2));
-    expect(selected.net.toFixed(2)).toBe(settlements._sum.net?.toFixed(2));
+    expect(selected.gross.toFixed(2)).toBe(moneyDecimal(settlements._sum.gross)?.toFixed(2));
+    expect(selected.payout.toFixed(2)).toBe(moneyDecimal(settlements._sum.payout)?.toFixed(2));
+    expect(selected.commission.toFixed(2)).toBe(moneyDecimal(settlements._sum.commission)?.toFixed(2));
+    expect(selected.net.toFixed(2)).toBe(moneyDecimal(settlements._sum.net)?.toFixed(2));
     expect(selected.gross.minus(selected.payout).minus(selected.commission).toFixed(2)).toBe(selected.net.toFixed(2));
     expect(selected.gross.toFixed(2)).toBe("810.00");
     expect(selected.payout.toFixed(2)).toBe("9000.00"); // 10 × 900
@@ -108,8 +109,8 @@ describe("รายงาน Owner", () => {
     expect(all.gross.toFixed(2)).toBe("910.00");
     expect(all.settledGross.toFixed(2)).toBe("810.00");
     expect(all.payout.toFixed(2)).toBe("9000.00");
-    expect(all.net.toFixed(2)).toBe(settled._sum.net?.toFixed(2));
-    expect(all.commission.toFixed(2)).toBe(settled._sum.commission?.toFixed(2));
+    expect(all.net.toFixed(2)).toBe(moneyDecimal(settled._sum.net)?.toFixed(2));
+    expect(all.commission.toFixed(2)).toBe(moneyDecimal(settled._sum.commission)?.toFixed(2));
     // สมการลงตัวด้วยยอดขายของงวดที่คำนวณแล้ว
     expect(all.settledGross.minus(all.payout).minus(all.commission).toFixed(2)).toBe(all.net.toFixed(2));
     expect(all.billCount).toBe(3);

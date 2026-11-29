@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { createDraftBill, placeBill, replaceDraftItems, softDeleteBillBeforeCutoff } from "@/lib/bills/service";
 import { exposureMap, exposureSummary, listExposure } from "./number-exposure";
+import { moneyDecimal } from "@/lib/money";
 
 let f: Fixtures;
 const CAP = new Prisma.Decimal(2000);
@@ -43,7 +44,7 @@ describe("ยอดรับต่อเลข (SQL aggregation)", () => {
       where: { drawId: f.draw.id, status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } },
       _sum: { totalStake: true },
     });
-    expect(summary.totalStake.toFixed(2)).toBe(committed._sum.totalStake?.toFixed(2));
+    expect(summary.totalStake.toFixed(2)).toBe(moneyDecimal(committed._sum.totalStake)?.toFixed(2));
   });
 
   test("สถานะ ปกติ / ใกล้เต็ม / เต็ม และยกเลิกบิลแล้วสถานะลดลงทันที", async () => {

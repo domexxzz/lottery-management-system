@@ -7,8 +7,9 @@ import { hashPassword } from "@/lib/auth/password";
 import { revokeAllSessionsForUser } from "@/lib/auth/session";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { parseDay, todayInBangkok } from "@/lib/draws/range";
-import { promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
+import { agentPromotionOf, promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
 import { agentIdentityAfter, validateOwnerSetPassword } from "./identity";
+import { toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 export type ManagedRole = Extract<Role, "ADMIN" | "AGENT">;
 
@@ -221,10 +222,10 @@ export async function createManagedUser(
               organizationId: actor.organizationId,
               code: identity.code,
               name: displayName,
-              commissionRate: commissionRate!,
-              laoCommissionRate: laoCommissionRate!,
-              creditLimit,
-              perNumberLimit,
+              commissionRate: toRateE4(commissionRate!),
+              laoCommissionRate: toRateE4(laoCommissionRate!),
+              creditLimit: toSatangOrNull(creditLimit),
+              perNumberLimit: toSatangOrNull(perNumberLimit),
               userId: user.id,
             },
             select: { id: true, code: true, name: true, status: true, userId: true },
@@ -373,8 +374,8 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
           commissionRate: commissionRate!,
           laoCommissionRate: laoCommissionRate!,
           ...(user.agent && (
-            !user.agent.commissionRate.equals(commissionRate!)
-            || !user.agent.laoCommissionRate.equals(laoCommissionRate!)
+            !rateDecimal(user.agent.commissionRate).equals(commissionRate!)
+            || !rateDecimal(user.agent.laoCommissionRate).equals(laoCommissionRate!)
           ) ? { commissionRateUpdatedAt: new Date() } : {}),
           commissionPromotionStartsOn: promotion!.startsOn,
           commissionPromotionEndsOn: promotion!.endsOn,
@@ -620,7 +621,7 @@ export async function listAgentPromotions(actor: Actor, today = todayInBangkok()
     status: agent.status,
     commissionRate: agent.commissionRate.toString(),
     laoCommissionRate: agent.laoCommissionRate.toString(),
-    promotion: promotionStatus(agent, today),
+    promotion: promotionStatus(agentPromotionOf(agent), today),
   }));
 }
 

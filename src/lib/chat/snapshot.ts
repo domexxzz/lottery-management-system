@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { drawSummary } from "@/lib/reports/service";
 import { sanitizeLabel } from "./sanitize";
+import { moneyDecimal } from "@/lib/money";
 
 /**
  * ข้อมูลสรุปที่ส่งให้ผู้ช่วย AI
@@ -622,8 +623,8 @@ export async function buildOwnerSnapshot(
                 billNumber: visibleBillNumber(item.bill.drawSequence),
                 prizeType: sanitizeLabel(item.prizeType.name),
                 number: item.number,
-                stake: item.stake.toFixed(2),
-                payout: item.payout.toFixed(2),
+                stake: moneyDecimal(item.stake).toFixed(2),
+                payout: moneyDecimal(item.payout).toFixed(2),
               })),
             },
             settlementCalculated: !summary.pendingSettlement,
@@ -639,8 +640,8 @@ export async function buildOwnerSnapshot(
         drawCutoffAt: item.bill.draw.cutoffAt.toISOString(),
         prizeType: sanitizeLabel(item.prizeType.name),
         number: item.number,
-        stake: item.stake.toFixed(2),
-        payout: item.payout.toFixed(2),
+        stake: moneyDecimal(item.stake).toFixed(2),
+        payout: moneyDecimal(item.payout).toFixed(2),
       })),
     },
     resultEntry: {

@@ -4,8 +4,9 @@ import { prisma } from "@/lib/db";
 import { orgScope, type Actor } from "@/lib/auth/context";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
-import { commissionDecision } from "@/lib/agents/commission";
+import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
 import { drawDay } from "@/lib/draws/range";
+import { moneyDecimal } from "@/lib/money";
 
 /**
  * ข้อมูลหน้าภาพรวมของ Owner/Admin
@@ -171,19 +172,19 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     const draw = physicalDrawById.get(drawId);
     if (!agent || !draw) return 0;
     return Number(commissionDecision({
-      agent,
+      agent: agentPromotionOf(agent),
       lotteryType: draw.lotteryType,
       drawDay: drawDay(draw),
       gross: new Prisma.Decimal(drawGross),
     }).rate);
   };
 
-  const gross = num(totals._sum.totalStake);
-  const payout = num(totals._sum.totalPayout);
+  const gross = num(moneyDecimal(totals._sum.totalStake));
+  const payout = num(moneyDecimal(totals._sum.totalPayout));
   const physicalDrawById = new Map(physicalDraws.map((draw) => [draw.id, draw]));
   // งวดที่ยังไม่ Settlement ประมาณค่าคอมแยกตามประเภทหวยของแต่ละงวด
   const commission = perAgentDraw.reduce((sum, row) => {
-    const rowGross = num(row._sum.totalStake);
+    const rowGross = num(moneyDecimal(row._sum.totalStake));
     return sum + rowGross * rateOf(row.agentId, row.drawId, rowGross) / 100;
   }, 0);
   // ลูกค้าที่ถูกรางวัล นับตามชื่อที่ตัดช่องว่างและไม่สนตัวพิมพ์ บิลที่ไม่มีชื่อนับแยกทีละใบ
@@ -211,7 +212,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     let outcomePayout = 0;
     let outcomeCommission = 0;
     for (const row of rows) {
-      const rowGross = num(row._sum.totalStake);
+      const rowGross = num(moneyDecimal(row._sum.totalStake));
       /*
        * งวดที่ปิดบัญชีแล้วใช้เรตที่บันทึกไว้ งวดที่ยังไม่ปิดคิดโปรโมชั่นให้ด้วย
        *
@@ -222,7 +223,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
         ?? rateOf(row.agentId, row.drawId, rowGross);
       billCount += row._count._all;
       outcomeGross += rowGross;
-      outcomePayout += num(row._sum.totalPayout);
+      outcomePayout += num(moneyDecimal(row._sum.totalPayout));
       outcomeCommission += rowGross * rate / 100;
     }
     const roundedCommission = Math.round(outcomeCommission * 100) / 100;
@@ -273,7 +274,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const rankingByAgent = new Map<string, { gross: number; billCount: number }>();
   for (const row of perAgentDraw) {
     const current = rankingByAgent.get(row.agentId) ?? { gross: 0, billCount: 0 };
-    current.gross += num(row._sum.totalStake);
+    current.gross += num(moneyDecimal(row._sum.totalStake));
     current.billCount += row._count._all;
     rankingByAgent.set(row.agentId, current);
   }
@@ -306,7 +307,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const agentFinance = settlementByAgent
     .map((row) => {
       const agent = agentById.get(row.agentId);
-      return { agentId: row.agentId, label: agent ? `${agent.code} ${agent.name}` : "-", gross: num(row._sum.gross), payout: num(row._sum.payout), commission: num(row._sum.commission), net: num(row._sum.net) };
+      return { agentId: row.agentId, label: agent ? `${agent.code} ${agent.name}` : "-", gross: num(moneyDecimal(row._sum.gross)), payout: num(moneyDecimal(row._sum.payout)), commission: num(moneyDecimal(row._sum.commission)), net: num(moneyDecimal(row._sum.net)) };
     })
     // หน้าภาพรวมแสดงเฉพาะ Top 5 ตามยอดขาย ที่เหลือดูได้ที่หน้าภาพรวม Agent
     .sort((a, b) => b.gross - a.gross)

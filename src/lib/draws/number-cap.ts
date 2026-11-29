@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { moneyDecimal } from "@/lib/money";
 import {
   exposureByStatus,
   exposureMap,
@@ -50,11 +51,12 @@ export function loadNumberUsage(
 }
 
 /** เพดานแบบตัวเลขสำหรับแสดงผล เช่น "2,000" */
-export function capLabel(cap: Prisma.Decimal | null): string {
-  return cap === null ? "ไม่จำกัด" : Number(cap).toLocaleString("th-TH", { maximumFractionDigits: 2 });
+export function capLabel(cap: bigint | Prisma.Decimal | null): string {
+  return cap === null ? "ไม่จำกัด" : Number(moneyDecimal(cap)).toLocaleString("th-TH", { maximumFractionDigits: 2 });
 }
 
-type DrawCapInput = readonly { id: string; numberCap: Prisma.Decimal | null }[];
+// รับทั้งค่าจากฐานข้อมูล (สตางค์) และค่าในหน่วยบาท แปลงข้างในจุดเดียว
+type DrawCapInput = readonly { id: string; numberCap: bigint | Prisma.Decimal | null }[];
 
 /** เลขเต็มทุกตัวของหลายงวด สำหรับหน้าแทงบิลที่ต้องเตือนทุกเลข */
 export async function fullNumbersByDraw(
@@ -101,5 +103,11 @@ export async function loadCapOverrides(
     where: { drawId, ...(prizeTypeIds ? { prizeTypeId: { in: [...prizeTypeIds] } } : {}) },
     select: { prizeTypeId: true, number: true, cap: true },
   });
-  return new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, row.cap]));
+  /*
+   * คอลัมน์ cap เก็บเป็นจำนวนเต็มสตางค์ ส่วนตรรกะโดเมน (validateBill) คิดบน
+   * Decimal หน่วยบาท การแปลงจึงอยู่ที่ตัวโหลดจุดเดียว ไม่กระจายไปทุกที่ที่ใช้
+   *
+   * นี่คือรูปแบบของการย้ายทั้งหมด: ขอบของ Prisma แปลงหน่วย โดเมนไม่ต้องรู้
+   */
+  return new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, moneyDecimal(row.cap)]));
 }

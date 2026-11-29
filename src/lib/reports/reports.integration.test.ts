@@ -7,7 +7,7 @@ import { approveResult, enterResult } from "@/lib/results/service";
 import { calculateSettlement } from "@/lib/settlement/service";
 import { byAgent, byDraw, byPrizeType, chartMatrix, drawSummary, searchBills } from "@/lib/reports/service";
 import { getAgentReport, getSimpleAgentReport } from "@/lib/reports/agent-report";
-import { sumMoney } from "@/lib/money";
+import { sumMoney, toRateE4, toSatang } from "@/lib/money";
 import { loadWinningBillsReport } from "@/lib/reports/winning-bills";
 import { loadAccountingReport } from "@/lib/reports/accounting";
 import { parseAccountingQuery } from "@/lib/reports/accounting-period";
@@ -133,7 +133,7 @@ describe("รายงานตรงกับ Settlement", () => {
     expect(report.rows[0]!.commission?.greaterThan(0)).toBe(true);
     expect(report.bills).toHaveLength(1);
     expect(report.bills[0]).toMatchObject({ title: "A1 บิลหนึ่ง" });
-    expect(report.bills[0]!.totalPayout.greaterThan(0)).toBe(true);
+    expect(moneyDecimal(report.bills[0]!.totalPayout).greaterThan(0)).toBe(true);
 
     const otherAgent = await getAgentReport(f.actors.AGENT2, { drawId: f.draw.id, view: "winners" });
     expect(otherAgent.bills).toHaveLength(0);
@@ -195,14 +195,14 @@ describe("รายงานตรงกับ Settlement", () => {
     await prisma.bill.create({
       data: {
         organizationId: f.org.id, agentId: f.agents.agent1.id, drawId: laoDraw.id,
-        billNumber: "AGENT-LAO-001", title: "บิลลาว", status: "SETTLED", totalStake: "50", totalPayout: "5",
+        billNumber: "AGENT-LAO-001", title: "บิลลาว", status: "SETTLED", totalStake: toSatang("50"), totalPayout: toSatang("5"),
         createdById: f.users.agentUser1.id, confirmedAt: new Date(),
       },
     });
     await prisma.settlement.create({
       data: {
         organizationId: f.org.id, drawId: laoDraw.id, agentId: f.agents.agent1.id,
-        gross: "50", payout: "5", commission: "10", net: "35", commissionRateSnapshot: "20", status: "APPROVED",
+        gross: toSatang("50"), payout: toSatang("5"), commission: toSatang("10"), net: toSatang("35"), commissionRateSnapshot: toRateE4("20"), status: "APPROVED",
       },
     });
 
@@ -247,8 +247,8 @@ describe("รายงานตรงกับ Settlement", () => {
         billNumber: "ALL-SECOND-001",
         title: "ลูกค้ารอบสอง",
         status: "SETTLED",
-        totalStake: "50",
-        totalPayout: "5",
+        totalStake: toSatang("50"),
+        totalPayout: toSatang("5"),
         createdById: f.users.agentUser1.id,
         confirmedAt: new Date(),
       },
@@ -258,11 +258,11 @@ describe("รายงานตรงกับ Settlement", () => {
         organizationId: f.org.id,
         drawId: secondDraw.id,
         agentId: f.agents.agent1.id,
-        gross: "50",
-        payout: "5",
-        commission: "10",
-        net: "35",
-        commissionRateSnapshot: "20",
+        gross: toSatang("50"),
+        payout: toSatang("5"),
+        commission: toSatang("10"),
+        net: toSatang("35"),
+        commissionRateSnapshot: toRateE4("20"),
         status: "APPROVED",
       },
     });
@@ -311,8 +311,8 @@ describe("Custom Chart Matrix", () => {
         billNumber: `MATRIX-A-${f.draw.id}`,
         title: "Matrix Agent 1",
         status: "CONFIRMED",
-        totalStake: "125",
-        totalPayout: "0",
+        totalStake: toSatang("125"),
+        totalPayout: toSatang("0"),
         createdById: f.users.agentUser1.id,
         confirmedAt: new Date(),
       },
@@ -323,8 +323,8 @@ describe("Custom Chart Matrix", () => {
         billId: first.id,
         prizeTypeId: f.prizeTypes.threeTop.id,
         number: "123",
-        stake: "125",
-        payoutRateSnapshot: "650",
+        stake: toSatang("125"),
+        payoutRateSnapshot: toRateE4("650"),
       },
     });
     await prisma.bill.create({
@@ -335,8 +335,8 @@ describe("Custom Chart Matrix", () => {
         billNumber: `MATRIX-B-${f.draw.id}`,
         title: "Matrix Agent 2",
         status: "CONFIRMED",
-        totalStake: "75",
-        totalPayout: "0",
+        totalStake: toSatang("75"),
+        totalPayout: toSatang("0"),
         createdById: f.users.agentUser2.id,
         confirmedAt: new Date(),
       },
@@ -401,8 +401,8 @@ describe("Agent เห็นเป้าโปรโมชั่นของต�
       data: {
         commissionPromotionStartsOn: new Date(`${today}T00:00:00.000Z`),
         commissionPromotionEndsOn: new Date(`${today}T00:00:00.000Z`),
-        commissionPromotionThaiMinGross: minGross,
-        commissionPromotionThaiRate: "40",
+        commissionPromotionThaiMinGross: toSatang(minGross),
+        commissionPromotionThaiRate: toRateE4("40"),
       },
     });
   }
@@ -478,8 +478,8 @@ describe("ทุกหน้าที่แสดงค่าคอมต้อ�
       data: {
         commissionPromotionStartsOn: new Date(`${today}T00:00:00.000Z`),
         commissionPromotionEndsOn: new Date(`${today}T00:00:00.000Z`),
-        commissionPromotionThaiMinGross: minGross,
-        commissionPromotionThaiRate: rate,
+        commissionPromotionThaiMinGross: toSatang(minGross),
+        commissionPromotionThaiRate: toRateE4(rate),
       },
     });
   }

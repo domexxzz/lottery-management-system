@@ -4,6 +4,7 @@ import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { verifyPassword } from "@/lib/auth/password";
 import { confirmBill, createDraftBill, replaceDraftItems } from "@/lib/bills/service";
 import { getOrganizationMapData } from "@/lib/agents/organization-map";
+import { toRateE4 } from "@/lib/money";
 import {
   applyCommissionPromotion,
   clearCommissionPromotion,
@@ -262,7 +263,7 @@ describe("ตั้งโปรโมชั่นค่าคอมพร้อ�
   test("Agent ขององค์กรอื่นไม่ถูกเขียนทับ แม้จะส่ง id มาตรง ๆ", async () => {
     const otherOrg = await prisma.organization.create({ data: { name: "องค์กรอื่น", timezone: "Asia/Bangkok" } });
     const outsider = await prisma.agent.create({
-      data: { organizationId: otherOrg.id, code: "Z001", name: "ตัวแทนองค์กรอื่น", commissionRate: "25", laoCommissionRate: "25" },
+      data: { organizationId: otherOrg.id, code: "Z001", name: "ตัวแทนองค์กรอื่น", commissionRate: toRateE4("25"), laoCommissionRate: toRateE4("25")},
     });
 
     await expect(applyCommissionPromotion(f.actors.OWNER, [outsider.id], campaign)).rejects.toThrow(/ไม่พบ Agent/);

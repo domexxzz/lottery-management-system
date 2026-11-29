@@ -7,6 +7,7 @@ import { drawSummary } from "@/lib/reports/service";
 import { enterResult, proposeResultCorrection } from "@/lib/results/service";
 import { calculateSettlement } from "@/lib/settlement/service";
 import { buildOwnerSnapshot } from "./snapshot";
+import { toSatang } from "@/lib/money";
 
 /**
  * ข้อมูลสรุปที่ส่งให้ผู้ช่วย AI
@@ -157,7 +158,7 @@ describe("จำกัดข้อมูลละเอียดเฉพาะ�
     ], "CUST-ชนะ-001");
     await prisma.billItem.updateMany({
       where: { billId },
-      data: { isWinner: true, payout: "90000.00" },
+      data: { isWinner: true, payout: toSatang("90000.00")},
     });
 
     const snapshot = await buildOwnerSnapshot(f.actors.OWNER);

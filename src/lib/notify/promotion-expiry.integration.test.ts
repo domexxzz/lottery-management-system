@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vit
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { runPromotionExpiryAlerts } from "./promotion-expiry";
+import { toRateE4, toSatang } from "@/lib/money";
 
 /**
  * แจ้งเตือนโปรโมชั่นใกล้หมดอายุ
@@ -63,8 +64,8 @@ async function setPromotion(agentId: string, endsOn: string) {
     data: {
       commissionPromotionStartsOn: new Date("2026-12-01T00:00:00.000Z"),
       commissionPromotionEndsOn: new Date(`${endsOn}T00:00:00.000Z`),
-      commissionPromotionThaiMinGross: "20000",
-      commissionPromotionThaiRate: "32",
+      commissionPromotionThaiMinGross: toSatang("20000"),
+      commissionPromotionThaiRate: toRateE4("32"),
     },
   });
 }

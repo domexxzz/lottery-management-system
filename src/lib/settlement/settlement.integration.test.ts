@@ -5,6 +5,7 @@ import { getOrganizationMapData } from "@/lib/agents/organization-map";
 import { confirmBill, createDraftBill, replaceDraftItems, softDeleteBillBeforeCutoff } from "@/lib/bills/service";
 import { lockDrawManually } from "@/lib/draws/service";
 import { approveResult, enterResult, proposeResultCorrection } from "@/lib/results/service";
+import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
 import {
   approveSettlement,
   calculateSettlement,
@@ -60,10 +61,10 @@ describe("เส้นทางเงินเต็มเส้น", () => {
       data: {
         commissionPromotionStartsOn: new Date(`${day}T00:00:00.000Z`),
         commissionPromotionEndsOn: new Date(`${day}T00:00:00.000Z`),
-        commissionPromotionThaiMinGross: "1000",
-        commissionPromotionLaoMinGross: "2000",
-        commissionPromotionThaiRate: "35",
-        commissionPromotionLaoRate: "30",
+        commissionPromotionThaiMinGross: toSatang("1000"),
+        commissionPromotionLaoMinGross: toSatang("2000"),
+        commissionPromotionThaiRate: toRateE4("35"),
+        commissionPromotionLaoRate: toRateE4("30"),
       },
     });
     await confirmedBill(f.actors.AGENT1, [
@@ -81,7 +82,7 @@ describe("เส้นทางเงินเต็มเส้น", () => {
       where: { drawId_agentId: { drawId: f.draw.id, agentId: f.agents.agent1.id } },
     });
     expect(settlement.commissionRateSnapshot.toString()).toBe("35");
-    expect(settlement.commission.toFixed(2)).toBe("350.00");
+    expect(moneyDecimal(settlement.commission).toFixed(2)).toBe("350.00");
     // เก็บเหตุผลไว้ด้วย เพื่อให้ตอบได้ว่าทำไมงวดนี้ได้ 35% ไม่ใช่ 25% ตามเรตปกติของ Agent รายนี้
     expect(settlement.commissionPromotionApplied).toBe(true);
     expect(settlement.commissionBaseRateSnapshot?.toString()).toBe("25");
@@ -116,7 +117,7 @@ describe("เส้นทางเงินเต็มเส้น", () => {
 
     const item = await prisma.billItem.findFirstOrThrow({ where: { billId } });
     expect(item.isWinner).toBe(true);
-    expect(item.payout.toFixed(2)).toBe("25.00");
+    expect(moneyDecimal(item.payout).toFixed(2)).toBe("25.00");
   });
 
   test("คำนวณถูกต้องตั้งแต่สร้างบิลจนปิดบัญชี", async () => {
@@ -157,7 +158,7 @@ describe("เส้นทางเงินเต็มเส้น", () => {
       select: { number: true, isWinner: true, payout: true },
       orderBy: { number: "asc" },
     });
-    expect(runItems.map((i) => [i.number, i.isWinner, i.payout.toFixed(2)])).toEqual([
+    expect(runItems.map((i) => [i.number, i.isWinner, moneyDecimal(i.payout).toFixed(2)])).toEqual([
       ["2", true, "25.00"],
       ["3", true, "25.00"],
       ["4", false, "0.00"],
@@ -172,7 +173,7 @@ describe("เส้นทางเงินเต็มเส้น", () => {
         name: "3 ตัวสลับ (เดิม)",
         digits: 3,
         matchRule: "EXACT",
-        payoutRate: "650",
+        payoutRate: toRateE4("650"),
         isActive: true,
       },
     });
@@ -241,7 +242,7 @@ describe("เส้นทางเงินเต็มเส้น", () => {
     // เปลี่ยน rulebook หลังบิลถูกยืนยันไปแล้ว
     await prisma.prizeType.update({
       where: { id: threeTop.id },
-      data: { payoutRate: "1.00" },
+      data: { payoutRate: toRateE4("1.00")},
     });
 
     await lockDrawManually(f.actors.ADMIN, f.draw.id);
@@ -478,7 +479,7 @@ describe("แก้ผลหลังคำนวณแล้ว", () => {
       select: { isWinner: true, payout: true },
     });
     expect(item.isWinner).toBe(false);
-    expect(item.payout.toFixed(2)).toBe("0.00");
+    expect(moneyDecimal(item.payout).toFixed(2)).toBe("0.00");
   });
 
   test("รอบที่ปิดบัญชีแล้วเสนอแก้ผลไม่ได้", async () => {

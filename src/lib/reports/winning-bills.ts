@@ -1,9 +1,9 @@
 import { Prisma, type LotteryType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
-import { commissionDecision } from "@/lib/agents/commission";
+import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
 import { drawDay } from "@/lib/draws/range";
-import { commissionOf } from "@/lib/money";
+import { commissionOf, moneyDecimal } from "@/lib/money";
 import type { WinningBillsQuery } from "./winning-bills-query";
 
 export const WINNER_REPORT_PAGE_SIZE = 50;
@@ -125,7 +125,7 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
     const draw = drawById.get(drawId);
     if (!agent || !draw) return new Prisma.Decimal(0);
     return commissionDecision({
-      agent,
+      agent: agentPromotionOf(agent),
       lotteryType: draw.lotteryType,
       drawDay: drawDay(draw),
       gross: drawGrossByKey.get(`${agentId}:${drawId}`) ?? new Prisma.Decimal(0),
@@ -136,8 +136,8 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
   for (const row of groups) {
     const agent = agentById.get(row.agentId);
     if (!agent) continue;
-    const gross = number(row._sum.totalStake);
-    const payout = number(row._sum.totalPayout);
+    const gross = number(moneyDecimal(row._sum.totalStake));
+    const payout = number(moneyDecimal(row._sum.totalPayout));
     const commission = number(commissionOf({ gross: new Prisma.Decimal(gross), payout: new Prisma.Decimal(payout), commissionRatePercent: rateFor(row.agentId, row.drawId) }));
     const current = summaryByAgent.get(row.agentId) ?? { agentId: row.agentId, code: agent.code, name: agent.name, billCount: 0, gross: 0, payout: 0, commission: 0 };
     current.billCount += row._count._all;
@@ -150,14 +150,14 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
 
   const detail = bills.map((bill) => {
     const rate = rateFor(bill.agentId, bill.drawId);
-    const commission = number(commissionOf({ gross: bill.totalStake, payout: bill.totalPayout, commissionRatePercent: rate }));
+    const commission = number(commissionOf({ gross: moneyDecimal(bill.totalStake), payout: moneyDecimal(bill.totalPayout), commissionRatePercent: rate }));
     return {
       ...bill,
       commissionRate: number(rate),
       commission,
       prizes: bill.items.flatMap((item) => item.winningPrizes.length > 0
-        ? item.winningPrizes.map((prize) => ({ itemId: item.id, number: item.number, label: prize.prizeLabelSnapshot, payout: number(prize.payout), stake: number(item.stake), packagePrice: item.packagePrice ? number(item.packagePrice) : null, quantity: item.quantity }))
-        : [{ itemId: item.id, number: item.number, label: item.prizeType.name, payout: number(item.payout), stake: number(item.stake), packagePrice: item.packagePrice ? number(item.packagePrice) : null, quantity: item.quantity }]),
+        ? item.winningPrizes.map((prize) => ({ itemId: item.id, number: item.number, label: prize.prizeLabelSnapshot, payout: number(moneyDecimal(prize.payout)), stake: number(moneyDecimal(item.stake)), packagePrice: item.packagePrice ? number(moneyDecimal(item.packagePrice)) : null, quantity: item.quantity }))
+        : [{ itemId: item.id, number: item.number, label: item.prizeType.name, payout: number(moneyDecimal(item.payout)), stake: number(moneyDecimal(item.stake)), packagePrice: item.packagePrice ? number(moneyDecimal(item.packagePrice)) : null, quantity: item.quantity }]),
     };
   });
   const detailsByAgent = new Map<string, typeof detail>();

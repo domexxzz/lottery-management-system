@@ -10,6 +10,7 @@ import {
 import { deleteDrawPermanently, lockDrawManually } from "@/lib/draws/service";
 import { approveResult, enterResult, proposeResultCorrection } from "@/lib/results/service";
 import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
+import { moneyDecimal } from "@/lib/money";
 
 /**
  * Phase 2a — ทุกธุรกรรมเงินต้องเรียกซ้ำได้โดยไม่เกิดผลสองรอบ
@@ -89,7 +90,7 @@ describe("confirmBill เรียกซ้ำ", () => {
     await confirmBill(f.actors.AGENT1, billId);
 
     const bill = await prisma.bill.findUniqueOrThrow({ where: { id: billId } });
-    expect(bill.totalStake.toFixed(2)).toBe("100.00");
+    expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("100.00");
   });
 });
 
@@ -225,7 +226,7 @@ describe("calculateSettlement เรียกซ้ำ", () => {
     const settlement = await prisma.settlement.findFirstOrThrow({
       where: { drawId: f.draw.id, agentId: f.agents.agent1.id },
     });
-    expect(settlement.gross.toFixed(2)).toBe("100.00");
+    expect(moneyDecimal(settlement.gross).toFixed(2)).toBe("100.00");
   });
 
   describe("approveSettlement เรียกซ้ำ", () => {

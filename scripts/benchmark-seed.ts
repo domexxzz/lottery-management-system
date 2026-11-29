@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 // import แบบ type เท่านั้น ถูกลบตอนคอมไพล์ จึงไม่ได้สร้าง client ก่อนตั้ง DATABASE_URL
 import { type Prisma } from "@prisma/client";
+import { rateDecimal, toRateE4 } from "@/lib/money";
 
 /**
  * สร้างข้อมูลปริมาณจริงไว้วัดความเร็วคิวรี
@@ -87,10 +88,10 @@ async function main() {
   });
 
   const prizeTypes = await Promise.all([
-    prisma.prizeType.create({ data: { organizationId: org.id, code: 1, name: "3 ตัวบน", digits: 3, matchRule: "EXACT", payoutRate: new PrismaRuntime.Decimal("900") } }),
-    prisma.prizeType.create({ data: { organizationId: org.id, code: 2, name: "3 ตัวโต๊ด", digits: 3, matchRule: "PERMUTATION", payoutRate: new PrismaRuntime.Decimal("150") } }),
-    prisma.prizeType.create({ data: { organizationId: org.id, code: 5, name: "2 ตัวบน", digits: 2, matchRule: "EXACT", payoutRate: new PrismaRuntime.Decimal("75") } }),
-    prisma.prizeType.create({ data: { organizationId: org.id, code: 6, name: "2 ตัวล่าง", digits: 2, matchRule: "EXACT", payoutRate: new PrismaRuntime.Decimal("75") } }),
+    prisma.prizeType.create({ data: { organizationId: org.id, code: 1, name: "3 ตัวบน", digits: 3, matchRule: "EXACT", payoutRate: toRateE4(new PrismaRuntime.Decimal("900"))} }),
+    prisma.prizeType.create({ data: { organizationId: org.id, code: 2, name: "3 ตัวโต๊ด", digits: 3, matchRule: "PERMUTATION", payoutRate: toRateE4(new PrismaRuntime.Decimal("150"))} }),
+    prisma.prizeType.create({ data: { organizationId: org.id, code: 5, name: "2 ตัวบน", digits: 2, matchRule: "EXACT", payoutRate: toRateE4(new PrismaRuntime.Decimal("75"))} }),
+    prisma.prizeType.create({ data: { organizationId: org.id, code: 6, name: "2 ตัวล่าง", digits: 2, matchRule: "EXACT", payoutRate: toRateE4(new PrismaRuntime.Decimal("75"))} }),
   ]);
 
   const agents = [];
@@ -105,7 +106,7 @@ async function main() {
     agents.push(await prisma.agent.create({
       data: {
         organizationId: org.id, code, name: `ตัวแทน ${code}`,
-        commissionRate: new PrismaRuntime.Decimal(20 + (index % 15)), userId: user.id,
+        commissionRate: toRateE4(new PrismaRuntime.Decimal(20 + (index % 15))), userId: user.id,
       },
     }));
   }
@@ -175,11 +176,11 @@ async function main() {
           const stake = new PrismaRuntime.Decimal(Math.floor(random() * 200 + 1) * 10);
           // ประมาณหนึ่งในร้อยรายการถูกรางวัล ใกล้เคียงสัดส่วนจริง
           const isWinner = random() < 0.01;
-          const itemPayout = isWinner ? stake.times(prizeType.payoutRate) : new PrismaRuntime.Decimal(0);
+          const itemPayout = isWinner ? stake.times(rateDecimal(prizeType.payoutRate)) : new PrismaRuntime.Decimal(0);
           items.push({
             organizationId: org.id, billId, prizeTypeId: prizeType.id,
             number: String(Math.floor(random() * 10 ** prizeType.digits)).padStart(prizeType.digits, "0"),
-            stake, payoutRateSnapshot: prizeType.payoutRate, isWinner, payout: itemPayout,
+            stake, payoutRateSnapshot: rateDecimal(prizeType.payoutRate), isWinner, payout: itemPayout,
           });
           billStake = billStake.plus(stake);
           billPayout = billPayout.plus(itemPayout);
@@ -200,7 +201,7 @@ async function main() {
         await flush();
       }
 
-      const commission = gross.times(agent.commissionRate).dividedBy(100).toDecimalPlaces(2);
+      const commission = gross.times(rateDecimal(agent.commissionRate)).dividedBy(100).toDecimalPlaces(2);
       settlements.push({
         organizationId: org.id, drawId: draw.id, agentId: agent.id,
         gross, payout, commission, net: gross.minus(payout).minus(commission),

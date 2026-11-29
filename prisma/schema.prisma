@@ -267,23 +267,23 @@ model Agent {
   name String
 
   /// อัตราคอมมิชชันหวยรัฐบาล เป็นเปอร์เซ็นต์ของยอดขาย เช่น 30.0000 = 30%
-  commissionRate                  Decimal   @db.Decimal(7, 4)
+  commissionRate BigInt
   /// อัตราคอมมิชชันหวยลาวและหวยลาวชุด เช่น 28.0000 = 28%
-  laoCommissionRate               Decimal   @default(28.0000) @db.Decimal(7, 4)
+  laoCommissionRate BigInt @default(0)
   /// เวลาที่แก้อัตราคอมปกติล่าสุด (ไม่เปลี่ยนเมื่อแก้ชื่อ วงเงิน หรือโปรโมชั่น)
   commissionRateUpdatedAt         DateTime  @default(now())
   /// โปรโมชั่นค่าคอมราย Agent ใช้เฉพาะงวดที่วันออกรางวัลอยู่ในช่วงนี้และยอดขายของงวดถึงเกณฑ์
   /// ทุกช่องเป็น null = ไม่ใช้โปรโมชั่น และกลับไปใช้อัตราปกติด้านบน
   commissionPromotionStartsOn     DateTime? @db.Date
   commissionPromotionEndsOn       DateTime? @db.Date
-  commissionPromotionThaiMinGross Decimal?  @db.Decimal(18, 2)
-  commissionPromotionLaoMinGross  Decimal?  @db.Decimal(18, 2)
-  commissionPromotionThaiRate     Decimal?  @db.Decimal(7, 4)
-  commissionPromotionLaoRate      Decimal?  @db.Decimal(7, 4)
+  commissionPromotionThaiMinGross BigInt?
+  commissionPromotionLaoMinGross BigInt?
+  commissionPromotionThaiRate BigInt?
+  commissionPromotionLaoRate BigInt?
   /// วงเงินรวมต่อรอบ null = ไม่จำกัด
-  creditLimit                     Decimal?  @db.Decimal(18, 2)
+  creditLimit BigInt?
   /// วงเงินสูงสุดต่อเลขหนึ่งรายการ null = ไม่จำกัด
-  perNumberLimit                  Decimal?  @db.Decimal(18, 2)
+  perNumberLimit BigInt?
 
   status AgentStatus @default(ACTIVE)
 
@@ -334,9 +334,9 @@ model PrizeType {
   lotteryType  LotteryType @default(THAI_GOVERNMENT)
 
   /// อัตราจ่ายต่อเงินเดิมพัน 1 หน่วย เช่น 900.0000 = จ่าย 900 บาทต่อ 1 บาท
-  payoutRate      Decimal  @db.Decimal(12, 4)
+  payoutRate BigInt
   /// วงเงินสูงสุดต่อรายการ null = ไม่จำกัด
-  maxStakePerItem Decimal? @db.Decimal(18, 2)
+  maxStakePerItem BigInt?
 
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
@@ -376,7 +376,7 @@ model Draw {
   status         DrawStatus @default(OPEN)
   /// เพดานยอดแทงรวมต่อเลขต่อประเภทรางวัลของทั้งงวด (ทุก Agent รวมกัน)
   /// ยอดครบเพดานแล้วเลขนั้นเป็น "เลขเต็ม" ปิดรับอัตโนมัติ · null = ไม่จำกัด
-  numberCap      Decimal?   @default(2000) @db.Decimal(18, 2)
+  numberCap BigInt? @default(0)
   /// ผลที่ออกแบบเต็ม (หวยลาว 6 หลัก) เก็บไว้แสดงและตรวจย้อนหลัง ผลรายประเภทอยู่ใน results
   officialNumber String?
   /// เวลาออกผล (หวยลาวตั้งค่าเริ่มต้น 20:30 น. แก้ได้ตอนสร้างงวด) null = ไม่ได้ระบุ
@@ -461,7 +461,7 @@ model NumberCapOverride {
   prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
 
   number String
-  cap    Decimal @db.Decimal(18, 2)
+  cap BigInt
 
   createdById String
   createdAt   DateTime @default(now())
@@ -488,7 +488,7 @@ model RestrictedNumber {
   number     String
   kind       RestrictionKind
   /// อัตราจ่ายที่ลดลง ใช้เฉพาะ REDUCED_RATE
-  payoutRate Decimal?        @db.Decimal(12, 4)
+  payoutRate BigInt?
 
   createdById String
   createdBy   User     @relation("RestrictedNumberCreatedBy", fields: [createdById], references: [id])
@@ -531,9 +531,9 @@ model Bill {
   status BillStatus @default(DRAFT)
 
   /// ยอดเดิมพันรวมของบิล คำนวณจาก BillItem ตอนยืนยัน
-  totalStake  Decimal @default(0) @db.Decimal(18, 2)
+  totalStake BigInt @default(0)
   /// ยอดที่ต้องจ่ายรวม เติมหลัง settlement
-  totalPayout Decimal @default(0) @db.Decimal(18, 2)
+  totalPayout BigInt @default(0)
 
   createdById String
   createdBy   User      @relation("BillCreatedBy", fields: [createdById], references: [id])
@@ -607,19 +607,19 @@ model BillItem {
   /// เลขที่แทง เก็บเป็น string เพื่อรักษาเลขศูนย์นำหน้า
   number       String
   /// ยอดเดิมพันรวมของรายการ สำหรับหวยลาวชุด = packagePrice × quantity
-  stake        Decimal  @db.Decimal(18, 2)
+  stake BigInt
   /// ราคาต่อชุด 30/60/120 บาท ใช้เฉพาะหวยลาวชุด; หวยประเภทอื่นเป็น null
-  packagePrice Decimal? @db.Decimal(18, 2)
+  packagePrice BigInt?
   /// จำนวนชุด หวยทั่วไปเป็น 1 เสมอ
   quantity     Int      @default(1)
 
   /// อัตราจ่ายที่ใช้คำนวณ — เริ่มจากเรต ณ เวลายืนยัน และอาจถูกปรับย้อนหลัง
   /// เมื่อประกาศ/ยกเลิกเลขอั้นก่อนคำนวณผล บิลที่ SETTLED แล้วจะไม่ถูกแก้
-  payoutRateSnapshot Decimal @db.Decimal(12, 4)
+  payoutRateSnapshot BigInt
 
   /// เติมหลังอนุมัติผล
   isWinner Boolean @default(false)
-  payout   Decimal @default(0) @db.Decimal(18, 2)
+  payout BigInt @default(0)
 
   createdAt DateTime @default(now())
 
@@ -646,8 +646,8 @@ model BillItemWinningPrize {
 
   prizeKey           String
   prizeLabelSnapshot String
-  payoutRateSnapshot Decimal @db.Decimal(12, 4)
-  payout             Decimal @db.Decimal(18, 2)
+  payoutRateSnapshot BigInt
+  payout BigInt
   resultValue        String
   /// true = รางวัลสูงสุดที่เลือกจ่ายจริง, false = ตรวจพบแต่ไม่จ่ายเพราะมีรางวัลสูงกว่าใน Bet เดียวกัน
   isPaid             Boolean @default(true)
@@ -718,7 +718,7 @@ model BillPayment {
   billId String @unique
   bill   Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
 
-  amount               Decimal  @db.Decimal(18, 2)
+  amount BigInt
   paidAt               DateTime
   paymentMethod        String
   bankName             String?
@@ -791,20 +791,20 @@ model Settlement {
   agent   Agent  @relation(fields: [agentId], references: [id])
 
   /// ยอดขายรวมของ Agent ในรอบนี้
-  gross      Decimal @db.Decimal(18, 2)
+  gross BigInt
   /// ยอดที่ต้องจ่ายผู้ถูกรางวัล
-  payout     Decimal @db.Decimal(18, 2)
+  payout BigInt
   /// ค่าคอมมิชชันของ Agent
-  commission Decimal @db.Decimal(18, 2)
+  commission BigInt
   /// net = gross - payout - commission
-  net        Decimal @db.Decimal(18, 2)
+  net BigInt
 
   /// อัตราคอม ณ เวลาคำนวณ — snapshot เช่นเดียวกับ payoutRateSnapshot
-  commissionRateSnapshot     Decimal  @db.Decimal(7, 4)
+  commissionRateSnapshot BigInt
   /// อัตราคอมปกติของ Agent ณ เวลาคำนวณ ก่อนคิดโปรโมชั่น
   /// เก็บไว้เพื่อให้ตอบได้ว่าทำไมงวดนี้ได้เรตนี้ แม้ภายหลังจะแก้เรตปกติหรือลบโปรโมชั่นไปแล้ว
   /// null = แถวที่คำนวณก่อนระบบเก็บค่านี้
-  commissionBaseRateSnapshot Decimal? @db.Decimal(7, 4)
+  commissionBaseRateSnapshot BigInt?
   /// true = งวดนี้ยอดถึงเกณฑ์โปรโมชั่นและใช้เรตโปรโมชั่น
   commissionPromotionApplied Boolean  @default(false)
 
@@ -836,9 +836,9 @@ model AgentCommissionPayment {
   /// ใช้วันที่ 1 ของเดือนเป็นคีย์ เช่น 2026-11-01
   periodMonth DateTime @db.Date
 
-  thaiCommissionSnapshot  Decimal @db.Decimal(18, 2)
-  laoCommissionSnapshot   Decimal @db.Decimal(18, 2)
-  totalCommissionSnapshot Decimal @db.Decimal(18, 2)
+  thaiCommissionSnapshot BigInt
+  laoCommissionSnapshot BigInt
+  totalCommissionSnapshot BigInt
   settlementCountSnapshot Int
 
   paidAt   DateTime

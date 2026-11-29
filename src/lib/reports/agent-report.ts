@@ -3,8 +3,8 @@ import type { Actor } from "@/lib/auth/context";
 import { orgScope, requirePermission } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { ForbiddenError } from "@/lib/errors";
-import { sumMoney, ZERO } from "@/lib/money";
-import { promotionGroupOf, promotionStatus, promotionTargetFor } from "@/lib/agents/commission";
+import { ZERO, moneyDecimal, sumMoney } from "@/lib/money";
+import { agentPromotionOf, promotionGroupOf, promotionStatus, promotionTargetFor } from "@/lib/agents/commission";
 import { drawCommission, summarizeCommissionRates } from "@/lib/agents/commission-basis";
 import { listBetBills } from "@/lib/bills/service";
 import { resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
@@ -313,7 +313,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
   const drawIds = draws.map((draw) => draw.id);
   if (drawIds.length === 0) return {
     agent, rounds: [] as SimpleAgentRound[], winners: [], drawOptions, drawScope,
-    promotion: promotionStatus(agent, todayInBangkok()),
+    promotion: promotionStatus(agentPromotionOf(agent), todayInBangkok()),
     promotionProgress: [] as AgentPromotionProgress[],
     commissionRates: { baseRates: [] as number[], promotionRates: [] as number[], promotionDraws: 0, estimated: false },
     selectedDrawId: drawScope.selectedDraw?.id ?? "",
@@ -388,15 +388,15 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
     const gross = bill?._sum.totalStake ?? ZERO;
     const settlement = settlementByDraw.get(draw.id);
     const payout = bill?._sum.totalPayout ?? ZERO;
-    const basis = drawCommission({ agent, lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross, payout, settlement });
+    const basis = drawCommission({ agent: agentPromotionOf(agent), lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross: moneyDecimal(gross), payout, settlement });
     return {
       drawId: draw.id,
       drawName: draw.name,
       cutoffAt: draw.cutoffAt,
       billCount: bill?._count._all ?? 0,
       winnerCount: winnersByDraw.get(draw.id) ?? 0,
-      gross,
-      payout,
+      gross: moneyDecimal(gross),
+      payout: moneyDecimal(payout),
       commission: basis.commission,
       commissionFinal: !basis.estimated,
       commissionRate: basis.rate,
@@ -406,7 +406,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
   });
 
   const today = todayInBangkok();
-  const promotion = promotionStatus(agent, today);
+  const promotion = promotionStatus(agentPromotionOf(agent), today);
   /*
    * เป้าของงวดที่ยังรับบิลอยู่เท่านั้น
    *
@@ -419,7 +419,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
         const day = drawDay(draw);
         if (promotion.startsOn && day < promotion.startsOn) return [];
         if (promotion.endsOn && day > promotion.endsOn) return [];
-        const target = promotionTargetFor(agent, promotionGroupOf(draw.lotteryType));
+        const target = promotionTargetFor(agentPromotionOf(agent), promotionGroupOf(draw.lotteryType));
         if (!target) return [];
         const gross = billsByDraw.get(draw.id)?._sum.totalStake ?? ZERO;
         const remaining = target.minGross.minus(gross);
@@ -430,7 +430,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
           gross,
           minGross: target.minGross,
           remaining: remaining.isNegative() ? ZERO : remaining,
-          reached: !gross.lessThan(target.minGross),
+          reached: !moneyDecimal(gross).lessThan(target.minGross),
           promotionRate: target.rate,
           baseRate: draw.lotteryType === "THAI_GOVERNMENT" ? agent.commissionRate : agent.laoCommissionRate,
         }];

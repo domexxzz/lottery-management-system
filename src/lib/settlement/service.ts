@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { writeAudit, type TxClient } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError } from "@/lib/errors";
-import { commissionOf, itemPayout, netOf, sumMoney, toMoney, ZERO } from "@/lib/money";
+import { ZERO, commissionOf, itemPayout, moneyDecimal, netOf, rateDecimal, sumMoney, toMoney, toRateE4, toSatang } from "@/lib/money";
 import { isWinningAny } from "@/lib/results/matching";
 import { storedResultValues } from "@/lib/results/values";
 import {
@@ -12,7 +12,7 @@ import {
   LAO_SET_PRIZE_TYPE_CODES,
   type LaoSetPrizeKey,
 } from "@/lib/lao/rules";
-import { commissionDecision, type AgentCommissionPromotion } from "@/lib/agents/commission";
+import { agentPromotionOf, commissionDecision, type AgentCommissionPromotion } from "@/lib/agents/commission";
 import { drawDay as resolveDrawDay } from "@/lib/draws/range";
 
 /**
@@ -101,7 +101,7 @@ async function loadLaoSetPayoutRules(tx: TxClient, organizationId: string): Prom
   for (const [key, code] of codeByKey) {
     const row = rowByCode.get(code);
     if (!row) throw new ConflictError(`Rulebook หวยลาวชุดไม่ครบ: ไม่พบ ${LAO_SET_PRIZE_LABELS[key]}`);
-    rules.set(key, { prizeTypeId: row.id, payoutRate: row.payoutRate });
+    rules.set(key, { prizeTypeId: row.id, payoutRate: rateDecimal(row.payoutRate)});
   }
   return rules;
 }
@@ -189,7 +189,7 @@ function evaluateSettlement(
       bucket = {
         agentCode: bill.agent.code,
         agentName: bill.agent.name,
-        commissionPolicy: bill.agent,
+        commissionPolicy: agentPromotionOf(bill.agent),
         stakes: [],
         payouts: [],
         winningItems: 0,
@@ -206,7 +206,7 @@ function evaluateSettlement(
       for (const item of bill.items) {
         if (item.prizeType.code !== 201) continue;
         const quantity = Math.max(1, item.quantity);
-        const unitPrice = item.packagePrice ?? item.stake.dividedBy(quantity);
+        const unitPrice = item.packagePrice ?? moneyDecimal(item.stake).dividedBy(quantity);
         const key = `${item.number}:${unitPrice.toFixed(2)}`;
         const group = groups.get(key) ?? { unitPrice, quantity: 0, items: [] };
         group.quantity += quantity;
@@ -229,7 +229,7 @@ function evaluateSettlement(
 
     const payoutsOfBill: Prisma.Decimal[] = [];
     for (const item of bill.items) {
-      bucket.stakes.push(item.stake);
+      bucket.stakes.push(moneyDecimal(item.stake));
       bucket.totalItems += 1;
 
       // แยกเฉพาะหวยลาวชุดจาก LotteryType ของงวดและรหัสรายการขาย 201
@@ -244,7 +244,7 @@ function evaluateSettlement(
           // ป้องกันเรตทศนิยม เช่น 11.6667 ทำให้ 120 บาท × 2 ชุดกลายเป็น 2,800.01
           // และยังคงอ่านอัตราจ่ายจริงจาก Rulebook ในฐานข้อมูล ไม่ hardcode ยอดรางวัล
           const quantity = Math.max(1, item.quantity);
-          const unitPrice = item.packagePrice ?? item.stake.dividedBy(quantity);
+          const unitPrice = item.packagePrice ?? moneyDecimal(item.stake).dividedBy(quantity);
           const payout = toMoney(itemPayout(unitPrice, rule.payoutRate).times(quantity));
           return { key, rule, payout };
         });
@@ -289,7 +289,7 @@ function evaluateSettlement(
       });
 
       if (won) {
-        const payout = itemPayout(item.stake, item.payoutRateSnapshot);
+        const payout = itemPayout(moneyDecimal(item.stake), rateDecimal(item.payoutRateSnapshot));
         bucket.payouts.push(payout);
         bucket.winningItems += 1;
         payoutsOfBill.push(payout);
@@ -393,18 +393,18 @@ async function calculateSettlementSingle(
 
     if (billIds.length > 0) {
       // ล้างผลเดิมของทุกรายการก่อน แล้วค่อยเขียนเฉพาะรายการที่ถูกรางวัล
-      await tx.billItem.updateMany({ where: { billId: { in: billIds } }, data: { isWinner: false, payout: ZERO } });
+      await tx.billItem.updateMany({ where: { billId: { in: billIds } }, data: { isWinner: false, payout: toSatang(ZERO)} });
       // ล้างและสร้าง payout ledger ของงวดใหม่ภายใน transaction เดียวกัน
       // unique(billItemId, prizeKey) ป้องกันรายการซ้ำ และการคำนวณซ้ำให้ผลชุดเดิมเสมอ
       await tx.billItemWinningPrize.deleteMany({ where: { billItem: { billId: { in: billIds } } } });
       if (winningPrizeRows.length > 0) await tx.billItemWinningPrize.createMany({ data: winningPrizeRows });
       for (const group of groupByAmount(winningItems, (row) => row.itemId, (row) => row.payout)) {
-        await tx.billItem.updateMany({ where: { id: { in: group.ids } }, data: { isWinner: true, payout: group.amount } });
+        await tx.billItem.updateMany({ where: { id: { in: group.ids } }, data: { isWinner: true, payout: toSatang(group.amount)} });
       }
 
-      await tx.bill.updateMany({ where: { id: { in: billIds } }, data: { status: "SETTLED", totalPayout: ZERO } });
+      await tx.bill.updateMany({ where: { id: { in: billIds } }, data: { status: "SETTLED", totalPayout: toSatang(ZERO)} });
       for (const group of groupByAmount([...billPayouts.entries()], ([billId]) => billId, ([, amount]) => amount)) {
-        await tx.bill.updateMany({ where: { id: { in: group.ids } }, data: { totalPayout: group.amount } });
+        await tx.bill.updateMany({ where: { id: { in: group.ids } }, data: { totalPayout: toSatang(group.amount)} });
       }
     }
 
@@ -415,22 +415,22 @@ async function calculateSettlementSingle(
           organizationId: actor.organizationId,
           drawId: draw.id,
           agentId: preview.agentId,
-          gross: preview.gross,
-          payout: preview.payout,
-          commission: preview.commission,
-          net: preview.net,
-          commissionRateSnapshot: preview.commissionRateSnapshot,
-          commissionBaseRateSnapshot: preview.commissionBaseRateSnapshot,
+          gross: toSatang(preview.gross),
+          payout: toSatang(preview.payout),
+          commission: toSatang(preview.commission),
+          net: toSatang(preview.net),
+          commissionRateSnapshot: toRateE4(preview.commissionRateSnapshot),
+          commissionBaseRateSnapshot: toRateE4(preview.commissionBaseRateSnapshot),
           commissionPromotionApplied: preview.commissionPromotionApplied,
           status: "DRAFT",
         },
         update: {
-          gross: preview.gross,
-          payout: preview.payout,
-          commission: preview.commission,
-          net: preview.net,
-          commissionRateSnapshot: preview.commissionRateSnapshot,
-          commissionBaseRateSnapshot: preview.commissionBaseRateSnapshot,
+          gross: toSatang(preview.gross),
+          payout: toSatang(preview.payout),
+          commission: toSatang(preview.commission),
+          net: toSatang(preview.net),
+          commissionRateSnapshot: toRateE4(preview.commissionRateSnapshot),
+          commissionBaseRateSnapshot: toRateE4(preview.commissionBaseRateSnapshot),
           commissionPromotionApplied: preview.commissionPromotionApplied,
           status: "DRAFT",
           calculatedAt: new Date(),
@@ -583,7 +583,7 @@ async function approveSettlementSingle(actor: Actor, drawId: string): Promise<vo
         status: "CLOSED",
         settlements: settlements.length,
         totalNet: toMoney(
-          settlements.reduce<Prisma.Decimal>((sum, s) => sum.plus(s.net), ZERO),
+          settlements.reduce<Prisma.Decimal>((sum, s) => sum.plus(moneyDecimal(s.net)), ZERO),
         ).toFixed(2),
       },
       reason: "อนุมัติปิดบัญชีรอบ",
@@ -737,15 +737,15 @@ export async function laoSetSettlementImpact(actor: Actor, drawId: string) {
     const matchedPayouts = laoSetMatchedPrizeKeys(item.number, draw.officialNumber).map((key) => {
       const rule = rules.get(key);
       if (!rule) throw new ConflictError(`Rulebook หวยลาวชุดไม่ครบ: ไม่พบ ${LAO_SET_PRIZE_LABELS[key]}`);
-      return itemPayout(item.stake, rule.payoutRate);
+      return itemPayout(moneyDecimal(item.stake), rule.payoutRate);
     });
     const expected = matchedPayouts.reduce(
       (highest, payout) => payout.greaterThan(highest) ? payout : highest,
       ZERO,
     );
-    storedPayouts.push(item.payout);
+    storedPayouts.push(moneyDecimal(item.payout));
     expectedPayouts.push(expected);
-    if (!item.payout.equals(expected)) affectedItems += 1;
+    if (!moneyDecimal(item.payout).equals(expected)) affectedItems += 1;
   }
   const storedPayout = sumMoney(storedPayouts);
   const expectedPayout = sumMoney(expectedPayouts);

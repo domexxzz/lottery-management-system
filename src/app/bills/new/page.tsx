@@ -12,6 +12,7 @@ import { buildLaoSetPayoutRows, LAO_SET_PAYOUT_COLUMNS } from "@/lib/lao/set-pac
 import { LotteryTypePicker } from "./LotteryTypePicker";
 import "./new-bill.css";
 import "./bet-slip.css";
+import { rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -154,7 +155,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
     }),
   ]);
 
-  const laoSetRateByCode = new Map(laoSetRateRows.map((row) => [row.code, row.payoutRate.toNumber()]));
+  const laoSetRateByCode = new Map(laoSetRateRows.map((row) => [row.code, rateDecimal(row.payoutRate).toNumber()]));
   const laoSetPayouts = buildLaoSetPayoutRows((code) => laoSetRateByCode.get(code) ?? 0);
 
   const restrictionRows = draws.length === 0 ? [] : await prisma.restrictedNumber.findMany({
@@ -167,7 +168,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
       prizeTypeId: row.prizeTypeId,
       number: row.number,
       kind: row.kind,
-      payoutRate: row.payoutRate?.toFixed(4) ?? null,
+      payoutRate: rateDecimal(row.payoutRate)?.toFixed(4) ?? null,
     });
   }
   // เลขที่ยอดครบเพดานแล้วถือเป็นเลขเต็ม ใส่ทีหลังเพื่อทับเลขอั้นของเลขเดียวกัน
@@ -191,7 +192,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
     displayName: user.displayName,
     roleLabel: ROLE_LABEL[user.role],
     agentCode: user.agent?.code ?? null,
-    commissionRate: user.agent ? user.agent.commissionRate.toFixed(4) : null,
+    commissionRate: user.agent ? rateDecimal(user.agent.commissionRate).toFixed(4) : null,
     nextBillSequenceByDraw: nextByDraw(user.agent),
   })) ?? null;
 
@@ -220,13 +221,13 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
             })),
             prizeTypes: prizeTypes
               .filter((prizeType) => prizeType.lotteryType === type)
-              .map(({ lotteryType: _lotteryType, ...prizeType }) => ({ ...prizeType, payoutRate: prizeType.payoutRate.toFixed(4) })),
+              .map(({ lotteryType: _lotteryType, ...prizeType }) => ({ ...prizeType, payoutRate: rateDecimal(prizeType.payoutRate).toFixed(4) })),
           })).filter((item) => item.draws.length > 0 && item.prizeTypes.length > 0)}
           initialLottery={selectedLottery}
           laoSetPayouts={laoSetPayouts}
           restrictions={restrictions}
           representatives={slipRepresentatives}
-          ownCommissionRate={ownAgent ? ownAgent.commissionRate.toFixed(4) : null}
+          ownCommissionRate={ownAgent ? rateDecimal(ownAgent.commissionRate).toFixed(4) : null}
           ownNextBillSequenceByDraw={nextByDraw(ownAgent)}
           serverNow={Date.now()}
           // ร่างเดียวต่อผู้ใช้ เพราะบิลเดียวรวมได้หลายประเภทหวย

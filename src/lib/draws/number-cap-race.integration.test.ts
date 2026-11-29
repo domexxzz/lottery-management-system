@@ -5,6 +5,7 @@ import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { confirmBill, createDraftBill, replaceDraftItems, softDeleteBillBeforeCutoff, updateBillBeforeCutoff } from "@/lib/bills/service";
 import { exposureMap } from "./number-exposure";
 import { reconcileNumberUsage } from "./number-usage";
+import { toSatang, toSatangOrNull } from "@/lib/money";
 
 /**
  * Phase 2b — เพดานรับต่อเลขต้องไม่ทะลุเมื่อยืนยันบิลพร้อมกัน
@@ -42,7 +43,7 @@ const CAP = 1500;
 async function setCap(cap: number | null) {
   await prisma.draw.update({
     where: { id: f.draw.id },
-    data: { numberCap: cap === null ? null : new Prisma.Decimal(cap) },
+    data: { numberCap: toSatangOrNull(cap === null ? null : new Prisma.Decimal(cap))},
   });
 }
 

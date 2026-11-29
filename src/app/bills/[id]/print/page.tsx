@@ -7,6 +7,7 @@ import { statusLabel } from "@/lib/bills/lifecycle";
 import { NotFoundError } from "@/lib/errors";
 import { laoSetPackageLabel } from "@/lib/lao/rules";
 import "./print.css";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -107,11 +108,11 @@ export default async function PrintBillPage({
             return <tr key={item.id}>
               <td>
                 {item.prizeType.code}. {item.prizeType.name}{packageLabel ? ` · ${packageLabel} × ${item.quantity} ชุด` : ""}
-                {item.winningPrizes.map((prize) => <small key={prize.id} className="sheet-winning-label">{prize.isPaid ? "เลือกจ่าย" : "ตรวจพบแต่ไม่จ่าย"} · {prize.prizeLabelSnapshot}: {prize.payout.toNumber().toLocaleString("th-TH")} บาท</small>)}
+                {item.winningPrizes.map((prize) => <small key={prize.id} className="sheet-winning-label">{prize.isPaid ? "เลือกจ่าย" : "ตรวจพบแต่ไม่จ่าย"} · {prize.prizeLabelSnapshot}: {moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท</small>)}
               </td>
               <td className="number-cell">{item.number}</td>
-              <td className="num">{item.stake.toFixed(2)}</td>
-              {!isSlip && <td className="num">{bill.draw.lotteryType === "LAO_SET" ? item.winningPrizes.length > 0 ? `ตรวจพบ ${item.winningPrizes.length} · จ่าย 1` : "ตามตาราง 8 รางวัล" : item.payoutRateSnapshot.toFixed(4)}</td>}
+              <td className="num">{moneyDecimal(item.stake).toFixed(2)}</td>
+              {!isSlip && <td className="num">{bill.draw.lotteryType === "LAO_SET" ? item.winningPrizes.length > 0 ? `ตรวจพบ ${item.winningPrizes.length} · จ่าย 1` : "ตามตาราง 8 รางวัล" : rateDecimal(item.payoutRateSnapshot).toFixed(4)}</td>}
             </tr>;
           })}
         </tbody>
@@ -120,7 +121,7 @@ export default async function PrintBillPage({
             <th scope="row" colSpan={2}>
               ยอดรวม
             </th>
-            <td className="num">{bill.totalStake.toFixed(2)}</td>
+            <td className="num">{moneyDecimal(bill.totalStake).toFixed(2)}</td>
             {!isSlip && <td />}
           </tr>
         </tfoot>

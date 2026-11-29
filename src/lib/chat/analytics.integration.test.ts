@@ -6,6 +6,7 @@ import { lockDrawManually } from "@/lib/draws/service";
 import { enterResult } from "@/lib/results/service";
 import { calculateSettlement } from "@/lib/settlement/service";
 import { buildOwnerAnalytics } from "./analytics";
+import { toRateE4, toSatang } from "@/lib/money";
 
 /**
  * การวิเคราะห์ที่คำนวณด้วย SQL
@@ -239,7 +240,7 @@ describe("ขอบเขตองค์กร", () => {
         name: "3 ตัวบน",
         digits: 3,
         matchRule: "EXACT",
-        payoutRate: "900",
+        payoutRate: toRateE4("900"),
       },
     });
     const otherAgent = await prisma.agent.create({
@@ -247,7 +248,7 @@ describe("ขอบเขตองค์กร", () => {
         organizationId: otherOrg.id,
         code: "B001",
         name: "ตัวแทนองค์กรอื่น",
-        commissionRate: "25",
+        commissionRate: toRateE4("25"),
       },
     });
     const otherUser = await prisma.user.create({
@@ -277,7 +278,7 @@ describe("ขอบเขตองค์กร", () => {
         title: "ลูกค้าองค์กรอื่น",
         status: "CONFIRMED",
         billNumber: "99999999",
-        totalStake: "999999",
+        totalStake: toSatang("999999"),
         createdById: otherUser.id,
       },
     });
@@ -287,8 +288,8 @@ describe("ขอบเขตองค์กร", () => {
         billId: otherBill.id,
         prizeTypeId: otherPrize.id,
         number: "777",
-        stake: "999999",
-        payoutRateSnapshot: "900",
+        stake: toSatang("999999"),
+        payoutRateSnapshot: toRateE4("900"),
       },
     });
 

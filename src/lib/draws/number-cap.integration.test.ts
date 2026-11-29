@@ -5,6 +5,7 @@ import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { placeBill, softDeleteBillBeforeCutoff, updateBillBeforeCutoff } from "@/lib/bills/service";
 import { updateNumberCap } from "./restrictions";
 import { fullNumbersByDraw } from "./number-cap";
+import { moneyDecimal } from "@/lib/money";
 
 let f: Fixtures;
 
@@ -17,7 +18,7 @@ const bet = (prizeTypeId: string, number: string, stake: string) => [{ prizeType
 describe("เพดานรับต่อเลข", () => {
   test("งวดใหม่มีเพดานเริ่มต้น 2,000 บาท", async () => {
     const draw = await prisma.draw.findUniqueOrThrow({ where: { id: f.draw.id }, select: { numberCap: true } });
-    expect(draw.numberCap?.toFixed(2)).toBe("2000.00");
+    expect(moneyDecimal(draw.numberCap)?.toFixed(2)).toBe("2000.00");
   });
 
   test("ยอดรวมทุก Agent ครบ 2,000 แล้วเป็นเลขเต็ม", async () => {
@@ -67,7 +68,7 @@ describe("เพดานรับต่อเลข", () => {
       where: { number: "555", bill: { drawId: f.draw.id, status: "CONFIRMED" } },
       _sum: { stake: true },
     });
-    expect(sum._sum.stake?.toFixed(2)).toBe("1800.00");
+    expect(moneyDecimal(sum._sum.stake)?.toFixed(2)).toBe("1800.00");
   });
 
   test("Owner เปลี่ยนเพดานหรือตั้งไม่จำกัดได้ Agent เปลี่ยนไม่ได้", async () => {

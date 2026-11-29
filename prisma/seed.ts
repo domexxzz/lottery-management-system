@@ -2,6 +2,7 @@ import "dotenv/config";
 import { prisma } from "../src/lib/db";
 import { hashPassword } from "../src/lib/auth/password";
 import { LAO_PRIZE_TYPES } from "../src/lib/lao/rules";
+import { toRateE4, toSatang } from "@/lib/money";
 
 /** Rulebook ที่ยืนยันแล้ว: เปิดรับเฉพาะ 2 ตัวและ 3 ตัวรวม 6 ประเภท */
 const PRIZE_TYPES = [
@@ -92,7 +93,7 @@ async function main() {
         digits: pt.digits,
         resultDigits: "resultDigits" in pt ? pt.resultDigits : null,
         matchRule: pt.matchRule,
-        payoutRate: pt.payoutRate,
+        payoutRate: toRateE4(pt.payoutRate),
         isActive: pt.isActive,
       },
       create: {
@@ -102,7 +103,7 @@ async function main() {
         digits: pt.digits,
         resultDigits: "resultDigits" in pt ? pt.resultDigits : null,
         matchRule: pt.matchRule,
-        payoutRate: pt.payoutRate,
+        payoutRate: toRateE4(pt.payoutRate),
         isActive: pt.isActive,
       },
     });
@@ -120,7 +121,7 @@ async function main() {
         digits: pt.digits,
         matchRule: pt.matchRule,
         lotteryType: pt.lotteryType,
-        payoutRate: pt.payoutRate,
+        payoutRate: toRateE4(pt.payoutRate),
         isActive: pt.isActive,
       },
     });
@@ -138,14 +139,14 @@ async function main() {
 
     await prisma.agent.upsert({
       where: { organizationId_code: { organizationId: org.id, code: a.code } },
-      update: { commissionRate: a.commissionRate, laoCommissionRate: "28.0000" },
+      update: { commissionRate: toRateE4(a.commissionRate), laoCommissionRate: toRateE4("28.0000")},
       create: {
         organizationId: org.id,
         code: a.code,
         name: a.name,
-        commissionRate: a.commissionRate,
-        laoCommissionRate: "28.0000",
-        creditLimit: a.creditLimit,
+        commissionRate: toRateE4(a.commissionRate),
+        laoCommissionRate: toRateE4("28.0000"),
+        creditLimit: toSatang(a.creditLimit),
         userId: user.id,
       },
     });

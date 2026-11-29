@@ -4,7 +4,7 @@ import { writeAudit } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizedNumber, permutations } from "@/lib/bills/betting";
-import { reducedPayoutRate } from "@/lib/money";
+import { moneyDecimal, rateDecimal, reducedPayoutRate, toRateE4, toRateE4OrNull, toSatang, toSatangOrNull } from "@/lib/money";
 
 /**
  * เลขเต็มและเลขอั้นของงวด
@@ -64,7 +64,7 @@ async function updatePendingItemRates(
       number: { in: matchingNumbers },
       bill: { drawId, status: { in: ["CONFIRMED", "LOCKED"] } },
     },
-    data: { payoutRateSnapshot: payoutRate },
+    data: { payoutRateSnapshot: toRateE4(payoutRate)},
   });
   return updated.count;
 }
@@ -99,7 +99,7 @@ async function saveRestrictions(
       const saved = existing
         ? await tx.restrictedNumber.update({
             where: { id: existing.id },
-            data: { kind: input.kind, payoutRate },
+            data: { kind: input.kind, payoutRate: toRateE4OrNull(payoutRate) },
             select: { id: true },
           })
         : await tx.restrictedNumber.create({
@@ -109,7 +109,7 @@ async function saveRestrictions(
               prizeTypeId: prizeType.id,
               number,
               kind: input.kind,
-              payoutRate,
+              payoutRate: toRateE4OrNull(payoutRate),
               createdById: actor.userId,
             },
             select: { id: true },
@@ -133,7 +133,7 @@ async function saveRestrictions(
         action: existing ? "UPDATE" : "CREATE",
         entityType: "RestrictedNumber",
         entityId: saved.id,
-        before: existing ? { kind: existing.kind, payoutRate: existing.payoutRate?.toFixed(4) ?? null } : undefined,
+        before: existing ? { kind: existing.kind, payoutRate: rateDecimal(existing.payoutRate)?.toFixed(4) ?? null } : undefined,
         after: { drawId: draw.id, prizeType: prizeType.name, number, kind: input.kind, payoutRate: payoutRate?.toFixed(4) ?? null, affectedBillItems },
       });
     }
@@ -249,7 +249,7 @@ export async function updateNumberCap(actor: Actor, drawId: string, rawValue: st
     });
     if (!draw) throw new NotFoundError("ไม่พบงวด");
     if (draw.status !== "OPEN") throw new ConflictError("แก้เพดานต่อเลขได้เฉพาะงวดที่ยังเปิดรับ");
-    await tx.draw.update({ where: { id: draw.id }, data: { numberCap: cap } });
+    await tx.draw.update({ where: { id: draw.id }, data: { numberCap: toSatangOrNull(cap)} });
     await writeAudit(tx, {
       organizationId: actor.organizationId,
       actorId: actor.userId,
@@ -258,7 +258,7 @@ export async function updateNumberCap(actor: Actor, drawId: string, rawValue: st
       action: "UPDATE",
       entityType: "Draw",
       entityId: draw.id,
-      before: { numberCap: draw.numberCap?.toFixed(2) ?? null },
+      before: { numberCap: moneyDecimal(draw.numberCap)?.toFixed(2) ?? null },
       after: { numberCap: cap?.toFixed(2) ?? null },
       reason: "เปลี่ยนเพดานรับต่อเลข",
     });

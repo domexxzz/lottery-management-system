@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { listBetBills } from "./service";
+import { toSatang } from "@/lib/money";
 
 /**
  * พฤติกรรมของประวัติโพย (listBetBills) — การนับแท็บ การเรียง และการแบ่งหน้า
@@ -48,8 +49,8 @@ async function slip(title: string, parts: PartSpec[], options: { agentId?: strin
         title,
         createdById: f.users.owner.id,
         status: part.status,
-        totalStake: new Prisma.Decimal(part.stake),
-        totalPayout: new Prisma.Decimal(part.payout),
+        totalStake: toSatang(new Prisma.Decimal(part.stake)),
+        totalPayout: toSatang(new Prisma.Decimal(part.payout)),
         billNumber: `BN-${sequence}`,
         drawSequence: sequence,
         sequencePeriod: `draw:${f.draw.id}`,

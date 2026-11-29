@@ -9,7 +9,9 @@ import { databaseSchema } from "@/lib/db";
 import { BillItemsRejectedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canTransition, transitionError } from "./lifecycle";
 import {
+  agentLimitsOf,
   dedupeKey,
+  draftItemOf,
   totalStake,
   validateBill,
   type DraftItem,
@@ -21,6 +23,7 @@ import { releaseNumbers, reserveNumbers } from "@/lib/draws/number-usage";
 import { assertBillEvidenceReady } from "@/lib/evidence/service";
 import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
+import { moneyDecimal, moneyText, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 
 export type ItemInput = {
   prizeTypeId: string;
@@ -57,14 +60,15 @@ function assertBillMutationAllowed(actor: Actor, draw: BillMutationDraw): void {
   }
 }
 
-function itemSnapshot(item: { id?: string; prizeTypeId: string; number: string; stake: Prisma.Decimal; packagePrice?: Prisma.Decimal | null; quantity?: number; prizeType?: { name: string } }) {
+// รับทั้งค่าจากฐานข้อมูล (สตางค์) และค่าที่คำนวณในหน่วยบาท แปลงข้างในจุดเดียว
+function itemSnapshot(item: { id?: string; prizeTypeId: string; number: string; stake: bigint | Prisma.Decimal; packagePrice?: bigint | Prisma.Decimal | null; quantity?: number; prizeType?: { name: string } }) {
   return {
     ...(item.id !== undefined && { id: item.id }),
     prizeTypeId: item.prizeTypeId,
     prizeTypeName: item.prizeType?.name,
     number: item.number,
-    stake: item.stake.toFixed(2),
-    packagePrice: item.packagePrice?.toFixed(2) ?? null,
+    stake: moneyText(item.stake),
+    packagePrice: item.packagePrice === null || item.packagePrice === undefined ? null : moneyText(item.packagePrice),
     quantity: item.quantity ?? 1,
   };
 }
@@ -144,7 +148,7 @@ async function resolveAgentId(
         userId: user.id,
         code: `SELF-${user.id}`,
         name: user.displayName,
-        commissionRate: new Prisma.Decimal(0),
+        commissionRate: toRateE4(new Prisma.Decimal(0)),
       },
       select: { id: true, code: true, name: true, status: true, userId: true },
     });
@@ -249,7 +253,16 @@ async function loadPrizeRules(
       maxStakePerItem: true,
     },
   });
-  return new Map(rows.map((r) => [r.id, r]));
+  /*
+   * payoutRate เป็นหน่วยหนึ่งในหมื่น และ maxStakePerItem เป็นสตางค์ ในฐานข้อมูล
+   * ส่วนตรรกะโดเมน (validateBill, itemPayout) คิดบน Decimal หน่วยบาทและอัตราตรง
+   * แปลงที่ตัวโหลดจุดเดียว โดเมนจึงไม่ต้องรู้ว่าฐานข้อมูลเก็บเป็นอะไร
+   */
+  return new Map(rows.map((r) => [r.id, {
+    ...r,
+    payoutRate: rateDecimal(r.payoutRate),
+    maxStakePerItem: r.maxStakePerItem === null ? null : moneyDecimal(r.maxStakePerItem),
+  }]));
 }
 
 /**
@@ -291,8 +304,8 @@ export async function replaceDraftItems(
           billId: bill.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
-          stake: item.stake,
-          packagePrice: item.packagePrice,
+          stake: toSatang(item.stake),
+          packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
           payoutRateSnapshot: rules.get(item.prizeTypeId)?.payoutRate ?? new Prisma.Decimal(0),
         })),
@@ -301,7 +314,7 @@ export async function replaceDraftItems(
 
     await tx.bill.update({
       where: { id: bill.id },
-      data: { totalStake: totalStake(parsed) },
+      data: { totalStake: toSatang(totalStake(parsed))},
     });
 
     await writeAudit(tx, {
@@ -368,7 +381,7 @@ export async function updateBillBeforeCutoff(
       const signature = (prizeTypeId: string, packagePrice: Prisma.Decimal) => `${prizeTypeId}:${packagePrice.toFixed(2)}`;
       const existingCounts = new Map<string, number>();
       for (const item of bill.items) {
-        const key = signature(item.prizeTypeId, item.packagePrice ?? item.stake);
+        const key = signature(item.prizeTypeId, moneyDecimal(item.packagePrice ?? item.stake));
         existingCounts.set(key, (existingCounts.get(key) ?? 0) + 1);
       }
       const nextCounts = new Map<string, number>();
@@ -385,7 +398,7 @@ export async function updateBillBeforeCutoff(
 
     const rules = await loadPrizeRules(tx, bill.organizationId, bill.draw.lotteryType);
     const restrictions = await loadRestrictions(tx, bill.drawId);
-    const numberCap = await loadNumberCapInTx(tx, bill.drawId, bill.draw.numberCap, bill.id, input.items.map((item) => item.prizeTypeId));
+    const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimal(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
     const parsed = parseItems(input.items, rules);
     const committed = await tx.bill.aggregate({
       where: {
@@ -400,9 +413,9 @@ export async function updateBillBeforeCutoff(
     const issues = validateBill({
       items: parsed,
       rules,
-      agent: bill.agent,
+      agent: agentLimitsOf(bill.agent),
       draw: bill.draw,
-      existingStakeInDraw: committed._sum.totalStake ?? new Prisma.Decimal(0),
+      existingStakeInDraw: moneyDecimal(committed._sum.totalStake ?? new Prisma.Decimal(0)),
       now: new Date(),
       ignoreDrawWindow: managerOverride,
       restrictions,
@@ -412,7 +425,7 @@ export async function updateBillBeforeCutoff(
 
     const before = {
       title: bill.title,
-      totalStake: bill.totalStake.toFixed(2),
+      totalStake: moneyDecimal(bill.totalStake).toFixed(2),
       items: bill.items.map(itemSnapshot),
     };
     /*
@@ -431,7 +444,7 @@ export async function updateBillBeforeCutoff(
         reservations: bill.items.map((item) => ({
           prizeTypeId: item.prizeTypeId,
           number: normalizedNumber(item.number, item.prizeType.matchRule),
-          stake: item.stake,
+          stake: moneyDecimal(item.stake),
           itemCount: 1,
           cap: null,
         })),
@@ -469,17 +482,17 @@ export async function updateBillBeforeCutoff(
           billId: bill.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
-          stake: item.stake,
-          packagePrice: item.packagePrice,
+          stake: toSatang(item.stake),
+          packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
-          payoutRateSnapshot: restriction?.kind === "REDUCED_RATE" && restriction.payoutRate !== null
+          payoutRateSnapshot: toRateE4(restriction?.kind === "REDUCED_RATE" && restriction.payoutRate !== null
             ? restriction.payoutRate
-            : rule.payoutRate,
+            : rule.payoutRate),
         };
       }),
     });
     const total = totalStake(parsed);
-    await tx.bill.update({ where: { id: bill.id }, data: { title, totalStake: total } });
+    await tx.bill.update({ where: { id: bill.id }, data: { title, totalStake: toSatang(total)} });
     const after = {
       title,
       totalStake: total.toFixed(2),
@@ -505,14 +518,14 @@ export async function updateBillBeforeCutoff(
 function editableItemInput(item: {
   prizeTypeId: string;
   number: string;
-  stake: Prisma.Decimal;
-  packagePrice: Prisma.Decimal | null;
+  stake: bigint | Prisma.Decimal;
+  packagePrice: bigint | Prisma.Decimal | null;
   quantity: number;
 }): ItemInput {
   return {
     prizeTypeId: item.prizeTypeId,
     number: item.number,
-    stake: (item.packagePrice ?? item.stake).toFixed(2),
+    stake: moneyText(item.packagePrice ?? item.stake),
     quantity: item.quantity,
   };
 }
@@ -621,7 +634,7 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
         reservations: bill.items.map((item) => ({
           prizeTypeId: item.prizeTypeId,
           number: normalizedNumber(item.number, item.prizeType.matchRule),
-          stake: item.stake,
+          stake: moneyDecimal(item.stake),
           itemCount: 1,
           cap: null,
         })),
@@ -638,7 +651,7 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
       before: {
         status: bill.status,
         title: bill.title,
-        totalStake: bill.totalStake.toFixed(2),
+        totalStake: moneyDecimal(bill.totalStake).toFixed(2),
         items: bill.items.map(itemSnapshot),
       },
       after: { status: "CANCELLED", deletedAt: deletedAt.toISOString(), excludedFromCalculation: true },
@@ -704,7 +717,11 @@ export async function loadRestrictions(
     select: { prizeTypeId: true, number: true, kind: true, payoutRate: true },
   });
   // number ถูกเก็บแบบ normalize แล้วตั้งแต่ตอนบันทึก จึงประกอบคีย์ได้ตรง ๆ
-  return new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, { kind: row.kind, payoutRate: row.payoutRate }]));
+  return new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, {
+    kind: row.kind,
+    // อัตราจ่ายของเลขอั้นเก็บเป็นหน่วยหนึ่งในหมื่น แปลงที่ขอบเหมือนตัวโหลดอื่น
+    payoutRate: row.payoutRate === null ? null : rateDecimal(row.payoutRate),
+  }]));
 }
 
 /** จองเลขเดียวให้ทุกงวดในบิล ล็อกตัวนับตามลำดับ drawId เพื่อกันเลขชนเมื่อยืนยันพร้อมกัน */
@@ -782,7 +799,7 @@ async function confirmInTx(
       billNumber: bill.billNumber,
       drawSequence: bill.drawSequence,
       sequencePeriod: bill.sequencePeriod,
-      totalStake: bill.totalStake.toFixed(2),
+      totalStake: moneyDecimal(bill.totalStake).toFixed(2),
     };
   }
 
@@ -799,7 +816,7 @@ async function confirmInTx(
 
   const rules = await loadPrizeRules(tx, bill.organizationId, bill.draw.lotteryType);
   const restrictions = await loadRestrictions(tx, bill.drawId);
-  const numberCap = await loadNumberCapInTx(tx, bill.drawId, bill.draw.numberCap, bill.id, bill.items.map((item) => item.prizeTypeId));
+  const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimal(bill.draw.numberCap), bill.id, bill.items.map((item) => item.prizeTypeId));
 
   // ยอดที่ Agent ใช้ไปแล้วในรอบนี้ นับเฉพาะบิลที่มีผลผูกพัน ไม่รวมร่างและบิลที่ลบแล้ว
   const committed = await tx.bill.aggregate({
@@ -813,20 +830,20 @@ async function confirmInTx(
     _sum: { totalStake: true },
   });
 
-  const draftItems: DraftItem[] = bill.items.map((item) => ({
+  const draftItems: DraftItem[] = bill.items.map((item) => draftItemOf({
     prizeTypeId: item.prizeTypeId,
     number: item.number,
-    stake: item.stake,
-    packagePrice: item.packagePrice,
+    stake: toSatang(item.stake),
+    packagePrice: toSatangOrNull(item.packagePrice),
     quantity: item.quantity,
   }));
 
   const issues = validateBill({
     items: draftItems,
     rules,
-    agent: { creditLimit: bill.agent.creditLimit, perNumberLimit: bill.agent.perNumberLimit },
+    agent: agentLimitsOf(bill.agent),
     draw: { status: bill.draw.status, cutoffAt: bill.draw.cutoffAt },
-    existingStakeInDraw: committed._sum.totalStake ?? new Prisma.Decimal(0),
+    existingStakeInDraw: moneyDecimal(committed._sum.totalStake ?? new Prisma.Decimal(0)),
     now: new Date(),
     restrictions,
     numberCap,
@@ -862,7 +879,7 @@ async function confirmInTx(
     return {
       prizeTypeId: item.prizeTypeId,
       number: normalizedNumber(item.number, rule.matchRule),
-      stake: item.stake,
+      stake: moneyDecimal(item.stake),
       itemCount: 1,
       // เพดานเฉพาะเลขทับเพดานทั้งงวด คีย์ของ overrides คือ dedupeKey
       cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
@@ -905,7 +922,7 @@ async function confirmInTx(
       : rule.payoutRate;
     await tx.billItem.update({
       where: { id: item.id },
-      data: { payoutRateSnapshot: rate },
+      data: { payoutRateSnapshot: toRateE4(rate)},
     });
   }
 
@@ -917,7 +934,7 @@ async function confirmInTx(
       billNumber,
       drawSequence,
       sequencePeriod,
-      totalStake: total,
+      totalStake: toSatang(total),
       confirmedAt,
     },
     select: { id: true, billNumber: true, drawSequence: true, sequencePeriod: true, status: true, totalStake: true },
@@ -1078,7 +1095,7 @@ async function placeSlipOnce(
           title,
           status: "DRAFT",
           createdById: actor.userId,
-          totalStake: totalStake(parsed),
+          totalStake: toSatang(totalStake(parsed)),
           submissionKey: input.submissionKey ?? null,
           // ใบหลักเป็น null ส่วนอื่นชี้ไปที่ใบหลัก หลักฐานแนบที่ใบหลักใบเดียว
           slipId: bills[0]?.billId ?? null,
@@ -1092,8 +1109,8 @@ async function placeSlipOnce(
           billId: created.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
-          stake: item.stake,
-          packagePrice: item.packagePrice,
+          stake: toSatang(item.stake),
+          packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
           payoutRateSnapshot: rules.get(item.prizeTypeId)?.payoutRate ?? new Prisma.Decimal(0),
         })),
@@ -1246,9 +1263,9 @@ function slipFacts(id: string, parts: BetHistoryCore[]) {
   const primary = parts.find((part) => part.id === id) ?? parts[0]!;
   const active = parts.filter((part) => part.status !== "CANCELLED");
   const visible = active.length > 0 ? active : parts;
-  const totalStake = visible.reduce((sum, part) => sum.plus(part.totalStake), new Prisma.Decimal(0));
-  const totalPayout = visible.reduce((sum, part) => sum.plus(part.totalPayout), new Prisma.Decimal(0));
-  const hasWon = active.some((part) => part.status === "SETTLED" && part.totalPayout.greaterThan(0));
+  const totalStake = visible.reduce((sum, part) => sum.plus(moneyDecimal(part.totalStake)), new Prisma.Decimal(0));
+  const totalPayout = visible.reduce((sum, part) => sum.plus(moneyDecimal(part.totalPayout)), new Prisma.Decimal(0));
+  const hasWon = active.some((part) => part.status === "SETTLED" && part.totalPayout > 0n);
   const hasPending = active.some((part) => part.status === "CONFIRMED" || part.status === "LOCKED");
   const status: BillStatus = active.length === 0 ? "CANCELLED" : hasWon ? "SETTLED" : hasPending ? "CONFIRMED" : "SETTLED";
   return { id, status, totalStake, totalPayout, createdAt: primary.createdAt };

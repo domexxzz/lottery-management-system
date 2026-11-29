@@ -8,6 +8,7 @@ import { BillItemsRejectedError } from "@/lib/errors";
 import { LAO_PRIZE_TYPES } from "@/lib/lao/rules";
 import { createLaoDraws } from "@/lib/lao/service";
 import { exportBetBills, listBetBills, placeBill, placeSlip } from "./service";
+import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
 
 /**
  * บิลเดียวหลายประเภทหวย: ผู้ใช้เห็นบิลเดียว (เลขบิลเดียว) ระบบเก็บบิลย่อยต่องวด
@@ -34,7 +35,7 @@ beforeEach(async () => {
         digits: prize.digits,
         matchRule: prize.matchRule,
         lotteryType: prize.lotteryType,
-        payoutRate: new Prisma.Decimal(prize.payoutRate),
+        payoutRate: toRateE4(new Prisma.Decimal(prize.payoutRate)),
         isActive: prize.isActive,
       },
     });
@@ -91,7 +92,7 @@ describe("บิลเดียวหลายประเภทหวย", () =
     });
     const bills = await prisma.bill.findMany({ where: { id: { in: placed.bills.map((row) => row.billId) } } });
     expect(new Set(bills.map((bill) => bill.drawSequence))).toEqual(new Set([1]));
-    expect(bills.map((bill) => bill.totalStake.toFixed(2)).sort()).toEqual(["20.00", "20.00"]);
+    expect(bills.map((bill) => moneyDecimal(bill.totalStake).toFixed(2)).sort()).toEqual(["20.00", "20.00"]);
   });
 
   test("บิลหลายงวดใช้เลขเดียวกัน และบิลถัดไปของแต่ละงวดเดินเลขต่อ", async () => {
@@ -162,7 +163,7 @@ describe("บิลเดียวหลายประเภทหวย", () =
     expect(pageOne.pageCount).toBe(2);
     expect(pageOne.bills[0]!.id).not.toBe(pageTwo.bills[0]!.id);
 
-    await prisma.bill.update({ where: { id: bills[0]!.id }, data: { status: "SETTLED", totalPayout: "100" } });
+    await prisma.bill.update({ where: { id: bills[0]!.id }, data: { status: "SETTLED", totalPayout: toSatang("100")} });
     const wonHistory = await listBetBills(f.actors.AGENT1, { tab: "WON" });
     expect(wonHistory.total).toBe(1);
     expect(wonHistory.bills[0]!.id).toBe(placed.slipId);

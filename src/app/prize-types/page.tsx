@@ -13,6 +13,7 @@ import { PrizeTypeRow } from "./PrizeTypeRow";
 import { RulebookDrawPicker } from "./RulebookDrawPicker";
 import { buildLaoSetPayoutRows, LAO_SET_PAYOUT_COLUMNS } from "@/lib/lao/set-package-rates";
 import "./rulebook.css";
+import { moneyDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -127,7 +128,7 @@ export default async function PrizeTypesPage({
                 <article key={p.id} className={`rulebook-prize-readonly ${p.isActive ? "is-active" : "is-inactive"}`}>
                   <span className="rulebook-prize-code">{p.code}</span>
                   <div><strong>{p.name}</strong><small>แทง {p.digits} หลัก · {MATCH_RULE_LABEL[p.matchRule] ?? p.matchRule}</small></div>
-                  <p><small>จ่ายบาทละ</small><strong>{p.payoutRate.toNumber().toLocaleString("th-TH", { maximumFractionDigits: 4 })}</strong></p>
+                  <p><small>จ่ายบาทละ</small><strong>{rateDecimal(p.payoutRate).toNumber().toLocaleString("th-TH", { maximumFractionDigits: 4 })}</strong></p>
                   <span className={`rulebook-prize-status ${p.isActive ? "is-on" : "is-off"}`}>{p.isActive ? "เปิดใช้งาน" : "ปิดใช้งาน"}</span>
                 </article>
               ),
@@ -184,7 +185,7 @@ export default async function PrizeTypesPage({
                 normalRate: compactRate(row.prizeType.payoutRate),
               }))}
               numberCap={selectedDraw.numberCap ? String(Number(selectedDraw.numberCap)) : ""}
-              capLabel={capLabel(selectedDraw.numberCap)}
+              capLabel={capLabel(moneyDecimal(selectedDraw.numberCap))}
               fullNumbers={fullNumberRows.map((row) => ({
                 key: `${row.prizeTypeId}:${row.number}`,
                 prizeTypeName: prizeNameById.get(row.prizeTypeId) ?? "-",

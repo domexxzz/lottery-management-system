@@ -7,6 +7,7 @@ import { enterResult } from "@/lib/results/service";
 import { calculateSettlement } from "@/lib/settlement/service";
 import { QUERY_TOOLS, runQueryTool, toolCatalog } from "./query-tools";
 import { buildMarketInsight } from "./market";
+import { toRateE4, toSatang } from "@/lib/money";
 
 /**
  * คิวรีที่ผู้ช่วยเรียกใช้เองได้
@@ -205,7 +206,7 @@ describe("ขอบเขตองค์กรในชั้นคิวรี"
         name: "3 ตัวบน",
         digits: 3,
         matchRule: "EXACT",
-        payoutRate: "900",
+        payoutRate: toRateE4("900"),
       },
     });
     const otherAgent = await prisma.agent.create({
@@ -213,7 +214,7 @@ describe("ขอบเขตองค์กรในชั้นคิวรี"
         organizationId: otherOrg.id,
         code: "ZZ999",
         name: "ตัวแทนคู่แข่ง",
-        commissionRate: "25",
+        commissionRate: toRateE4("25"),
       },
     });
     const otherUser = await prisma.user.create({
@@ -243,7 +244,7 @@ describe("ขอบเขตองค์กรในชั้นคิวรี"
         title: "ลูกค้าคู่แข่ง",
         status: "CONFIRMED",
         billNumber: "77777777",
-        totalStake: "888888",
+        totalStake: toSatang("888888"),
         createdById: otherUser.id,
       },
     });
@@ -253,8 +254,8 @@ describe("ขอบเขตองค์กรในชั้นคิวรี"
         billId: otherBill.id,
         prizeTypeId: otherPrize.id,
         number: "555",
-        stake: "888888",
-        payoutRateSnapshot: "900",
+        stake: toSatang("888888"),
+        payoutRateSnapshot: toRateE4("900"),
       },
     });
 

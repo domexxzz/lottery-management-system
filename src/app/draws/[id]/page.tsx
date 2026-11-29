@@ -31,6 +31,7 @@ import { prisma } from "@/lib/db";
 import { DRAW_DISPLAY_STATUS_LABEL, getDrawDisplayStatus } from "@/lib/draws/display-status";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import "./draw-detail.css";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -343,11 +344,11 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                         <>{s.agent.code} {s.agent.name}</>
                       )}
                     </td>
-                    <td className="num">{s.gross.toFixed(2)}</td>
-                    <td className="num">{s.payout.toFixed(2)}</td>
+                    <td className="num">{moneyDecimal(s.gross).toFixed(2)}</td>
+                    <td className="num">{moneyDecimal(s.payout).toFixed(2)}</td>
                     <td className="num">
-                      {s.commission.toFixed(2)}
-                      <span className="muted"> ({s.commissionRateSnapshot.toFixed(2)}%)</span>
+                      {moneyDecimal(s.commission).toFixed(2)}
+                      <span className="muted"> ({rateDecimal(s.commissionRateSnapshot).toFixed(2)}%)</span>
                       {/*
                         * บอกด้วยว่าเรตนี้มาจากโปรโมชั่น ไม่ใช่เรตปกติ
                         *
@@ -355,14 +356,14 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                         * ถ้าเห็นแต่ตัวเลขเปล่า ๆ คนจ่ายต้องไปเปิดหน้าตั้งค่ามาเทียบเอง
                         */}
                       {s.commissionPromotionApplied && (
-                        <span className="settlement-promotion-badge" title={s.commissionBaseRateSnapshot ? `เรตปกติ ${s.commissionBaseRateSnapshot.toFixed(2)}%` : undefined}>
+                        <span className="settlement-promotion-badge" title={s.commissionBaseRateSnapshot ? `เรตปกติ ${rateDecimal(s.commissionBaseRateSnapshot).toFixed(2)}%` : undefined}>
                           โปรฯ
-                          {s.commissionBaseRateSnapshot && <small>ปกติ {s.commissionBaseRateSnapshot.toFixed(2)}%</small>}
+                          {s.commissionBaseRateSnapshot && <small>ปกติ {rateDecimal(s.commissionBaseRateSnapshot).toFixed(2)}%</small>}
                         </span>
                       )}
                     </td>
-                    <td className={s.net.isNegative() ? "num error" : "num"}>
-                      {s.net.toFixed(2)}
+                    <td className={moneyDecimal(s.net).isNegative() ? "num error" : "num"}>
+                      {moneyDecimal(s.net).toFixed(2)}
                     </td>
                     <td>{SETTLEMENT_STATUS[s.status] ?? s.status}</td>
                   </tr>

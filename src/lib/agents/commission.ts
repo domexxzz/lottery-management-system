@@ -1,4 +1,5 @@
 import type { LotteryType, Prisma } from "@prisma/client";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 export type AgentCommissionRates = {
   commissionRate: Prisma.Decimal;
@@ -161,3 +162,42 @@ export const PROMOTION_STATE_LABEL: Record<PromotionState, string> = {
   ENDING_SOON: "ใกล้หมดอายุ",
   EXPIRED: "หมดอายุแล้ว",
 };
+
+/* ======================================================================
+ * ตัวแปลงจากแถวในฐานข้อมูลเป็นรูปที่ตรรกะโปรโมชันใช้
+ *
+ * คอลัมน์เงินและอัตราเก็บเป็นจำนวนเต็ม (สตางค์ และหน่วยหนึ่งในหมื่น) ส่วน
+ * ตรรกะในไฟล์นี้คิดบน Prisma.Decimal หน่วยบาทและอัตราตรง
+ *
+ * ถ้าปล่อยให้แต่ละหน้าแปลงเอง จะมีจุดแปลงกระจายเป็นสิบจุด แต่ละจุดคือโอกาส
+ * หยิบสเกลผิด (คูณร้อยกับคูณหนึ่งหมื่น) ซึ่งทำให้เรตโปรโมชันเพี้ยนร้อยเท่า
+ * รวมไว้ที่นี่จุดเดียว ผู้เรียกส่งแถวดิบจาก Prisma มาตรง ๆ ได้เลย
+ * ====================================================================== */
+
+/** รูปของแถว Agent ที่อ่านจากฐานข้อมูล ซึ่งคอลัมน์เงินและอัตราเป็นจำนวนเต็ม */
+export type AgentCommissionRow = {
+  commissionRate: bigint | Prisma.Decimal;
+  laoCommissionRate: bigint | Prisma.Decimal;
+  commissionPromotionStartsOn: Date | null;
+  commissionPromotionEndsOn: Date | null;
+  commissionPromotionThaiMinGross: bigint | Prisma.Decimal | null;
+  commissionPromotionLaoMinGross: bigint | Prisma.Decimal | null;
+  commissionPromotionThaiRate: bigint | Prisma.Decimal | null;
+  commissionPromotionLaoRate: bigint | Prisma.Decimal | null;
+};
+
+/** แปลงแถว Agent จากฐานข้อมูลให้เป็นรูปที่ตรรกะโปรโมชันใช้ */
+export function agentPromotionOf(row: AgentCommissionRow): AgentCommissionPromotion {
+  const money = (value: bigint | Prisma.Decimal | null) => value === null ? null : moneyDecimal(value);
+  const rate = (value: bigint | Prisma.Decimal | null) => value === null ? null : rateDecimal(value);
+  return {
+    commissionRate: rateDecimal(row.commissionRate),
+    laoCommissionRate: rateDecimal(row.laoCommissionRate),
+    commissionPromotionStartsOn: row.commissionPromotionStartsOn,
+    commissionPromotionEndsOn: row.commissionPromotionEndsOn,
+    commissionPromotionThaiMinGross: money(row.commissionPromotionThaiMinGross),
+    commissionPromotionLaoMinGross: money(row.commissionPromotionLaoMinGross),
+    commissionPromotionThaiRate: rate(row.commissionPromotionThaiRate),
+    commissionPromotionLaoRate: rate(row.commissionPromotionLaoRate),
+  };
+}
