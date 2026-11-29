@@ -574,7 +574,7 @@ describe("A. ฉีดความล้มเหลวที่การเข�
    * ไม่ใช่เงินโดยตรง แต่ขัดกับความตั้งใจในโค้ด ("ไม่ให้คำขอที่ผิดทิ้งข้อมูลส่วนเกินไว้")
    * และกลายเป็นคนละ batch เมื่อย้ายไป D1 ถ้าไม่รวมเข้าก้อนเดียวกัน
    */
-  test.fails("[พบปัญหา] placeBill โดย Owner แทนผู้ใช้ที่ยังไม่มี Agent: ล้มที่ audit สุดท้ายแล้ว Agent ที่สร้างอัตโนมัติค้างอยู่", async () => {
+  test("placeBill โดย Owner แทนผู้ใช้ที่ยังไม่มี Agent: ล้มที่ audit สุดท้ายแล้วไม่มี Agent ค้าง (Phase 3 รวมการสร้าง Agent เข้า batch เดียวกับบิล)", async () => {
     const before = await databaseFingerprint();
     // audit สามรายการ: CREATE Agent (transaction แยก) · CREATE Bill · CONFIRM Bill
     await expectInjectedFault(

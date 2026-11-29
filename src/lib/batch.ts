@@ -61,7 +61,7 @@ export class BatchConstraintError extends Error {
   }
 }
 
-const KNOWN_CONSTRAINTS = ["number_usage_within_cap"] as const;
+const KNOWN_CONSTRAINTS = ["number_usage_within_cap", "bills_organizationId_submissionKey_drawId_key"] as const;
 export type KnownConstraint = (typeof KNOWN_CONSTRAINTS)[number];
 
 /** ข้อความทั้งหมดของ error รวม cause และ meta ที่ adapter ซ้อนไว้ */
@@ -150,6 +150,20 @@ export function guardClaimed(tableName: string, id: string, token: string): Batc
 /** โทเคนสุ่มสำหรับการเขียนหนึ่งครั้ง และ id ของแถวที่สร้างด้วย raw SQL */
 export function newToken(): string {
   return globalThis.crypto.randomUUID();
+}
+
+let orderedSequence = 0;
+
+/**
+ * id ที่เรียงตามลำดับที่สร้าง: เวลา (มิลลิวินาที) + ตัวนับในโปรเซส + ส่วนสุ่ม ทุกส่วนความกว้างคงที่
+ *
+ * audit หลายรายการใน batch เดียวมี createdAt เท่ากัน (เหมือนเดิมที่ now() ของ Postgres คือเวลาเริ่ม
+ * transaction) ลำดับจึงตัดสินด้วย id เดิม cuid ของ Prisma เรียงตามเวลา UUID สุ่มไม่เรียง หน้าประวัติ
+ * จะแสดง "ยืนยัน" ก่อน "สร้าง" ได้ id แบบนี้คืนลำดับเดิม ใช้กับตารางที่อ่านเรียงตาม id (audit_events)
+ */
+export function orderedId(): string {
+  orderedSequence = (orderedSequence + 1) % 1_679_616; // 36^4
+  return `${Date.now().toString(36).padStart(9, "0")}${orderedSequence.toString(36).padStart(4, "0")}${globalThis.crypto.randomUUID().slice(0, 8)}`;
 }
 
 /**
@@ -244,7 +258,7 @@ export function auditStatement(input: AuditRow, at: Date): BatchStatement {
     INSERT INTO ${table("audit_events")}
       ("id", "organizationId", "actorId", "action", "entityType", "entityId", "before", "after", "reason", "requestId", "ipAddress", "createdAt")
     VALUES (
-      ${newToken()}, ${input.organizationId}, ${input.actorId}, ${enumLiteral(AuditAction, input.action)},
+      ${orderedId()}, ${input.organizationId}, ${input.actorId}, ${enumLiteral(AuditAction, input.action)},
       ${input.entityType}, ${input.entityId}, ${jsonValue(auditJson(input.before))}, ${jsonValue(isJsonTextSql(input.after) ? input.after.jsonTextSql : auditJson(input.after))},
       ${input.reason ?? null}, ${input.requestId ?? null}, ${input.ipAddress ?? null}, ${at}
     )`);

@@ -3,7 +3,6 @@ import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
 import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
 import { prisma } from "@/lib/db";
-import { writeAudit } from "@/lib/audit";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { NO_AGENT_SENTINEL } from "@/lib/auth/scope";
 import { databaseSchema } from "@/lib/db";
@@ -20,7 +19,7 @@ import {
   type PrizeTypeRule,
 } from "./validation";
 import { loadCapOverrides, loadNumberUsage } from "@/lib/draws/number-cap";
-import { numbersOverCap, releaseNumbers, releaseNumbersStatements, reserveNumbers, reserveNumbersStatements } from "@/lib/draws/number-usage";
+import { numbersOverCap, releaseNumbersStatements, reserveNumbersStatements } from "@/lib/draws/number-usage";
 import {
   auditStatement,
   BatchConstraintError,
@@ -28,6 +27,7 @@ import {
   chunked,
   enumLiteral,
   execute,
+  guard,
   guardClaimed,
   jsonEscape,
   jsonTextSql,
@@ -106,17 +106,6 @@ function parseItems(items: readonly ItemInput[], rules: ReadonlyMap<string, Priz
   });
 }
 
-/**
- * numberKey ของรายการในบิลร่าง
- *
- * rules มีเฉพาะประเภทรางวัลที่เปิดใช้ ประเภทที่ถูกปิดใช้จึงไม่รู้ matchRule
- * ตรงนี้ เก็บเลขเดิมไว้ก่อน บิลแบบนี้ยืนยันไม่ได้อยู่แล้ว และตอนยืนยันจะ
- * เขียนคีย์ทับด้วยกฎจริงก่อนบิลจะถูกนับในยอดรับต่อเลข
- */
-function draftNumberKey(item: DraftItem, rules: ReadonlyMap<string, PrizeTypeRule>): string {
-  const rule = rules.get(item.prizeTypeId);
-  return rule ? normalizedNumber(item.number, rule.matchRule) : item.number;
-}
 
 function assertDrawStillOpen(draw: { status: string; cutoffAt: Date }): void {
   if (draw.status !== "OPEN" || Date.now() >= draw.cutoffAt.getTime()) {
@@ -128,11 +117,29 @@ function assertDrawStillOpen(draw: { status: string; cutoffAt: Date }): void {
  * Agent สร้างบิลให้ตัวเองเท่านั้น ส่วน Owner/Admin เลือกบัญชีผู้รับบิลได้
  * และระบบจะสร้าง Agent ภายในให้อัตโนมัติเมื่อบัญชี Owner/Admin รับบิลครั้งแรก
  */
-async function resolveAgentId(
+type ResolvedAgent = {
+  agentId: string;
+  /** รหัสของ Agent ที่กำลังสร้างใน batch นี้ null ถ้ามีอยู่แล้ว */
+  createdCode: string | null;
+  /** คำสั่งสร้าง Agent อัตโนมัติ ต้องอยู่ใน batch เดียวกับบิล ว่างถ้า Agent มีอยู่แล้ว */
+  statements: BatchStatement[];
+};
+
+/**
+ * Agent ที่จะรับบิล และคำสั่งสร้าง Agent อัตโนมัติถ้าผู้รับบิลยังไม่มี
+ *
+ * เดิมสร้าง Agent ใน transaction ของตัวเองก่อนสร้างบิล ถ้าบิลล้มต่อจากนั้น Agent ที่สร้างไว้ค้างอยู่
+ * ตอนนี้คืนเป็นคำสั่งให้ผู้เรียกใส่ batch เดียวกับบิล ล้มก็ย้อนพร้อมกัน
+ * ถ้าสองคำขอสร้าง Agent ให้ผู้ใช้คนเดียวกันพร้อมกัน คำขอหลังชน unique ของ userId แล้วไม่สร้าง
+ * (ON CONFLICT DO NOTHING) guard จึงย้อน batch ของคำขอนั้น ผู้เรียกลองใหม่ได้ครั้งเดียว
+ * ซึ่งรอบนั้นจะเจอ Agent ที่มีแล้ว
+ */
+async function resolveAgent(
   actor: Actor,
   requestedAgentId: string | undefined,
   representativeUserId: string | undefined,
-): Promise<string> {
+  now: Date,
+): Promise<ResolvedAgent> {
   if (actor.role === "AGENT") {
     if (actor.agentId === null) {
       throw new ForbiddenError("บัญชีนี้ยังไม่ได้ผูกกับ Agent");
@@ -143,7 +150,7 @@ async function resolveAgentId(
     if (requestedAgentId !== undefined && requestedAgentId !== actor.agentId) {
       throw new ForbiddenError("สร้างบิลแทน Agent รายอื่นไม่ได้");
     }
-    return actor.agentId;
+    return { agentId: actor.agentId, createdCode: null, statements: [] };
   }
 
   if (!representativeUserId) {
@@ -166,38 +173,33 @@ async function resolveAgentId(
     throw new ForbiddenError("Admin ไม่สามารถสร้างบิลในนาม Owner ได้");
   }
   if (user.agent?.status === "SUSPENDED") throw new ConflictError("Agent ของผู้รับบิลถูกระงับอยู่");
-  if (user.agent) return user.agent.id;
+  if (user.agent) return { agentId: user.agent.id, createdCode: null, statements: [] };
 
-  const agent = await prisma.$transaction(async (tx) => {
-    const created = await tx.agent.upsert({
-      where: { userId: user.id },
-      update: { name: user.displayName, status: "ACTIVE" },
-      create: {
+  const agentId = newToken();
+  const code = `SELF-${user.id}`;
+  return {
+    agentId,
+    createdCode: code,
+    statements: [
+      execute(Prisma.sql`
+        INSERT INTO ${batchTable("agents")}
+          ("id", "organizationId", "userId", "code", "name", "commissionRate", "laoCommissionRate", "commissionRateUpdatedAt", "status", "createdAt", "updatedAt")
+        VALUES (${agentId}, ${actor.organizationId}, ${user.id}, ${code}, ${user.displayName}, 0, 280000, ${now}, 'ACTIVE', ${now}, ${now})
+        ON CONFLICT ("userId") DO NOTHING`),
+      guard("agent-created", Prisma.sql`EXISTS (SELECT 1 FROM ${batchTable("agents")} WHERE "id" = ${agentId})`),
+      auditStatement({
         organizationId: actor.organizationId,
-        userId: user.id,
-        code: `SELF-${user.id}`,
-        name: user.displayName,
-        commissionRate: toRateE4(new Prisma.Decimal(0)),
-      },
-      select: { id: true, code: true, name: true, status: true, userId: true },
-    });
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "CREATE",
-      entityType: "Agent",
-      entityId: created.id,
-      after: { ...created, source: "AUTO_BILL_REPRESENTATIVE" },
-      reason: "สร้าง Agent อัตโนมัติเมื่อผู้ใช้งานรับบิลครั้งแรก",
-    });
-
-    return created;
-  });
-
-  return agent.id;
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "CREATE",
+        entityType: "Agent",
+        entityId: agentId,
+        after: { id: agentId, code, name: user.displayName, status: "ACTIVE", userId: user.id, source: "AUTO_BILL_REPRESENTATIVE" },
+        reason: "สร้าง Agent อัตโนมัติเมื่อผู้ใช้งานรับบิลครั้งแรก",
+      }, now),
+    ],
+  };
 }
 
 export async function createDraftBill(
@@ -221,42 +223,50 @@ export async function createDraftBill(
   if (draw.status !== "OPEN") throw new ConflictError("รอบนี้ปิดรับรายการแล้ว");
   if (Date.now() >= draw.cutoffAt.getTime()) throw new ConflictError("เลยเวลาปิดรับของรอบนี้แล้ว");
 
-  const agentId = await resolveAgentId(actor, input.agentId, input.representativeUserId);
-  const agent = await prisma.agent.findFirst({
-    where: { id: agentId, organizationId: actor.organizationId },
-    select: { id: true, status: true },
-  });
-  if (!agent) throw new NotFoundError("ไม่พบ Agent");
-  if (agent.status !== "ACTIVE") throw new ConflictError("Agent รายนี้ถูกระงับอยู่");
+  const attempt = async (retry: boolean): Promise<{ billId: string }> => {
+    const now = new Date();
+    const resolved = await resolveAgent(actor, input.agentId, input.representativeUserId, now);
+    if (resolved.statements.length === 0) {
+      const agent = await prisma.agent.findFirst({
+        where: { id: resolved.agentId, organizationId: actor.organizationId },
+        select: { id: true, status: true },
+      });
+      if (!agent) throw new NotFoundError("ไม่พบ Agent");
+      if (agent.status !== "ACTIVE") throw new ConflictError("Agent รายนี้ถูกระงับอยู่");
+    }
 
-  const bill = await prisma.$transaction(async (tx) => {
-    const created = await tx.bill.create({
-      data: {
-        organizationId: actor.organizationId,
-        agentId,
-        drawId: draw.id,
-        title,
-        status: "DRAFT",
-        createdById: actor.userId,
-      },
-      select: { id: true, title: true, agentId: true, drawId: true },
-    });
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "CREATE",
-      entityType: "Bill",
-      entityId: created.id,
-      after: created,
-    });
-
-    return created;
-  });
-
-  return { billId: bill.id };
+    const billId = newToken();
+    try {
+      await runBatch([
+        ...resolved.statements,
+        execute(Prisma.sql`
+          INSERT INTO ${batchTable("bills")}
+            ("id", "organizationId", "agentId", "drawId", "title", "status", "writeToken", "totalStake", "totalPayout", "createdById", "createdAt", "updatedAt")
+          VALUES (${billId}, ${actor.organizationId}, ${resolved.agentId}, ${draw.id}, ${title}, 'DRAFT', ${newToken()}, 0, 0, ${actor.userId}, ${now}, ${now})`),
+        // งวดยังเปิดและ Agent ยังใช้งานได้ ณ ตอนเขียน ไม่ใช่แค่ตอนอ่านด้านบน
+        guard("draft-allowed", Prisma.sql`
+          EXISTS (SELECT 1 FROM ${batchTable("draws")} d WHERE d."id" = ${draw.id} AND d."status" = 'OPEN' AND d."cutoffAt" > ${now})
+          AND EXISTS (SELECT 1 FROM ${batchTable("agents")} a WHERE a."id" = ${resolved.agentId} AND a."status" = 'ACTIVE')`),
+        auditStatement({
+          organizationId: actor.organizationId,
+          actorId: actor.userId,
+          requestId: actor.requestId,
+          ipAddress: actor.ipAddress,
+          action: "CREATE",
+          entityType: "Bill",
+          entityId: billId,
+          after: { id: billId, title, agentId: resolved.agentId, drawId: draw.id },
+        }, now),
+      ]);
+    } catch (error) {
+      if (!(error instanceof BatchGuardError)) throw error;
+      // Agent ถูกสร้างพร้อมกันโดยอีกคำขอ ลองใหม่ครั้งเดียวจะเจอ Agent ที่มีแล้ว
+      if (resolved.statements.length > 0 && !retry) return attempt(true);
+      throw new ConflictError("รอบนี้ปิดรับหรือ Agent ถูกระงับระหว่างสร้างบิล");
+    }
+    return { billId };
+  };
+  return attempt(false);
 }
 
 async function loadPrizeRules(
@@ -312,7 +322,7 @@ export async function replaceDraftItems(
 
   const bill = await prisma.bill.findFirst({
     where: { id: billId, ...billScope(actor) },
-    select: { id: true, status: true, organizationId: true },
+    select: { id: true, status: true, organizationId: true, drawId: true },
   });
 
   if (!bill) throw new NotFoundError("ไม่พบบิล");
@@ -323,56 +333,41 @@ export async function replaceDraftItems(
   const rules = await loadPrizeRules(prisma, actor.organizationId);
   const parsed = parseItems(items, rules);
 
-  await prisma.$transaction(async (tx) => {
-    /*
-     * จองแถวบิลก่อนแตะรายการ และเฉพาะเมื่อยังเป็นร่างจริง ณ ตอนนี้
-     *
-     * เดิมตรวจสถานะนอก transaction แล้วลบ-สร้างรายการโดยไม่ล็อกอะไร การกดบันทึกรัว ๆ
-     * (หรือเน็ตส่งซ้ำ) หลายคำขอจึงลบรายการก่อน commit ของกันและกันไม่เห็น แล้วต่างคนต่าง
-     * สร้างชุดของตัวเอง รายการซ้อนกันหลายชุด (เทส: 5 คำขอได้ 10 รายการ) และยอดรวมบิล
-     * ไม่ตรงกับรายการ
-     *
-     * UPDATE แบบมีเงื่อนไขนี้ล็อกแถวบิลไว้จนจบ transaction คำขอถัดไปจึงรอ แล้วตรวจสถานะ
-     * ใหม่หลังคำขอแรก commit คำสั่งลบของมันจึงเห็นรายการของคำขอแรกและลบออก เหลือชุดเดียว
-     * และถ้าบิลถูกยืนยันไประหว่างนั้น จะไม่แก้รายการของบิลที่ยืนยันแล้ว
-     */
-    const claimed = await tx.bill.updateMany({
-      where: { id: bill.id, status: "DRAFT" },
-      // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
-      data: { totalStake: toSatang(totalStake(parsed)), writeToken: newToken() },
-    });
-    if (claimed.count === 0) throw new ConflictError("แก้ไขรายการได้เฉพาะบิลที่ยังเป็นร่าง");
-
-    await tx.billItem.deleteMany({ where: { billId: bill.id } });
-
-    if (parsed.length > 0) {
-      await tx.billItem.createMany({
-        data: parsed.map((item) => ({
-          organizationId: bill.organizationId,
-          billId: bill.id,
-          prizeTypeId: item.prizeTypeId,
-          number: item.number,
-          numberKey: draftNumberKey(item, rules),
-          stake: toSatang(item.stake),
-          packagePrice: toSatangOrNull(item.packagePrice),
-          quantity: item.quantity,
-          payoutRateSnapshot: toRateE4(rateDecimal(rules.get(item.prizeTypeId)?.payoutRate ?? null)),
-        })),
-      });
-    }
-
-    await writeAudit(tx, {
-      organizationId: bill.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "UPDATE",
-      entityType: "Bill",
-      entityId: bill.id,
-      after: { itemCount: parsed.length, totalStake: totalStake(parsed).toFixed(2) },
-      reason: "แก้ไขรายการในบิลร่าง",
-    });
-  });
+  /*
+   * batch เดียว: จองแถวบิลด้วยสถานะ DRAFT แล้วแทนรายการทั้งชุด
+   *
+   * เดิมตรวจสถานะนอก transaction แล้วลบ-สร้างรายการโดยไม่ล็อก กดบันทึกรัว ๆ หลายคำขอจึงได้
+   * รายการซ้อนหลายชุด (hotfix e9d5e65 แก้บน production ด้วย UPDATE แบบมีเงื่อนไขใน transaction)
+   * ตอนนี้เป็น batch: บน Postgres คำสั่งจองล็อกแถวบิล คำขอถัดไปรอ แล้วคำสั่งลบของมันเห็นรายการ
+   * ของคำขอแรกและลบออก เหลือชุดเดียว บน D1 batch รันทีละก้อนอยู่แล้ว
+   * ถ้าบิลถูกยืนยันไประหว่างนั้น การจองไม่สำเร็จ ไม่แก้รายการของบิลที่ยืนยันแล้ว
+   */
+  const now = new Date();
+  const token = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${batchTable("bills")}
+           SET "totalStake" = CAST(${toSatang(totalStake(parsed))} AS BIGINT), "writeToken" = ${token}, "updatedAt" = ${now}
+         WHERE "id" = ${bill.id} AND "status" = 'DRAFT'`),
+      guardClaimed("bills", bill.id, token),
+      ...replaceItemsStatements({ id: bill.id, organizationId: bill.organizationId, drawId: bill.drawId }, parsed, rules, now),
+      auditStatement({
+        organizationId: bill.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "UPDATE",
+        entityType: "Bill",
+        entityId: bill.id,
+        after: { itemCount: parsed.length, totalStake: totalStake(parsed).toFixed(2) },
+        reason: "แก้ไขรายการในบิลร่าง",
+      }, now),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw new ConflictError("แก้ไขรายการได้เฉพาะบิลที่ยังเป็นร่าง");
+    throw error;
+  }
 }
 
 /**
@@ -878,35 +873,6 @@ export async function loadRestrictions(
   }]));
 }
 
-/** จองเลขเดียวให้ทุกงวดในบิล ล็อกตัวนับตามลำดับ drawId เพื่อกันเลขชนเมื่อยืนยันพร้อมกัน */
-async function reserveDrawSequence(tx: Prisma.TransactionClient, organizationId: string, agentId: string, drawIds: readonly string[]): Promise<number> {
-  const counters: { period: string; lastSequence: number }[] = [];
-  let next = 1;
-  for (const drawId of [...new Set(drawIds)].sort()) {
-    const period = billSequencePeriod(drawId);
-    // บิลเก่าที่ออกเลขรายเดือนยังอยู่ จึงต่อจากเลขสูงสุดของงวดโดยไม่ใช้เลขซ้ำ
-    const historical = await tx.bill.aggregate({
-      where: { organizationId, agentId, drawId, drawSequence: { not: null } },
-      _max: { drawSequence: true },
-    });
-    const minimum = (historical._max.drawSequence ?? 0) + 1;
-    const counter = await tx.agentBillCounter.upsert({
-      where: { agentId_period: { agentId, period } },
-      create: { organizationId, agentId, period, lastSequence: minimum },
-      update: { lastSequence: { increment: 1 } },
-      select: { lastSequence: true },
-    });
-    counters.push({ period, lastSequence: counter.lastSequence });
-    next = Math.max(next, minimum, counter.lastSequence);
-  }
-  for (const counter of counters) {
-    if (counter.lastSequence < next) await tx.agentBillCounter.update({
-      where: { agentId_period: { agentId, period: counter.period } },
-      data: { lastSequence: next },
-    });
-  }
-  return next;
-}
 
 /**
  * ตรวจและยืนยันบิลภายใน transaction ที่ส่งเข้ามา
@@ -923,14 +889,31 @@ type ConfirmResult = { billNumber: string; drawSequence: number; sequencePeriod:
  * ในเส้นทาง batch ผลการตรวจตรงนี้มีไว้ให้ข้อความ error อ่านรู้เรื่องเท่านั้น
  * ตัวตัดสินจริงคือเงื่อนไขใน confirmStatements ซึ่งตรวจซ้ำใน SQL ของ batch
  */
+/** ข้อมูลบิลที่การยืนยันต้องใช้ อ่านจากฐานข้อมูล หรือประกอบในหน่วยความจำสำหรับบิลที่กำลังสร้าง (placeSlip) */
+type ConfirmableBill = {
+  id: string;
+  organizationId: string;
+  agentId: string;
+  drawId: string;
+  status: BillStatus;
+  writeToken: string | null;
+  billNumber: string | null;
+  drawSequence: number | null;
+  sequencePeriod: string | null;
+  totalStake: bigint;
+  items: { id: string; prizeTypeId: string; number: string; stake: bigint; packagePrice: bigint | null; quantity: number }[];
+  draw: { id: string; status: string; cutoffAt: Date; drawDate: Date | null; lotteryType: LotteryType; numberCap: bigint | null };
+  agent: { id: string; code: string; status: string; creditLimit: bigint | null; perNumberLimit: bigint | null };
+};
+
 async function planConfirmation(
   tx: Prisma.TransactionClient,
   actor: Actor,
-  billId: string,
+  source: string | ConfirmableBill,
   options: { requireEvidence: boolean },
 ) {
-  const bill = await tx.bill.findFirst({
-    where: { id: billId, ...billScope(actor) },
+  const bill: ConfirmableBill | null = typeof source !== "string" ? source : await tx.bill.findFirst({
+    where: { id: source, ...billScope(actor) },
     include: {
       items: { select: { id: true, prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
       draw: { select: { id: true, status: true, cutoffAt: true, drawDate: true, lotteryType: true, numberCap: true } },
@@ -1061,99 +1044,6 @@ function confirmedResultOf(bill: {
   };
 }
 
-/**
- * ยืนยันบิลภายใน interactive transaction — เส้นทางเดิม ใช้เฉพาะ placeSlip
- *
- * placeSlip สร้างบิลและยืนยันในธุรกรรมเดียว จะย้ายไปเป็น batch พร้อมกับการสร้างบิล
- * ใน Phase 3 ขั้นถัดไป ระหว่างนี้สองเส้นทางอยู่ร่วมกันได้เพราะตัดสินกันที่ constraint
- * และเงื่อนไขในฐานข้อมูลเดียวกัน
- */
-async function confirmInTx(
-  tx: Prisma.TransactionClient,
-  actor: Actor,
-  billId: string,
-  options: {
-    requireEvidence: boolean;
-    /** บิลหลายประเภทหวยจองเลขเดียวในทุกงวดไว้ก่อนยืนยันแต่ละส่วน */
-    shareSequence?: { drawSequence: number };
-  },
-): Promise<ConfirmResult> {
-  const prepared = await planConfirmation(tx, actor, billId, options);
-  if (prepared.kind === "done") return prepared.result;
-  const { bill, rules, restrictions, draftItems, reservations } = prepared.plan;
-
-  const overCap = await reserveNumbers(tx, {
-    organizationId: bill.organizationId,
-    drawId: bill.drawId,
-    reservations,
-  });
-  if (overCap.length > 0) {
-    const names = overCap.map((item) => rules.get(item.prizeTypeId)?.name ?? "รางวัล");
-    const message = `เลขเต็มแล้วระหว่างยืนยัน: ${overCap.map((item, index) => `${names[index]} ${item.number}`).join(" · ")}`;
-    throw new BillItemsRejectedError(message, overCap.map((item, index) => ({
-      prizeTypeId: item.prizeTypeId,
-      number: item.number,
-      reason: `${names[index]} ${item.number} รับเต็มเพดานแล้ว`,
-    })));
-  }
-
-  const confirmedAt = new Date();
-  const sequencePeriod = billSequencePeriod(bill.drawId);
-  const drawSequence = options.shareSequence?.drawSequence ?? await reserveDrawSequence(tx, bill.organizationId, bill.agentId, [bill.drawId]);
-  const billNumber = buildInternalBillNumber({
-    agentCode: bill.agent.code,
-    lotteryType: bill.draw.lotteryType,
-    issuedAt: confirmedAt,
-    drawSequence,
-    drawId: bill.drawId,
-  });
-
-  // เขียน payout snapshot ของจริง ณ วินาทีที่ยืนยัน เลขอั้นใช้อัตราที่ลดลง
-  for (const item of bill.items) {
-    const rule = rules.get(item.prizeTypeId);
-    if (!rule) throw new ValidationError("ประเภทรางวัลในบิลถูกปิดใช้งานไปแล้ว");
-    const restriction = restrictions.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule));
-    const rate = restriction?.kind === "REDUCED_RATE" && restriction.payoutRate !== null
-      ? restriction.payoutRate
-      : rule.payoutRate;
-    await tx.billItem.update({
-      where: { id: item.id },
-      /* เขียน numberKey ซ้ำด้วยกฎจริง ณ วินาทีที่ยืนยัน เพราะบิลร่างอาจบันทึกไว้
-         ตอนประเภทรางวัลถูกปิดใช้ (draftNumberKey เก็บเลขเดิมไว้ก่อน) ยอดรับต่อเลข
-         นับเฉพาะบิลที่ยืนยันแล้ว คีย์ของบิลที่มีผลผูกพันจึงมาจากจุดนี้เสมอ */
-      data: { payoutRateSnapshot: toRateE4(rate), numberKey: normalizedNumber(item.number, rule.matchRule) },
-    });
-  }
-
-  const total = totalStake(draftItems);
-  const updated = await tx.bill.update({
-    where: { id: bill.id },
-    data: {
-      status: "CONFIRMED",
-      billNumber,
-      drawSequence,
-      sequencePeriod,
-      totalStake: toSatang(total),
-      confirmedAt,
-    },
-    select: { id: true, billNumber: true, drawSequence: true, sequencePeriod: true, status: true, totalStake: true },
-  });
-
-  await writeAudit(tx, {
-    organizationId: bill.organizationId,
-    actorId: actor.userId,
-    requestId: actor.requestId,
-    ipAddress: actor.ipAddress,
-    action: "CONFIRM",
-    entityType: "Bill",
-    entityId: bill.id,
-    before: { status: "DRAFT", billNumber: null },
-    after: { status: updated.status, billNumber: updated.billNumber, drawSequence: updated.drawSequence, sequencePeriod: updated.sequencePeriod },
-  });
-
-  return { billNumber, drawSequence, sequencePeriod, totalStake: total.toFixed(2) };
-}
-
 /** เลขลำดับในเลขบิลภายใน กว้างอย่างน้อย 4 หลัก เหมือน padStart ใน buildInternalBillNumber */
 function paddedSequenceSql(sequence: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`CASE WHEN length(CAST(${sequence} AS TEXT)) >= 4 THEN CAST(${sequence} AS TEXT)
@@ -1216,11 +1106,13 @@ function replaceItemsStatements(
   items: readonly DraftItem[],
   rules: ReadonlyMap<string, PrizeTypeRule>,
   now: Date,
+  /** id ของแต่ละรายการ เมื่อผู้เรียกต้องรู้ล่วงหน้า (placeSlip ใช้ในคำสั่งยืนยัน) */
+  ids?: readonly string[],
 ): BatchStatement[] {
   const rows = items.map((item, index) => {
     const rule = rules.get(item.prizeTypeId);
     return {
-      id: newToken(),
+      id: ids?.[index] ?? newToken(),
       prizeTypeId: item.prizeTypeId,
       number: item.number,
       numberKey: rule ? normalizedNumber(item.number, rule.matchRule) : item.number,
@@ -1261,10 +1153,39 @@ function replaceItemsStatements(
  *   7. จองยอดต่อเลข constraint number_usage_within_cap ปฏิเสธถ้าเกินเพดาน = ย้อนทั้งหมด
  *   8. AuditEvent
  */
+/**
+ * ขยับตัวนับเลขบิลของ Agent ในงวด ต่อจากเลขสูงสุดที่เคยออก ไม่ใช้เลขซ้ำ
+ * บิลเก่าที่ออกเลขรายเดือนยังอยู่ จึงเทียบกับ MAX(drawSequence) ของงวดด้วย
+ */
+function counterStatement(organizationId: string, agentId: string, drawId: string, now: Date): BatchStatement {
+  const counters = batchTable("agent_bill_counters");
+  return execute(Prisma.sql`
+    INSERT INTO ${counters} ("organizationId", "agentId", "period", "lastSequence", "updatedAt")
+    VALUES (
+      ${organizationId}, ${agentId}, ${billSequencePeriod(drawId)},
+      COALESCE((SELECT MAX(b."drawSequence") FROM ${batchTable("bills")} b
+                 WHERE b."organizationId" = ${organizationId} AND b."agentId" = ${agentId}
+                   AND b."drawId" = ${drawId} AND b."drawSequence" IS NOT NULL), 0) + 1,
+      ${now}
+    )
+    ON CONFLICT ("agentId", "period") DO UPDATE
+       SET "lastSequence" = CASE WHEN ${counters}."lastSequence" + 1 > excluded."lastSequence"
+                                 THEN ${counters}."lastSequence" + 1 ELSE excluded."lastSequence" END,
+           "updatedAt" = excluded."updatedAt"`);
+}
+
+const touchDrawStatement = (drawId: string) => execute(Prisma.sql`UPDATE ${batchTable("draws")} SET "status" = "status" WHERE "id" = ${drawId}`);
+
 function confirmStatements(
   actor: Actor,
   plan: ConfirmPlan,
-  options: { requireEvidence: boolean; token: string; now: Date },
+  options: {
+    requireEvidence: boolean;
+    token: string;
+    now: Date;
+    /** false เมื่อผู้เรียกแตะแถวงวดและขยับตัวนับเองแล้ว (placeSlip ใช้เลขร่วมหลายงวด) */
+    prepareSequence?: boolean;
+  },
 ): BatchStatement[] {
   const { bill, rules, reservations, total } = plan;
   const { token, now } = options;
@@ -1284,20 +1205,7 @@ function confirmStatements(
   });
 
   return [
-    execute(Prisma.sql`UPDATE ${batchTable("draws")} SET "status" = "status" WHERE "id" = ${bill.drawId}`),
-    execute(Prisma.sql`
-      INSERT INTO ${counters} ("organizationId", "agentId", "period", "lastSequence", "updatedAt")
-      VALUES (
-        ${bill.organizationId}, ${bill.agentId}, ${period},
-        COALESCE((SELECT MAX(b."drawSequence") FROM ${bills} b
-                   WHERE b."organizationId" = ${bill.organizationId} AND b."agentId" = ${bill.agentId}
-                     AND b."drawId" = ${bill.drawId} AND b."drawSequence" IS NOT NULL), 0) + 1,
-        ${now}
-      )
-      ON CONFLICT ("agentId", "period") DO UPDATE
-         SET "lastSequence" = CASE WHEN ${counters}."lastSequence" + 1 > excluded."lastSequence"
-                                   THEN ${counters}."lastSequence" + 1 ELSE excluded."lastSequence" END,
-             "updatedAt" = excluded."updatedAt"`),
+    ...(options.prepareSequence === false ? [] : [touchDrawStatement(bill.drawId), counterStatement(bill.organizationId, bill.agentId, bill.drawId, now)]),
     ...chunked(numberKeys, 2, (rows) => execute(Prisma.sql`
       WITH v (id, number_key) AS (VALUES ${Prisma.join(rows.map((row) => Prisma.sql`(${row.id}, ${row.numberKey})`), ", ")})
       UPDATE ${batchTable("bill_items")} AS bi SET "numberKey" = v.number_key
@@ -1427,7 +1335,9 @@ export async function placeSlip(
     return await placeSlipOnce(actor, input);
   } catch (error) {
     // สองคำขอเข้ามาพร้อมกัน: คำขอหลังรอ unique index จนคำขอแรก commit แล้วชน P2002
-    if (key && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    const duplicateKey = (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+      || (error instanceof BatchConstraintError && error.constraint === "bills_organizationId_submissionKey_drawId_key");
+    if (key && duplicateKey) {
       const existing = await findSubmittedSlip(actor, key);
       if (existing) return existing;
     }
@@ -1481,64 +1391,142 @@ async function placeSlipOnce(
     }
   }
 
-  // Agent ส่ง representativeUserId มาไม่ได้ resolveAgentId ปฏิเสธถ้าไม่ใช่ตัวเอง
-  const agentId = await resolveAgentId(actor, undefined, actor.role === "AGENT" ? undefined : input.representativeUserId);
+  return placeSlipBatch(actor, input, title, parts, false);
+}
 
-  return prisma.$transaction(async (tx) => {
-    const rules = await loadPrizeRules(tx, actor.organizationId);
-    const bills: PlacedSlip["bills"] = [];
-    const shared = { drawSequence: await reserveDrawSequence(tx, actor.organizationId, agentId, parts.map(([drawId]) => drawId)) };
+/**
+ * สร้างและยืนยันทุกส่วนของบิลใน batch เดียว (Phase 3)
+ *
+ * ลำดับคำสั่ง: สร้าง Agent อัตโนมัติ (ถ้าต้อง) → แตะแถวงวดทุกงวดเรียงตาม id (ลำดับล็อกเดียวกับ
+ * confirmBill จึงไม่ติดตายกัน) → ขยับตัวนับทุกงวด → ปรับตัวนับทุกงวดให้เท่ากันที่ค่าสูงสุด (เลขบิล
+ * เดียวกันทุกส่วน) → ต่อส่วน: สร้างบิลร่างพร้อมรายการและ audit แล้วยืนยันด้วยคำสั่งชุดเดียวกับ
+ * confirmBill ส่วนใดไม่ผ่าน (เลขเต็ม งวดปิด วงเงิน) ทั้งบิลย้อน ไม่มีบิลร่างค้าง
+ *
+ * ตรวจทุกอย่างล่วงหน้าด้วย planConfirmation บนบิลที่ประกอบในหน่วยความจำ เพื่อให้ข้อความ error
+ * เหมือนเดิม ตัวตัดสินจริงคือเงื่อนไขในคำสั่งยืนยันของแต่ละส่วน
+ */
+async function placeSlipBatch(
+  actor: Actor,
+  input: { submissionKey?: string; representativeUserId?: string },
+  title: string,
+  parts: [string, ItemInput[]][],
+  retry: boolean,
+): Promise<PlacedSlip> {
+  const now = new Date();
+  // Agent ส่ง representativeUserId มาไม่ได้ resolveAgent ปฏิเสธถ้าไม่ใช่ตัวเอง
+  const resolved = await resolveAgent(actor, undefined, actor.role === "AGENT" ? undefined : input.representativeUserId, now);
+  const agent = resolved.createdCode !== null
+    ? { id: resolved.agentId, code: resolved.createdCode, status: "ACTIVE", creditLimit: null, perNumberLimit: null }
+    : await prisma.agent.findFirstOrThrow({
+      where: { id: resolved.agentId, organizationId: actor.organizationId },
+      select: { id: true, code: true, status: true, creditLimit: true, perNumberLimit: true },
+    });
+  const rules = await loadPrizeRules(prisma, actor.organizationId);
+  const draws = await prisma.draw.findMany({
+    where: { id: { in: parts.map(([drawId]) => drawId) }, organizationId: actor.organizationId },
+    select: { id: true, status: true, cutoffAt: true, drawDate: true, lotteryType: true, numberCap: true },
+  });
+  const drawById = new Map(draws.map((draw) => [draw.id, draw]));
 
-    for (const [drawId, items] of parts) {
-      const parsed = parseItems(items, rules);
-      const created = await tx.bill.create({
-        data: {
-          organizationId: actor.organizationId,
-          agentId,
-          drawId,
-          title,
-          status: "DRAFT",
-          createdById: actor.userId,
-          totalStake: toSatang(totalStake(parsed)),
-          submissionKey: input.submissionKey ?? null,
-          // ใบหลักเป็น null ส่วนอื่นชี้ไปที่ใบหลัก หลักฐานแนบที่ใบหลักใบเดียว
-          slipId: bills[0]?.billId ?? null,
-        },
-        select: { id: true, title: true, agentId: true, drawId: true, slipId: true },
-      });
+  const firstBillId = newToken();
+  const planned = [];
+  for (const [index, [drawId, items]] of parts.entries()) {
+    const parsed = parseItems(items, rules);
+    const draw = drawById.get(drawId);
+    if (!draw) throw new NotFoundError("ไม่พบงวดที่เลือก");
+    const bill: ConfirmableBill = {
+      id: index === 0 ? firstBillId : newToken(),
+      organizationId: actor.organizationId,
+      agentId: resolved.agentId,
+      drawId,
+      status: "DRAFT",
+      writeToken: newToken(),
+      billNumber: null,
+      drawSequence: null,
+      sequencePeriod: null,
+      totalStake: toSatang(totalStake(parsed)),
+      items: parsed.map((item) => ({
+        id: newToken(),
+        prizeTypeId: item.prizeTypeId,
+        number: item.number,
+        stake: toSatang(item.stake),
+        packagePrice: toSatangOrNull(item.packagePrice),
+        quantity: item.quantity ?? 1,
+      })),
+      draw,
+      agent,
+    };
+    const prepared = await planConfirmation(prisma, actor, bill, { requireEvidence: false });
+    if (prepared.kind === "done") throw new Error("บิลที่กำลังสร้างถูกมองว่ายืนยันแล้ว");
+    planned.push({ bill, parsed, plan: prepared.plan, slipId: index === 0 ? null : firstBillId });
+  }
 
-      await tx.billItem.createMany({
-        data: parsed.map((item) => ({
-          organizationId: actor.organizationId,
-          billId: created.id,
-          prizeTypeId: item.prizeTypeId,
-          number: item.number,
-          numberKey: draftNumberKey(item, rules),
-          stake: toSatang(item.stake),
-          packagePrice: toSatangOrNull(item.packagePrice),
-          quantity: item.quantity,
-          payoutRateSnapshot: toRateE4(rateDecimal(rules.get(item.prizeTypeId)?.payoutRate ?? null)),
-        })),
-      });
-
-      await writeAudit(tx, {
+  const drawIds = [...new Set(parts.map(([drawId]) => drawId))].sort();
+  const periods = drawIds.map(billSequencePeriod);
+  const counters = batchTable("agent_bill_counters");
+  const statements: BatchStatement[] = [
+    ...resolved.statements,
+    ...drawIds.map(touchDrawStatement),
+    ...drawIds.map((drawId) => counterStatement(actor.organizationId, resolved.agentId, drawId, now)),
+    ...(periods.length > 1 ? [execute(Prisma.sql`
+      UPDATE ${counters}
+         SET "lastSequence" = (SELECT MAX(c."lastSequence") FROM ${counters} c
+                                WHERE c."agentId" = ${resolved.agentId} AND c."period" IN (${Prisma.join(periods)})),
+             "updatedAt" = ${now}
+       WHERE "agentId" = ${resolved.agentId} AND "period" IN (${Prisma.join(periods)})`)] : []),
+  ];
+  for (const [index, { bill, parsed, plan, slipId }] of planned.entries()) {
+    /* createdAt ต่างกันทีละมิลลิวินาทีตามลำดับส่วน findSubmittedSlip และหน้าจอถือว่าบิลที่สร้างก่อน
+       คือใบหลัก ถ้าเวลาเท่ากันลำดับจะไม่แน่นอน แล้วคำขอซ้ำอาจได้ใบหลักผิดใบ */
+    const createdAt = new Date(now.getTime() + index);
+    statements.push(
+      execute(Prisma.sql`
+        INSERT INTO ${batchTable("bills")}
+          ("id", "organizationId", "agentId", "drawId", "title", "status", "writeToken", "totalStake", "totalPayout",
+           "createdById", "submissionKey", "slipId", "createdAt", "updatedAt")
+        VALUES (${bill.id}, ${bill.organizationId}, ${bill.agentId}, ${bill.drawId}, ${title}, 'DRAFT', ${bill.writeToken},
+                CAST(${bill.totalStake} AS BIGINT), 0, ${actor.userId}, ${input.submissionKey ?? null}, ${slipId}, ${createdAt}, ${createdAt})`),
+      ...replaceItemsStatements(bill, parsed, rules, now, bill.items.map((item) => item.id)),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
         ipAddress: actor.ipAddress,
         action: "CREATE",
         entityType: "Bill",
-        entityId: created.id,
-        after: { ...created, itemCount: parsed.length, source: "BET_SLIP" },
-      });
+        entityId: bill.id,
+        after: { id: bill.id, title, agentId: bill.agentId, drawId: bill.drawId, slipId, itemCount: parsed.length, source: "BET_SLIP" },
+      }, now),
+      ...confirmStatements(actor, plan, { requireEvidence: false, token: newToken(), now, prepareSequence: false }),
+    );
+  }
 
-      // ทุกส่วนใช้เลขที่จองไว้ร่วมกัน และตัวนับของแต่ละงวดขยับตามเลขนั้น
-      const confirmed = await confirmInTx(tx, actor, created.id, { requireEvidence: false, shareSequence: shared });
-      bills.push({ billId: created.id, drawId, billNumber: confirmed.billNumber });
+  try {
+    await runBatch(statements);
+  } catch (error) {
+    if (error instanceof BatchGuardError) {
+      if (resolved.statements.length > 0 && !retry) return placeSlipBatch(actor, input, title, parts, true);
+      throw new ConflictError("งวดปิดรับหรือข้อมูลเปลี่ยนระหว่างบันทึกบิล กรุณาลองใหม่");
     }
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
+      for (const { plan } of planned) {
+        const rejected = await overCapError(plan, "บันทึกบิล");
+        if (rejected instanceof BillItemsRejectedError) throw rejected;
+      }
+      throw new ConflictError("เลขเต็มระหว่างบันทึกบิล กรุณาลองใหม่");
+    }
+    throw error;
+  }
 
-    return { slipId: bills.length > 1 ? bills[0]!.billId : null, drawSequence: shared.drawSequence, bills };
+  const saved = await prisma.bill.findMany({
+    where: { id: { in: planned.map(({ bill }) => bill.id) } },
+    select: { id: true, drawId: true, billNumber: true, drawSequence: true },
   });
+  const savedById = new Map(saved.map((bill) => [bill.id, bill]));
+  const bills = planned.map(({ bill }) => ({ billId: bill.id, drawId: bill.drawId, billNumber: savedById.get(bill.id)?.billNumber ?? "" }));
+  const drawSequence = savedById.get(firstBillId)?.drawSequence;
+  if (drawSequence === null || drawSequence === undefined) throw new Error("บันทึกบิลสำเร็จแต่อ่านเลขบิลไม่ได้");
+  return { slipId: bills.length > 1 ? firstBillId : null, drawSequence, bills };
 }
 
 export async function listBills(actor: Actor, filter: { drawId?: string; status?: BillStatus }) {
