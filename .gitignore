@@ -23,6 +23,7 @@ coverage/
 
 .qa/
 tmp/
+.migration-data/
 
 *.tsbuildinfo
 next-env.d.ts
