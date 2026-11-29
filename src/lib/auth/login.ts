@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/db";
 import { writeAudit } from "@/lib/audit";
-import { createSession, revokeAllSessionsForUser } from "./session";
+import { createSession } from "./session";
 import { hashPassword, validatePasswordStrength, verifyPassword } from "./password";
 import { ValidationError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
-import type { Role } from "@prisma/client";
+import { Prisma, type Role } from "@prisma/client";
+import { auditStatement, BatchGuardError, execute, guard, runBatch, table } from "@/lib/batch";
 
 export type LoginResult =
   | { ok: true; token: string; expiresAt: Date; mustChangePassword: boolean; role: Role }
@@ -131,23 +132,40 @@ export async function changePassword(input: {
 
   const newHash = await hashPassword(input.newPassword);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: user.id },
-      data: { passwordHash: newHash, mustChangePassword: false },
-    });
-    await writeAudit(tx, {
-      organizationId: user.organizationId,
-      actorId: user.id,
-      action: "UPDATE",
-      entityType: "User",
-      entityId: user.id,
-      reason: "เปลี่ยนรหัสผ่าน",
-      ipAddress: input.ipAddress,
-      requestId: input.requestId,
-    });
-  });
-
-  // ตัด session ทั้งหมดรวมถึงของตัวเอง ผู้ใช้ต้อง login ใหม่ด้วยรหัสผ่านใหม่
-  await revokeAllSessionsForUser(user.id);
+  const now = new Date();
+  const users = table("users");
+  /*
+   * batch เดียว (Phase 3): เขียนรหัสผ่าน audit และตัด session ทั้งหมดรวมถึงของตัวเองพร้อมกัน
+   * ผู้ใช้ต้อง login ใหม่ด้วยรหัสผ่านใหม่ เดิมตัด session หลัง commit ถ้าขั้นนั้นล้ม session เดิมยังใช้ได้
+   *
+   * users ไม่มี writeToken จึงจองแถวด้วย hash ที่อ่านมาและตรวจรหัสเดิมกับมัน ถ้าระหว่างนั้นรหัสผ่านถูกเปลี่ยน
+   * (อีกแท็บ หรือ Owner ตั้งให้ใหม่) รหัสเดิมที่ตรวจผ่านไม่ใช่รหัสปัจจุบันแล้ว การจองไม่สำเร็จและทั้งก้อนย้อน
+   * guard ตรวจว่าแถวมี hash ใหม่ของคำขอนี้ ซึ่งมี salt สุ่มจึงไม่ซ้ำกับคำขออื่น
+   */
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${users} SET "passwordHash" = ${newHash}, "mustChangePassword" = FALSE, "updatedAt" = ${now}
+         WHERE "id" = ${user.id} AND "passwordHash" = ${user.passwordHash}`),
+      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "passwordHash" = ${newHash})`),
+      auditStatement({
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "UPDATE",
+        entityType: "User",
+        entityId: user.id,
+        reason: "เปลี่ยนรหัสผ่าน",
+        ipAddress: input.ipAddress,
+        requestId: input.requestId,
+      }, now),
+      execute(Prisma.sql`
+        UPDATE ${table("sessions")} SET "revokedAt" = ${now} WHERE "userId" = ${user.id} AND "revokedAt" IS NULL`),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // คำขอซ้ำ (กดส่งสองครั้ง) ที่ชนะไปก่อนตั้งรหัสใหม่เดียวกันแล้ว ผลเป็นอย่างที่ขอ
+    const current = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { passwordHash: true } });
+    if (await verifyPassword(current.passwordHash, input.newPassword)) return;
+    throw new ValidationError("รหัสผ่านปัจจุบันไม่ถูกต้อง");
+  }
 }

@@ -1,10 +1,20 @@
-import type { AgentStatus, Role, UserStatus } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import type { AgentStatus } from "@prisma/client";
+import { Prisma, Role, UserStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { writeAudit } from "@/lib/audit";
+import {
+  auditStatement,
+  BatchGuardError,
+  chunked,
+  enumLiteral,
+  execute,
+  guard,
+  newToken,
+  runBatch,
+  table,
+  type BatchStatement,
+} from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
-import { hashPassword } from "@/lib/auth/password";
-import { revokeAllSessionsForUser } from "@/lib/auth/session";
+import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { parseDay, todayInBangkok } from "@/lib/draws/range";
 import { agentPromotionOf, promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
@@ -143,13 +153,105 @@ export async function nextAgentIdentity(
   return agentIdentityAfter(users.map((user) => user.login), agents.map((agent) => agent.code));
 }
 
+/** ข้อความทั้งหมดของ error รวม meta และ cause ที่ driver adapter ซ้อนไว้ */
+function errorText(error: unknown, depth = 0): string {
+  if (depth > 5 || error === null || error === undefined) return "";
+  if (typeof error !== "object") return String(error);
+  const record = error as { message?: unknown; cause?: unknown; meta?: unknown };
+  return [
+    typeof record.message === "string" ? record.message : "",
+    record.meta ? JSON.stringify(record.meta) : "",
+    errorText(record.cause, depth + 1),
+  ].join(" ");
+}
+
+/*
+ * ทำไมตรวจทั้งรหัส Prisma และข้อความ
+ *
+ * คำสั่ง raw ใน batch ไม่ได้ P2002/P2003 แบบ ORM แต่ได้ P2010 ที่มีรหัส Postgres (23505/23503)
+ * และชนิดของ driver adapter ซ้อนอยู่ใน meta ส่วน D1 (Phase 5) บอกเป็นข้อความของ SQLite
+ * จึงต้องรู้จักทุกรูปแบบ ไม่อย่างนั้นการลองเลข Agent ถัดไปและการซ่อนบัญชีแทนการลบจะไม่ทำงาน
+ */
 function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return true;
+  const text = errorText(error);
+  return text.includes("UniqueConstraintViolation") || text.includes("23505") || text.includes("UNIQUE constraint failed");
 }
 
 function isForeignKeyViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2003" || error.code === "P2014");
+  if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2003" || error.code === "P2014")) return true;
+  const text = errorText(error);
+  return text.includes("ForeignKeyConstraintViolation") || text.includes("23503") || text.includes("FOREIGN KEY constraint failed");
 }
+
+/**
+ * ตัด session ที่ค้างอยู่ทั้งหมดของผู้ใช้ ในรูปคำสั่งของ batch
+ *
+ * อยู่ในก้อนเดียวกับการเปลี่ยนรหัสผ่าน ระงับ หรือซ่อนบัญชี เดิมตัดหลัง transaction commit แล้ว
+ * ถ้าการตัดล้ม รหัสผ่านเปลี่ยนแล้วแต่ session เดิมยังใช้ได้ ตอนนี้สำเร็จหรือย้อนพร้อมกัน
+ */
+function revokeSessionsStatement(userId: string, now: Date): BatchStatement {
+  return execute(Prisma.sql`
+    UPDATE ${table("sessions")} SET "revokedAt" = ${now} WHERE "userId" = ${userId} AND "revokedAt" IS NULL`);
+}
+
+type AgentRowValues = {
+  code: string;
+  name: string;
+  commissionRate: bigint;
+  laoCommissionRate: bigint;
+  commissionPromotionStartsOn: Date | null;
+  commissionPromotionEndsOn: Date | null;
+  commissionPromotionThaiMinGross: bigint | null;
+  commissionPromotionLaoMinGross: bigint | null;
+  commissionPromotionThaiRate: bigint | null;
+  commissionPromotionLaoRate: bigint | null;
+  creditLimit: bigint | null;
+  perNumberLimit: bigint | null;
+  status: "ACTIVE" | "SUSPENDED";
+  userId: string;
+};
+
+const nullableBigInt = (value: bigint | null) => Prisma.sql`CAST(${value} AS BIGINT)`;
+const agentStatusLiteral = (status: "ACTIVE" | "SUSPENDED" | "CLOSED") =>
+  Prisma.raw(status === "ACTIVE" ? "'ACTIVE'" : status === "SUSPENDED" ? "'SUSPENDED'" : "'CLOSED'");
+
+/** สร้างแถว Agent ด้วย VALUES ทุกคอลัมน์ NOT NULL ที่ไม่มีค่าเริ่มต้นในฐานข้อมูลต้องใส่เอง */
+function insertAgentStatement(organizationId: string, id: string, values: AgentRowValues, now: Date): BatchStatement {
+  return execute(Prisma.sql`
+    INSERT INTO ${table("agents")}
+      ("id", "organizationId", "code", "name", "commissionRate", "laoCommissionRate", "commissionRateUpdatedAt",
+       "commissionPromotionStartsOn", "commissionPromotionEndsOn", "commissionPromotionThaiMinGross", "commissionPromotionLaoMinGross",
+       "commissionPromotionThaiRate", "commissionPromotionLaoRate", "creditLimit", "perNumberLimit", "status", "userId", "createdAt", "updatedAt")
+    VALUES (${id}, ${organizationId}, ${values.code}, ${values.name}, CAST(${values.commissionRate} AS BIGINT), CAST(${values.laoCommissionRate} AS BIGINT), ${now},
+            ${values.commissionPromotionStartsOn}, ${values.commissionPromotionEndsOn}, ${nullableBigInt(values.commissionPromotionThaiMinGross)},
+            ${nullableBigInt(values.commissionPromotionLaoMinGross)}, ${nullableBigInt(values.commissionPromotionThaiRate)},
+            ${nullableBigInt(values.commissionPromotionLaoRate)}, ${nullableBigInt(values.creditLimit)}, ${nullableBigInt(values.perNumberLimit)},
+            ${agentStatusLiteral(values.status)}, ${values.userId}, ${now}, ${now})`);
+}
+
+/** Agent ในรูปที่ audit เดิมบันทึก (ค่าที่เป็น BigInt แปลงเป็นข้อความเหมือนเดิม) */
+function agentAuditValue(id: string, values: AgentRowValues) {
+  const day = (value: Date | null) => value?.toISOString().slice(0, 10) ?? null;
+  return {
+    id,
+    code: values.code,
+    name: values.name,
+    status: values.status,
+    commissionRate: rateText(values.commissionRate),
+    laoCommissionRate: rateText(values.laoCommissionRate),
+    commissionPromotionStartsOn: day(values.commissionPromotionStartsOn),
+    commissionPromotionEndsOn: day(values.commissionPromotionEndsOn),
+    commissionPromotionThaiMinGross: values.commissionPromotionThaiMinGross?.toString() ?? null,
+    commissionPromotionLaoMinGross: values.commissionPromotionLaoMinGross?.toString() ?? null,
+    commissionPromotionThaiRate: values.commissionPromotionThaiRate?.toString() ?? null,
+    commissionPromotionLaoRate: values.commissionPromotionLaoRate?.toString() ?? null,
+    creditLimit: values.creditLimit?.toString() ?? null,
+    perNumberLimit: values.perNumberLimit?.toString() ?? null,
+  };
+}
+
+const sameDate = (a: Date | null, b: Date | null) => (a === null || b === null ? a === b : a.getTime() === b.getTime());
 
 /**
  * Owner สร้างบัญชี Admin หรือ Agent
@@ -187,62 +289,71 @@ export async function createManagedUser(
   const creditLimit = input.role === "AGENT" ? decimal(input.creditLimit, "วงเงินรวมต่องวด", true) : null;
   const perNumberLimit = input.role === "AGENT" ? decimal(input.perNumberLimit, "วงเงินต่อเลข", true) : null;
 
-  // สร้างพร้อมกันสองคนอาจได้เลขเดียวกัน — unique constraint จะกันไว้ แล้วลองเลขถัดไป
+  /*
+   * สร้างพร้อมกันสองคนอาจได้เลขเดียวกัน — unique constraint จะกันไว้ แล้วลองเลขถัดไป
+   *
+   * batch เดียว (Phase 3): เลขถัดไปอ่านก่อน batch (อ่านอย่างเดียว ใช้ตัดสินไม่ได้) ความถูกต้องอยู่ที่
+   * unique ของ (organizationId, login) และ (organizationId, code) ซึ่งตรวจตอนเขียนจริง ชนเมื่อไร
+   * ทั้งก้อนย้อน ไม่มีผู้ใช้ที่ไม่มี Agent หรือ audit ของบัญชีที่ไม่ได้สร้างค้างอยู่
+   */
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await prisma.$transaction(async (tx) => {
-        const identity = input.role === "AGENT" ? await nextAgentIdentity(actor.organizationId, tx) : null;
-        const login = identity?.login ?? adminLogin;
-        const user = await tx.user.create({
-          data: {
-            organizationId: actor.organizationId,
-            login,
-            displayName,
-            passwordHash,
-            role: input.role,
-            mustChangePassword: false,
-          },
-          select: { id: true, login: true, displayName: true, role: true, status: true },
-        });
-
-        await writeAudit(tx, {
+      const identity = input.role === "AGENT" ? await nextAgentIdentity(actor.organizationId) : null;
+      const login = identity?.login ?? adminLogin;
+      const now = new Date();
+      const userId = newToken();
+      const statements: BatchStatement[] = [
+        execute(Prisma.sql`
+          INSERT INTO ${table("users")}
+            ("id", "organizationId", "login", "displayName", "passwordHash", "role", "status", "mustChangePassword", "createdAt", "updatedAt")
+          VALUES (${userId}, ${actor.organizationId}, ${login}, ${displayName}, ${passwordHash}, ${enumLiteral(Role, input.role)},
+                  'ACTIVE', FALSE, ${now}, ${now})`),
+        auditStatement({
           organizationId: actor.organizationId,
           actorId: actor.userId,
           requestId: actor.requestId,
           ipAddress: actor.ipAddress,
           action: "CREATE",
           entityType: "User",
-          entityId: user.id,
-          after: { login: user.login, displayName: user.displayName, role: user.role, status: user.status },
-        });
+          entityId: userId,
+          after: { login, displayName, role: input.role, status: "ACTIVE" },
+        }, now),
+      ];
 
-        if (identity) {
-          const agent = await tx.agent.create({
-            data: {
-              organizationId: actor.organizationId,
-              code: identity.code,
-              name: displayName,
-              commissionRate: toRateE4(commissionRate!),
-              laoCommissionRate: toRateE4(laoCommissionRate!),
-              creditLimit: toSatangOrNull(creditLimit),
-              perNumberLimit: toSatangOrNull(perNumberLimit),
-              userId: user.id,
-            },
-            select: { id: true, code: true, name: true, status: true, userId: true },
-          });
-          await writeAudit(tx, {
+      if (identity) {
+        const agentId = newToken();
+        const values: AgentRowValues = {
+          code: identity.code,
+          name: displayName,
+          commissionRate: toRateE4(commissionRate!),
+          laoCommissionRate: toRateE4(laoCommissionRate!),
+          commissionPromotionStartsOn: null,
+          commissionPromotionEndsOn: null,
+          commissionPromotionThaiMinGross: null,
+          commissionPromotionLaoMinGross: null,
+          commissionPromotionThaiRate: null,
+          commissionPromotionLaoRate: null,
+          creditLimit: toSatangOrNull(creditLimit),
+          perNumberLimit: toSatangOrNull(perNumberLimit),
+          status: "ACTIVE",
+          userId,
+        };
+        statements.push(
+          insertAgentStatement(actor.organizationId, agentId, values, now),
+          auditStatement({
             organizationId: actor.organizationId,
             actorId: actor.userId,
             requestId: actor.requestId,
             ipAddress: actor.ipAddress,
             action: "CREATE",
             entityType: "Agent",
-            entityId: agent.id,
-            after: agent,
-          });
-        }
-        return { login, agentCode: identity?.code ?? null };
-      });
+            entityId: agentId,
+            after: { id: agentId, code: values.code, name: values.name, status: values.status, userId },
+          }, now),
+        );
+      }
+      await runBatch(statements);
+      return { login, agentCode: identity?.code ?? null };
     } catch (error) {
       if (input.role === "AGENT" && attempt < 3 && isUniqueViolation(error)) continue;
       if (isUniqueViolation(error)) throw new ConflictError("ชื่อผู้ใช้หรือรหัส Agent ถูกใช้แล้ว กรุณาลองอีกครั้ง");
@@ -262,12 +373,15 @@ async function findManageableUser(actor: Actor, userId: string) {
       role: true,
       status: true,
       mustChangePassword: true,
+      // ใช้เป็นเงื่อนไขจองแถวตอนเขียน: เขียนได้เฉพาะเมื่อแถวยังเป็นอย่างที่อ่านและบันทึกเป็น before
+      updatedAt: true,
       agent: {
         select: {
           id: true,
           code: true,
           name: true,
           status: true,
+          updatedAt: true,
           commissionRate: true,
           laoCommissionRate: true,
           commissionPromotionStartsOn: true,
@@ -352,94 +466,164 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
     } : null,
   };
 
+  // อ่านก่อน batch: ใช้หาเลข Agent ถัดไปเท่านั้น ความถูกต้องอยู่ที่ unique ของรหัส Agent ตอนเขียน
+  const identity = input.role === "AGENT" && !user.agent && !requestedAgentCode ? await nextAgentIdentity(actor.organizationId) : null;
+  /*
+   * agentValues เขียนลงฐานข้อมูลตรง ๆ จึงต้องเป็นหน่วยที่ฐานข้อมูลเก็บ
+   * คือจำนวนเต็มสตางค์และหน่วยหนึ่งในหมื่น ส่วนค่าที่ผู้ใช้กรอกเข้ามา
+   * เป็น Decimal หน่วยบาทและเปอร์เซ็นต์ตรง ๆ แปลงที่จุดเขียนจุดเดียว
+   */
+  const agentValues: AgentRowValues | null = input.role === "AGENT" ? {
+    code: requestedAgentCode || user.agent?.code || identity!.code,
+    name: agentName,
+    commissionRate: toRateE4(commissionRate!),
+    laoCommissionRate: toRateE4(laoCommissionRate!),
+    commissionPromotionStartsOn: promotion!.startsOn,
+    commissionPromotionEndsOn: promotion!.endsOn,
+    commissionPromotionThaiMinGross: toSatangOrNull(promotion!.thaiMinGross),
+    commissionPromotionLaoMinGross: toSatangOrNull(promotion!.laoMinGross),
+    commissionPromotionThaiRate: toRateE4OrNull(promotion!.thaiRate),
+    commissionPromotionLaoRate: toRateE4OrNull(promotion!.laoRate),
+    creditLimit: toSatangOrNull(creditLimit),
+    perNumberLimit: toSatangOrNull(perNumberLimit),
+    status: input.status === "ACTIVE" ? "ACTIVE" : "SUSPENDED",
+    userId: user.id,
+  } : null;
+  const rateChanged = Boolean(user.agent && agentValues && (
+    !rateDecimal(user.agent.commissionRate).equals(commissionRate!) || !rateDecimal(user.agent.laoCommissionRate).equals(laoCommissionRate!)
+  ));
+  const revokeSessions = Boolean(passwordHash) || user.role !== input.role || user.status !== input.status;
+
+  /*
+   * batch เดียว (Phase 3)
+   *
+   * ตาราง users และ agents ไม่มี writeToken จึงจองแถวด้วย "updatedAt" ที่อ่านมา: เขียนได้เฉพาะเมื่อแถวยัง
+   * เป็นอย่างที่อ่านและบันทึกเป็น before ใน audit เดิมเขียนทับโดยไม่ตรวจ ถ้าระหว่างนั้นบัญชีถูกลบ (ซ่อน)
+   * การแก้ไขจะเปิดบัญชีที่ถูกซ่อนกลับเป็น ACTIVE ได้ จองแถวผู้ใช้เป็นคำสั่งแรกเพื่อให้คำขอที่แข่งกันรอกัน
+   * guard ตรวจผลของการจอง (แถวมี updatedAt ของเรา) ถ้าจองไม่ได้ทั้งก้อนย้อน
+   */
+  const now = new Date();
+  const users = table("users");
+  const agents = table("agents");
+  const statements: BatchStatement[] = [
+    execute(Prisma.sql`
+      UPDATE ${users} SET "displayName" = ${displayName}, "role" = ${enumLiteral(Role, input.role)}, "status" = ${enumLiteral(UserStatus, input.status)},
+             ${passwordHash ? Prisma.sql`"passwordHash" = ${passwordHash},` : Prisma.empty} "updatedAt" = ${now}
+       WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`),
+    guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "updatedAt" = ${now} AND "deletedAt" IS NULL)`),
+  ];
+
+  let agentAfter: Record<string, unknown> | null = null;
+  if (agentValues && user.agent) {
+    statements.push(
+      execute(Prisma.sql`
+        UPDATE ${agents} SET "code" = ${agentValues.code}, "name" = ${agentValues.name},
+               "commissionRate" = CAST(${agentValues.commissionRate} AS BIGINT), "laoCommissionRate" = CAST(${agentValues.laoCommissionRate} AS BIGINT),
+               ${rateChanged ? Prisma.sql`"commissionRateUpdatedAt" = ${now},` : Prisma.empty}
+               "commissionPromotionStartsOn" = ${agentValues.commissionPromotionStartsOn}, "commissionPromotionEndsOn" = ${agentValues.commissionPromotionEndsOn},
+               "commissionPromotionThaiMinGross" = ${nullableBigInt(agentValues.commissionPromotionThaiMinGross)},
+               "commissionPromotionLaoMinGross" = ${nullableBigInt(agentValues.commissionPromotionLaoMinGross)},
+               "commissionPromotionThaiRate" = ${nullableBigInt(agentValues.commissionPromotionThaiRate)},
+               "commissionPromotionLaoRate" = ${nullableBigInt(agentValues.commissionPromotionLaoRate)},
+               "creditLimit" = ${nullableBigInt(agentValues.creditLimit)}, "perNumberLimit" = ${nullableBigInt(agentValues.perNumberLimit)},
+               "status" = ${agentStatusLiteral(agentValues.status)}, "userId" = ${user.id}, "updatedAt" = ${now}
+         WHERE "id" = ${user.agent.id} AND "updatedAt" = ${user.agent.updatedAt}`),
+      guard("claimed:agents", Prisma.sql`EXISTS (SELECT 1 FROM ${agents} WHERE "id" = ${user.agent.id} AND "updatedAt" = ${now} AND "userId" = ${user.id})`),
+    );
+    agentAfter = agentAuditValue(user.agent.id, agentValues);
+  } else if (agentValues) {
+    // Agent ใหม่: unique ของ userId และ (organizationId, code) กันการสร้างซ้ำจากคำขอที่แข่งกัน
+    const agentId = newToken();
+    statements.push(insertAgentStatement(actor.organizationId, agentId, agentValues, now));
+    agentAfter = agentAuditValue(agentId, agentValues);
+  } else if (user.agent) {
+    // Agent -> Admin: ปิด Agent เดิมไว้เพื่อรักษาบิลและรายงานย้อนหลัง
+    statements.push(
+      execute(Prisma.sql`
+        UPDATE ${agents} SET "userId" = NULL, "status" = 'CLOSED', "updatedAt" = ${now}
+         WHERE "id" = ${user.agent.id} AND "updatedAt" = ${user.agent.updatedAt}`),
+      guard("claimed:agents", Prisma.sql`EXISTS (SELECT 1 FROM ${agents} WHERE "id" = ${user.agent.id} AND "updatedAt" = ${now} AND "status" = 'CLOSED')`),
+    );
+    agentAfter = { id: user.agent.id, code: user.agent.code, name: user.agent.name, status: "CLOSED" };
+  }
+
+  statements.push(auditStatement({
+    organizationId: actor.organizationId,
+    actorId: actor.userId,
+    requestId: actor.requestId,
+    ipAddress: actor.ipAddress,
+    action: "UPDATE",
+    entityType: "User",
+    entityId: user.id,
+    before,
+    after: {
+      // login แสดงเพื่อยืนยันว่าไม่เปลี่ยน แต่ไม่มีวันรับค่าจากฟอร์ม
+      login: user.login,
+      displayName,
+      role: input.role,
+      status: input.status,
+      mustChangePassword: user.mustChangePassword,
+      password: passwordHash ? "changed" : "unchanged",
+      agent: agentAfter,
+    },
+    reason: "Owner แก้ไขบัญชีผู้ใช้",
+  }, now));
+  if (revokeSessions) statements.push(revokeSessionsStatement(user.id, now));
+
   try {
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
-        data: {
-          displayName,
-          role: input.role,
-          status: input.status,
-          ...(passwordHash ? { passwordHash } : {}),
-        },
-      });
-
-      let agentAfter: Prisma.InputJsonObject | null = null;
-      if (input.role === "AGENT") {
-        const identity = user.agent || requestedAgentCode ? null : await nextAgentIdentity(actor.organizationId, tx);
-        const code = requestedAgentCode || user.agent?.code || identity!.code;
-        /*
-         * agentData เขียนลงฐานข้อมูลตรง ๆ จึงต้องเป็นหน่วยที่ฐานข้อมูลเก็บ
-         * คือจำนวนเต็มสตางค์และหน่วยหนึ่งในหมื่น ส่วนค่าที่ผู้ใช้กรอกเข้ามา
-         * เป็น Decimal หน่วยบาทและเปอร์เซ็นต์ตรง ๆ แปลงที่จุดเขียนจุดเดียว
-         */
-        const agentData = {
-          code,
-          name: agentName,
-          commissionRate: toRateE4(commissionRate!),
-          laoCommissionRate: toRateE4(laoCommissionRate!),
-          ...(user.agent && (
-            !rateDecimal(user.agent.commissionRate).equals(commissionRate!)
-            || !rateDecimal(user.agent.laoCommissionRate).equals(laoCommissionRate!)
-          ) ? { commissionRateUpdatedAt: new Date() } : {}),
-          commissionPromotionStartsOn: promotion!.startsOn,
-          commissionPromotionEndsOn: promotion!.endsOn,
-          commissionPromotionThaiMinGross: toSatangOrNull(promotion!.thaiMinGross),
-          commissionPromotionLaoMinGross: toSatangOrNull(promotion!.laoMinGross),
-          commissionPromotionThaiRate: toRateE4OrNull(promotion!.thaiRate),
-          commissionPromotionLaoRate: toRateE4OrNull(promotion!.laoRate),
-          creditLimit: toSatangOrNull(creditLimit),
-          perNumberLimit: toSatangOrNull(perNumberLimit),
-          status: input.status === "ACTIVE" ? "ACTIVE" as const : "SUSPENDED" as const,
-          userId: user.id,
-        };
-        if (user.agent) {
-          const updatedAgent = await tx.agent.update({ where: { id: user.agent.id }, data: agentData, select: { id: true, code: true, name: true, status: true, commissionRate: true, laoCommissionRate: true, commissionPromotionStartsOn: true, commissionPromotionEndsOn: true, commissionPromotionThaiMinGross: true, commissionPromotionLaoMinGross: true, commissionPromotionThaiRate: true, commissionPromotionLaoRate: true, creditLimit: true, perNumberLimit: true } });
-          agentAfter = { ...updatedAgent, commissionRate: rateText(updatedAgent.commissionRate), laoCommissionRate: rateText(updatedAgent.laoCommissionRate), commissionPromotionStartsOn: updatedAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: updatedAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: updatedAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: updatedAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: updatedAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: updatedAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: updatedAgent.creditLimit?.toString() ?? null, perNumberLimit: updatedAgent.perNumberLimit?.toString() ?? null };
-        } else {
-          const createdAgent = await tx.agent.create({ data: { organizationId: actor.organizationId, ...agentData }, select: { id: true, code: true, name: true, status: true, commissionRate: true, laoCommissionRate: true, commissionPromotionStartsOn: true, commissionPromotionEndsOn: true, commissionPromotionThaiMinGross: true, commissionPromotionLaoMinGross: true, commissionPromotionThaiRate: true, commissionPromotionLaoRate: true, creditLimit: true, perNumberLimit: true } });
-          agentAfter = { ...createdAgent, commissionRate: rateText(createdAgent.commissionRate), laoCommissionRate: rateText(createdAgent.laoCommissionRate), commissionPromotionStartsOn: createdAgent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionEndsOn: createdAgent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null, commissionPromotionThaiMinGross: createdAgent.commissionPromotionThaiMinGross?.toString() ?? null, commissionPromotionLaoMinGross: createdAgent.commissionPromotionLaoMinGross?.toString() ?? null, commissionPromotionThaiRate: createdAgent.commissionPromotionThaiRate?.toString() ?? null, commissionPromotionLaoRate: createdAgent.commissionPromotionLaoRate?.toString() ?? null, creditLimit: createdAgent.creditLimit?.toString() ?? null, perNumberLimit: createdAgent.perNumberLimit?.toString() ?? null };
-        }
-      } else if (user.agent) {
-        const closedAgent = await tx.agent.update({
-          where: { id: user.agent.id },
-          data: { userId: null, status: "CLOSED" },
-          select: { id: true, code: true, name: true, status: true },
-        });
-        agentAfter = closedAgent;
-      }
-
-      await writeAudit(tx, {
-        organizationId: actor.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: "UPDATE",
-        entityType: "User",
-        entityId: user.id,
-        before,
-        after: {
-          // login แสดงเพื่อยืนยันว่าไม่เปลี่ยน แต่ไม่มีวันรับค่าจากฟอร์ม
-          login: user.login,
-          displayName,
-          role: input.role,
-          status: input.status,
-          mustChangePassword: user.mustChangePassword,
-          password: passwordHash ? "changed" : "unchanged",
-          agent: agentAfter,
-        },
-        reason: "Owner แก้ไขบัญชีผู้ใช้",
-      });
-    });
+    await runBatch(statements);
   } catch (error) {
     if (isUniqueViolation(error)) throw new ConflictError("รหัส Agent นี้ถูกใช้แล้ว");
-    throw error;
-  }
-
-  if (passwordHash || user.role !== input.role || user.status !== input.status) {
-    await revokeAllSessionsForUser(user.id);
+    if (!(error instanceof BatchGuardError)) throw error;
+    // จองไม่ได้: อ่านใหม่เพื่อบอกเหตุผล ถ้าบัญชีเป็นอย่างที่ขออยู่แล้ว (กดส่งซ้ำ) ถือว่าสำเร็จ
+    if (await managedUserMatches(actor, user.id, { displayName, role: input.role, status: input.status, password, agentValues, autoCode: Boolean(identity) })) {
+      return { login: user.login };
+    }
+    const current = await prisma.user.findFirst({ where: { id: user.id, organizationId: actor.organizationId, deletedAt: null }, select: { id: true } });
+    if (!current) throw new NotFoundError("ไม่พบบัญชีผู้ใช้");
+    throw new ConflictError("บัญชีนี้ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
   }
   return { login: user.login };
+}
+
+/** บัญชีตอนนี้ตรงกับที่คำขอแก้ไขต้องการแล้วหรือไม่ (ใช้ตัดสินคำขอซ้ำหลัง batch ถูกย้อน) */
+async function managedUserMatches(
+  actor: Actor,
+  userId: string,
+  wanted: {
+    displayName: string;
+    role: ManagedRole;
+    status: UserStatus;
+    password: string;
+    agentValues: AgentRowValues | null;
+    /** รหัส Agent มาจากเลขถัดไปอัตโนมัติ คำขอที่ชนะอาจได้เลขอื่น จึงไม่เทียบรหัส */
+    autoCode: boolean;
+  },
+): Promise<boolean> {
+  const current = await prisma.user.findFirst({
+    where: { id: userId, organizationId: actor.organizationId, deletedAt: null },
+    select: { displayName: true, role: true, status: true, passwordHash: true, agent: true },
+  });
+  if (!current) return false;
+  if (current.displayName !== wanted.displayName || current.role !== wanted.role || current.status !== wanted.status) return false;
+  if (wanted.password && !(await verifyPassword(current.passwordHash, wanted.password))) return false;
+  const want = wanted.agentValues;
+  if (!want) return current.agent === null;
+  const agent = current.agent;
+  if (!agent) return false;
+  return (wanted.autoCode || agent.code === want.code)
+    && agent.name === want.name
+    && agent.status === want.status
+    && agent.commissionRate === want.commissionRate
+    && agent.laoCommissionRate === want.laoCommissionRate
+    && sameDate(agent.commissionPromotionStartsOn, want.commissionPromotionStartsOn)
+    && sameDate(agent.commissionPromotionEndsOn, want.commissionPromotionEndsOn)
+    && agent.commissionPromotionThaiMinGross === want.commissionPromotionThaiMinGross
+    && agent.commissionPromotionLaoMinGross === want.commissionPromotionLaoMinGross
+    && agent.commissionPromotionThaiRate === want.commissionPromotionThaiRate
+    && agent.commissionPromotionLaoRate === want.commissionPromotionLaoRate
+    && agent.creditLimit === want.creditLimit
+    && agent.perNumberLimit === want.perNumberLimit;
 }
 
 /**
@@ -456,23 +640,57 @@ export async function setManagedUserPassword(actor: Actor, userId: string, passw
   if (user.id === actor.userId) throw new ForbiddenError("เปลี่ยนรหัสผ่านของตัวเองได้ที่หน้าเปลี่ยนรหัสผ่าน");
 
   const passwordHash = await hashPassword(password);
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: user.id }, data: { passwordHash, mustChangePassword: false } });
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "UPDATE",
-      entityType: "User",
-      entityId: user.id,
-      // ไม่บันทึกรหัสผ่านลง Audit
-      after: { password: "changed" },
-      reason: "Owner ตั้งรหัสผ่านใหม่",
+  const now = new Date();
+  const users = table("users");
+  /*
+   * batch เดียว (Phase 3): เขียนรหัสผ่าน audit และตัด session พร้อมกัน
+   *
+   * เงื่อนไขที่อ่านมาตรวจซ้ำใน SQL ตอนเขียน: บัญชียังไม่ถูกลบ (ซ่อน) และไม่ใช่ Owner ไม่อย่างนั้นบัญชีที่ถูก
+   * ซ่อนระหว่างนั้นจะได้รหัสผ่านใหม่ guard ตรวจว่าแถวมี hash ของคำขอนี้ ซึ่งมี salt สุ่มจึงไม่ซ้ำกับคำขออื่น
+   */
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${users} SET "passwordHash" = ${passwordHash}, "mustChangePassword" = FALSE, "updatedAt" = ${now}
+         WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "role" <> 'OWNER'`),
+      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "passwordHash" = ${passwordHash})`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "UPDATE",
+        entityType: "User",
+        entityId: user.id,
+        // ไม่บันทึกรหัสผ่านลง Audit
+        after: { password: "changed" },
+        reason: "Owner ตั้งรหัสผ่านใหม่",
+      }, now),
+      revokeSessionsStatement(user.id, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.user.findFirst({
+      where: { id: user.id, organizationId: actor.organizationId, deletedAt: null },
+      select: { passwordHash: true },
     });
-  });
-  await revokeAllSessionsForUser(user.id);
+    if (!current) throw new NotFoundError("ไม่พบบัญชีผู้ใช้");
+    // คำขอซ้ำที่แข่งกันตั้งรหัสเดียวกันไปแล้ว ผลเป็นอย่างที่ขอ
+    if (await verifyPassword(current.passwordHash, password)) return { login: user.login };
+    throw new ConflictError("บัญชีนี้ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
   return { login: user.login };
+}
+
+/** การลบถูกย้อนเพราะจองแถวไม่ได้: ถ้าบัญชีถูกลบไปแล้ว (คำขอซ้ำ) คืนผลนั้นแทน error */
+async function previousDeletion(actor: Actor, userId: string): Promise<{ mode: "erased" | "hidden" }> {
+  const current = await prisma.user.findFirst({
+    where: { id: userId, organizationId: actor.organizationId },
+    select: { deletedAt: true },
+  });
+  if (!current) return { mode: "erased" };
+  if (current.deletedAt) return { mode: "hidden" };
+  throw new ConflictError("บัญชีนี้ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
 }
 
 /**
@@ -492,12 +710,25 @@ export async function deleteManagedUser(actor: Actor, userId: string): Promise<{
     status: user.status,
     agentCode: user.agent?.code ?? null,
   };
+  const users = table("users");
+  const agents = table("agents");
+  /*
+   * จองแถวผู้ใช้ด้วย UPDATE เป็นคำสั่งแรกของทั้งสอง batch (ไม่ใช่แค่ตรวจว่ามีอยู่) เพราะ UPDATE ล็อกแถว
+   * คำขอลบพร้อมกันคำขอถัดไปจะรอ แล้วพบว่าบัญชีถูกลบหรือซ่อนไปแล้ว การจองไม่สำเร็จและ batch ย้อน
+   * ไม่มี audit การลบซ้ำ เงื่อนไข "updatedAt" ที่อ่านมาทำให้ before ใน audit ตรงกับแถวที่ลบจริง
+   */
+  const claim = (now: Date) => execute(Prisma.sql`
+    UPDATE ${users} SET "updatedAt" = ${now}
+     WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`);
 
+  const eraseAt = new Date();
   try {
-    await prisma.$transaction(async (tx) => {
-      if (user.agent) await tx.agent.delete({ where: { id: user.agent.id } });
-      await tx.user.delete({ where: { id: user.id } });
-      await writeAudit(tx, {
+    await runBatch([
+      claim(eraseAt),
+      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "updatedAt" = ${eraseAt} AND "deletedAt" IS NULL)`),
+      ...(user.agent ? [execute(Prisma.sql`DELETE FROM ${agents} WHERE "id" = ${user.agent.id} AND "userId" = ${user.id}`)] : []),
+      execute(Prisma.sql`DELETE FROM ${users} WHERE "id" = ${user.id}`),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
@@ -507,30 +738,41 @@ export async function deleteManagedUser(actor: Actor, userId: string): Promise<{
         entityId: user.id,
         before,
         after: { deleted: "erased" },
-      });
-    });
+      }, eraseAt),
+    ]);
     return { mode: "erased" };
   } catch (error) {
-    // มีข้อมูลอื่นอ้างถึงบัญชีนี้ (บิล ผลรางวัล Audit ฯลฯ) จึงซ่อนแทนการลบจริง
+    if (error instanceof BatchGuardError) return previousDeletion(actor, user.id);
+    // มีข้อมูลอื่นอ้างถึงบัญชีนี้ (บิล ผลรางวัล ฯลฯ) ทั้ง batch ย้อน จึงซ่อนแทนการลบจริง
     if (!isForeignKeyViolation(error)) throw error;
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: user.id }, data: { status: "SUSPENDED", deletedAt: new Date() } });
-    if (user.agent) await tx.agent.update({ where: { id: user.agent.id }, data: { status: "CLOSED" } });
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "DELETE",
-      entityType: "User",
-      entityId: user.id,
-      before,
-      after: { deleted: "hidden", status: "SUSPENDED" },
-    });
-  });
-  await revokeAllSessionsForUser(user.id);
+  const hideAt = new Date();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${users} SET "status" = 'SUSPENDED', "deletedAt" = ${hideAt}, "updatedAt" = ${hideAt}
+         WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`),
+      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "deletedAt" = ${hideAt})`),
+      ...(user.agent ? [execute(Prisma.sql`
+        UPDATE ${agents} SET "status" = 'CLOSED', "updatedAt" = ${hideAt} WHERE "id" = ${user.agent.id}`)] : []),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "DELETE",
+        entityType: "User",
+        entityId: user.id,
+        before,
+        after: { deleted: "hidden", status: "SUSPENDED" },
+      }, hideAt),
+      revokeSessionsStatement(user.id, hideAt),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    return previousDeletion(actor, user.id);
+  }
   return { mode: "hidden" };
 }
 
@@ -550,29 +792,47 @@ export async function setManagedUserStatus(actor: Actor, userId: string, status:
   }
   if (user.status === status) throw new ConflictError("บัญชีอยู่ในสถานะนี้แล้ว");
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: user.id }, data: { status } });
-    if (user.agent) {
-      await tx.agent.update({
-        where: { id: user.agent.id },
-        data: { status: status === "ACTIVE" ? "ACTIVE" : "SUSPENDED" },
-      });
-    }
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: status === "ACTIVE" ? "REACTIVATE" : "SUSPEND",
-      entityType: "User",
-      entityId: user.id,
-      before: { status: user.status },
-      after: { status },
-      reason: trimmedReason,
+  const now = new Date();
+  const users = table("users");
+  /*
+   * batch เดียว (Phase 3): จองแถวด้วยสถานะที่อ่านมา เปลี่ยนสถานะได้ครั้งเดียวต่อการเปลี่ยนจริง
+   * คำขอระงับพร้อมกันสองครั้งจึงได้ audit SUSPEND รายการเดียว และบัญชีที่ถูกซ่อนระหว่างนั้นไม่ถูกเปิดกลับ
+   */
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${users} SET "status" = ${enumLiteral(UserStatus, status)}, "updatedAt" = ${now}
+         WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL
+           AND "status" = ${enumLiteral(UserStatus, user.status)} AND "role" <> 'OWNER'`),
+      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "status" = ${enumLiteral(UserStatus, status)} AND "updatedAt" = ${now})`),
+      ...(user.agent ? [execute(Prisma.sql`
+        UPDATE ${table("agents")} SET "status" = ${agentStatusLiteral(status === "ACTIVE" ? "ACTIVE" : "SUSPENDED")}, "updatedAt" = ${now}
+         WHERE "id" = ${user.agent.id} AND "userId" = ${user.id}`)] : []),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: status === "ACTIVE" ? "REACTIVATE" : "SUSPEND",
+        entityType: "User",
+        entityId: user.id,
+        before: { status: user.status },
+        after: { status },
+        reason: trimmedReason,
+      }, now),
+      ...(status === "SUSPENDED" ? [revokeSessionsStatement(user.id, now)] : []),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.user.findFirst({
+      where: { id: user.id, organizationId: actor.organizationId, deletedAt: null },
+      select: { status: true },
     });
-  });
-
-  if (status === "SUSPENDED") await revokeAllSessionsForUser(user.id);
+    if (!current) throw new NotFoundError("ไม่พบบัญชีผู้ใช้");
+    // คำขอซ้ำที่แข่งกันเปลี่ยนเป็นสถานะเดียวกันไปแล้ว ผลเป็นอย่างที่ขอ
+    if (current.status === status) return;
+    throw new ConflictError("บัญชีนี้ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
 }
 
 /** ข้อมูลโปรโมชั่นของ Agent หนึ่งคนสำหรับหน้าจัดการโปรโมชั่น */
@@ -663,6 +923,8 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
     select: {
       id: true,
       code: true,
+      // เงื่อนไขจองแถวตอนเขียน ดูคำอธิบายของ batch ด้านล่าง
+      updatedAt: true,
       commissionPromotionStartsOn: true,
       commissionPromotionEndsOn: true,
       commissionPromotionThaiMinGross: true,
@@ -695,31 +957,69 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
   });
 
   /*
-   * เขียนทั้งชุดใน transaction เดียว
+   * เขียนทั้งชุดใน batch เดียว (Phase 3)
    *
    * การตั้งแคมเปญที่สำเร็จครึ่งเดียวแย่กว่าไม่สำเร็จเลย เพราะ Agent บางคน
    * ได้เรตพิเศษและบางคนไม่ได้ โดยไม่มีใครรู้ว่าใครอยู่ฝั่งไหน
+   *
+   * agents ไม่มี writeToken จึงจองแต่ละแถวด้วย "updatedAt" ที่อ่านมาและสถานะที่ยังไม่ปิด
+   * (เดิมเขียนทับทุก id โดยไม่ตรวจซ้ำ Agent ที่ถูกปิดระหว่างนั้นยังได้โปรฯ และ before ใน audit อาจไม่ตรง)
+   * guard นับว่าทุกแถวที่อ่านมาถูกจองครบ ขาดแม้แถวเดียวทั้งก้อนย้อน คำสั่งจองมาก่อนเพื่อล็อกแถวที่แข่งกัน
    */
-  await prisma.$transaction(async (tx) => {
-    await tx.agent.updateMany({
-      where: { organizationId: actor.organizationId, id: { in: targets.map((row) => row.id) } },
-      data: promotionFieldsForDb(fields),
+  const now = new Date();
+  const agents = table("agents");
+  const db = promotionFieldsForDb(fields);
+  const claims = chunked(targets, 2, (rows) => execute(Prisma.sql`
+    UPDATE ${agents} SET
+           "commissionPromotionStartsOn" = ${db.commissionPromotionStartsOn}, "commissionPromotionEndsOn" = ${db.commissionPromotionEndsOn},
+           "commissionPromotionThaiMinGross" = ${nullableBigInt(db.commissionPromotionThaiMinGross)},
+           "commissionPromotionLaoMinGross" = ${nullableBigInt(db.commissionPromotionLaoMinGross)},
+           "commissionPromotionThaiRate" = ${nullableBigInt(db.commissionPromotionThaiRate)},
+           "commissionPromotionLaoRate" = ${nullableBigInt(db.commissionPromotionLaoRate)}, "updatedAt" = ${now}
+     WHERE "organizationId" = ${actor.organizationId} AND "status" <> 'CLOSED'
+       AND (${Prisma.join(rows.map((row) => Prisma.sql`("id" = ${row.id} AND "updatedAt" = ${row.updatedAt})`), " OR ")})`), 8);
+  const guards = chunked(targets, 1, (rows) => guard("claimed:agents", Prisma.sql`
+    (SELECT COUNT(*) FROM ${agents} WHERE "id" IN (${Prisma.join(rows.map((row) => row.id))}) AND "updatedAt" = ${now})
+      = CAST(${rows.length} AS INTEGER)`), 2);
+  const audits = targets.map((target) => auditStatement({
+    organizationId: actor.organizationId,
+    actorId: actor.userId,
+    requestId: actor.requestId,
+    ipAddress: actor.ipAddress,
+    action: "UPDATE",
+    entityType: "Agent",
+    entityId: target.id,
+    before: snapshot(target),
+    after: snapshot(db),
+    reason,
+  }, now));
+
+  try {
+    await runBatch([...claims, ...guards, ...audits]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // คำขอซ้ำที่แข่งกันเขียนชุดเดียวกันไปแล้ว: ทุกคนที่อ่านมามีโปรฯ ตามที่ขอและยังไม่ถูกปิด ถือว่าสำเร็จ
+    const current = await prisma.agent.findMany({
+      where: { ...orgScope(actor), id: { in: targets.map((row) => row.id) }, status: { not: "CLOSED" } },
+      select: {
+        commissionPromotionStartsOn: true,
+        commissionPromotionEndsOn: true,
+        commissionPromotionThaiMinGross: true,
+        commissionPromotionLaoMinGross: true,
+        commissionPromotionThaiRate: true,
+        commissionPromotionLaoRate: true,
+      },
     });
-    for (const target of targets) {
-      await writeAudit(tx, {
-        organizationId: actor.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: "UPDATE",
-        entityType: "Agent",
-        entityId: target.id,
-        before: snapshot(target),
-        after: snapshot(promotionFieldsForDb(fields)),
-        reason,
-      });
-    }
-  });
+    const applied = current.length === targets.length && current.every((row) =>
+      sameDate(row.commissionPromotionStartsOn, db.commissionPromotionStartsOn)
+      && sameDate(row.commissionPromotionEndsOn, db.commissionPromotionEndsOn)
+      && row.commissionPromotionThaiMinGross === db.commissionPromotionThaiMinGross
+      && row.commissionPromotionLaoMinGross === db.commissionPromotionLaoMinGross
+      && row.commissionPromotionThaiRate === db.commissionPromotionThaiRate
+      && row.commissionPromotionLaoRate === db.commissionPromotionLaoRate);
+    if (applied) return targets.length;
+    throw new ConflictError("ข้อมูล Agent ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
   return targets.length;
 }
 

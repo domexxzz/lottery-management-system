@@ -1,5 +1,7 @@
 import type { Actor } from "@/lib/auth/context";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { BatchGuardError, execute, guard, newToken, runBatch, table } from "@/lib/batch";
 import type { OwnerChatMessage } from "./schema";
 
 const HISTORY_LIMIT = 30;
@@ -93,7 +95,14 @@ export async function getOwnerConversationContext(
   }));
 }
 
-/** บันทึกเป็นคู่หลัง AI ตอบสำเร็จ เพื่อไม่ให้ประวัติมีคำถามที่ไม่มีคำตอบค้างอยู่ */
+/**
+ * บันทึกเป็นคู่หลัง AI ตอบสำเร็จ เพื่อไม่ให้ประวัติมีคำถามที่ไม่มีคำตอบค้างอยู่
+ *
+ * batch เดียว (Phase 3): ห้องใหม่สร้างพร้อมข้อความทั้งคู่ ห้องเดิมจองแถวห้องด้วย UPDATE ก่อน
+ * (UPDATE ล็อกแถว คำขอถามต่อในห้องเดียวกันพร้อมกันจึงรอกัน) แล้วคำนวณลำดับข้อความใน SQL ตอนเขียน
+ * ไม่ใช่จากค่าที่อ่านไว้ก่อน ไม่อย่างนั้นสองคำขอได้ลำดับเดียวกันแล้วชน unique ของ (conversationId, sequence)
+ * guard ตรวจว่าห้องยังเป็นของ Owner คนนี้ ถ้าห้องหายไประหว่างนั้นทั้งก้อนย้อนและคืน null เหมือนห้องที่ไม่พบ
+ */
 export async function saveOwnerChatExchange(
   actor: Actor,
   input: {
@@ -102,52 +111,57 @@ export async function saveOwnerChatExchange(
     assistantContent: string;
   },
 ): Promise<OwnerConversationSummary | null> {
-  return prisma.$transaction(async (tx) => {
-    if (input.conversationId) {
-      const existing = await tx.ownerChatConversation.findFirst({
-        where: {
-          id: input.conversationId,
-          organizationId: actor.organizationId,
-          ownerId: actor.userId,
-        },
-        select: { id: true },
-      });
-      if (!existing) return null;
+  const now = new Date();
+  const conversations = table("owner_chat_conversations");
+  const messages = table("owner_chat_messages");
 
-      const aggregate = await tx.ownerChatMessage.aggregate({
-        where: { conversationId: existing.id },
-        _max: { sequence: true },
-      });
-      const nextSequence = (aggregate._max.sequence ?? 0) + 1;
-
-      await tx.ownerChatMessage.createMany({
-        data: [
-          { conversationId: existing.id, role: "USER", content: input.userContent, sequence: nextSequence },
-          { conversationId: existing.id, role: "ASSISTANT", content: input.assistantContent, sequence: nextSequence + 1 },
-        ],
-      });
-      const updated = await tx.ownerChatConversation.update({
-        where: { id: existing.id },
-        data: { updatedAt: new Date() },
-        select: { id: true, title: true, updatedAt: true },
-      });
-      return summary(updated);
-    }
-
-    const created = await tx.ownerChatConversation.create({
-      data: {
+  if (input.conversationId) {
+    // อ่านก่อนเพื่อคืน null ทันทีและเอาชื่อห้องไปตอบ ความถูกต้องอยู่ที่เงื่อนไขใน batch
+    const existing = await prisma.ownerChatConversation.findFirst({
+      where: {
+        id: input.conversationId,
         organizationId: actor.organizationId,
         ownerId: actor.userId,
-        title: titleFrom(input.userContent),
-        messages: {
-          create: [
-            { role: "USER", content: input.userContent, sequence: 1 },
-            { role: "ASSISTANT", content: input.assistantContent, sequence: 2 },
-          ],
-        },
       },
-      select: { id: true, title: true, updatedAt: true },
+      select: { id: true, title: true },
     });
-    return summary(created);
-  });
+    if (!existing) return null;
+
+    const nextSequence = Prisma.sql`(SELECT COALESCE(MAX(m."sequence"), 0) + 1 FROM ${messages} m WHERE m."conversationId" = ${existing.id})`;
+    try {
+      await runBatch([
+        execute(Prisma.sql`
+          UPDATE ${conversations} SET "updatedAt" = ${now}
+           WHERE "id" = ${existing.id} AND "organizationId" = ${actor.organizationId} AND "ownerId" = ${actor.userId}`),
+        guard("claimed:owner_chat_conversations", Prisma.sql`EXISTS (
+          SELECT 1 FROM ${conversations}
+           WHERE "id" = ${existing.id} AND "organizationId" = ${actor.organizationId} AND "ownerId" = ${actor.userId})`),
+        execute(Prisma.sql`
+          INSERT INTO ${messages} ("id", "conversationId", "role", "content", "sequence", "createdAt")
+          VALUES (${newToken()}, ${existing.id}, 'USER', ${input.userContent}, ${nextSequence}, ${now})`),
+        execute(Prisma.sql`
+          INSERT INTO ${messages} ("id", "conversationId", "role", "content", "sequence", "createdAt")
+          VALUES (${newToken()}, ${existing.id}, 'ASSISTANT', ${input.assistantContent}, ${nextSequence}, ${now})`),
+      ]);
+    } catch (error) {
+      if (error instanceof BatchGuardError) return null;
+      throw error;
+    }
+    return summary({ id: existing.id, title: existing.title, updatedAt: now });
+  }
+
+  const id = newToken();
+  const title = titleFrom(input.userContent);
+  await runBatch([
+    execute(Prisma.sql`
+      INSERT INTO ${conversations} ("id", "organizationId", "ownerId", "title", "createdAt", "updatedAt")
+      VALUES (${id}, ${actor.organizationId}, ${actor.userId}, ${title}, ${now}, ${now})`),
+    execute(Prisma.sql`
+      INSERT INTO ${messages} ("id", "conversationId", "role", "content", "sequence", "createdAt")
+      VALUES (${newToken()}, ${id}, 'USER', ${input.userContent}, 1, ${now})`),
+    execute(Prisma.sql`
+      INSERT INTO ${messages} ("id", "conversationId", "role", "content", "sequence", "createdAt")
+      VALUES (${newToken()}, ${id}, 'ASSISTANT', ${input.assistantContent}, 2, ${now})`),
+  ]);
+  return summary({ id, title, updatedAt: now });
 }
