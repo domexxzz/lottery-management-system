@@ -229,6 +229,26 @@ export function jsonTextSql(parts: readonly (string | Prisma.Sql)[]): JsonTextSq
   return { jsonTextSql: Prisma.join(parts.map((part) => (typeof part === "string" ? Prisma.sql`${part}` : part)), " || ") };
 }
 
+/**
+ * ภาษา SQL ของฐานปลายทาง จุดเดียวที่สลับเมื่อขึ้น D1 (Phase 5) พร้อมกับ jsonValue และ runBatch
+ * ฟังก์ชันที่ต่างกันระหว่างสองฐานต้องผ่านตัวช่วยที่อ่านค่านี้ ห้ามเขียนตรงในโค้ดธุรกิจ
+ */
+export const SQL_DIALECT: "postgres" | "sqlite" = "postgres";
+
+/**
+ * อาร์เรย์ JSON ของ id จากคิวรี (เช่น บิลที่ถูกปิดพร้อมกันทั้งงวด) ใช้ใน audit ระดับงวด
+ *
+ * id ในระบบเป็น cuid/UUID ไม่มีเครื่องหมายคำพูดหรือ backslash จึงต่อเป็น JSON ได้ตรง ๆ
+ * Postgres ใช้ string_agg ส่วน SQLite ใช้ group_concat ไม่ระบุลำดับ เพราะ SQLite รุ่นเก่าไม่รองรับ ORDER BY ใน group_concat
+ */
+export function idListJsonSql(column: Prisma.Sql, fromWhere: Prisma.Sql): Prisma.Sql {
+  const separator = '","';
+  const aggregate = SQL_DIALECT === "postgres"
+    ? Prisma.sql`string_agg(${column}, ${separator})`
+    : Prisma.sql`group_concat(${column}, ${separator})`;
+  return Prisma.sql`CASE WHEN EXISTS (SELECT 1 ${fromWhere}) THEN ${'["'} || (SELECT ${aggregate} ${fromWhere}) || ${'"]'} ELSE ${"[]"} END`;
+}
+
 /** ข้อความใน JSON string โดยไม่มีเครื่องหมายคำพูดหัวท้าย ใช้ต่อกับส่วนที่มาจาก SQL */
 export function jsonEscape(value: string): string {
   return JSON.stringify(value).slice(1, -1);

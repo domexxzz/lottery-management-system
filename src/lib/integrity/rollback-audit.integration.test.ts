@@ -887,20 +887,40 @@ describe("B. ความครบถ้วนของ AuditEvent", () => {
   });
 
   /*
-   * ข้อกำหนดตามตัวอักษร: audit ล่าสุดของบิลแต่ละใบที่มี after.status ต้องเท่ากับสถานะปัจจุบัน
-   * ไม่จริง เพราะ lockDraw เปลี่ยนบิล CONFIRMED → LOCKED และ calculateSettlement เปลี่ยน LOCKED → SETTLED
-   * ด้วย updateMany ทั้งงวด แล้วเขียน audit ระดับงวดรายการเดียว (เก็บแค่จำนวน) ไม่มี audit ระดับบิล
-   * ผู้ตรวจที่เปิดประวัติของบิลหนึ่งใบจึงเห็นสถานะค้างที่ CONFIRMED ทั้งที่บิลถูกตัดสินผลไปแล้ว
+   * ข้อกำหนด: ประวัติของบิลแต่ละใบอธิบายสถานะปัจจุบันได้
+   * lockDraw (CONFIRMED → LOCKED, DRAFT → CANCELLED) และ calculateSettlement (LOCKED → SETTLED) เปลี่ยนบิลทั้งงวด
+   * ใน batch เดียวและเขียน audit ระดับงวดรายการเดียว ไม่มี audit รายบิล (ตัดสินใจไว้: ไม่เขียนรายบิลเพราะงวดหนึ่งมีหลายพันบิล)
+   * audit ระดับงวดจึงต้องระบุ id ของบิลที่เปลี่ยน (lockedBillIds / cancelledBillIds / settledBillIds)
+   * สถานะล่าสุดของบิล = เหตุการณ์ล่าสุดที่อ้างถึงบิลนั้น ทั้ง audit ของบิลเองและ audit ระดับงวดที่มี id บิลอยู่ในรายการ
    */
-  test.fails("[พบปัญหา] 4b. audit ล่าสุดของบิลที่มี after.status ตรงกับสถานะปัจจุบันของบิล", async () => {
+  test("4b. audit ล่าสุดที่อ้างถึงบิล (รายบิลหรือรายการ id ใน audit ระดับงวด) ตรงกับสถานะปัจจุบันของบิล", async () => {
     const { bills } = await runLifecycle();
+    const draw = f.draw;
+    const drawAudits = await prisma.auditEvent.findMany({ where: { entityType: "Draw", entityId: draw.id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+    const lockAudit = drawAudits.find((audit) => audit.action === "LOCK");
+    expect((lockAudit?.after as Record<string, unknown> | undefined)?.lockedBillIds).toBeInstanceOf(Array);
+    const settleAudit = drawAudits.find((audit) => (audit.after as Record<string, unknown> | null)?.status === "SETTLED");
+    expect((settleAudit?.after as Record<string, unknown> | undefined)?.settledBillIds).toBeInstanceOf(Array);
+
     const mismatches: string[] = [];
     for (const billId of Object.values(bills)) {
-      const audits = await prisma.auditEvent.findMany({ where: { entityType: "Bill", entityId: billId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
-      const last = audits.find((audit) => typeof (audit.after as Record<string, unknown> | null)?.status === "string");
+      const events: { createdAt: Date; id: string; status: string }[] = [];
+      const billAudits = await prisma.auditEvent.findMany({ where: { entityType: "Bill", entityId: billId } });
+      for (const audit of billAudits) {
+        const status = (audit.after as Record<string, unknown> | null)?.status;
+        if (typeof status === "string") events.push({ createdAt: audit.createdAt, id: audit.id, status });
+      }
+      for (const audit of drawAudits) {
+        const after = (audit.after ?? {}) as Record<string, unknown>;
+        const listed = (key: string) => Array.isArray(after[key]) && (after[key] as unknown[]).includes(billId);
+        if (listed("lockedBillIds")) events.push({ createdAt: audit.createdAt, id: audit.id, status: "LOCKED" });
+        if (listed("cancelledBillIds")) events.push({ createdAt: audit.createdAt, id: audit.id, status: "CANCELLED" });
+        if (listed("settledBillIds")) events.push({ createdAt: audit.createdAt, id: audit.id, status: "SETTLED" });
+      }
+      events.sort((x, y) => x.createdAt.getTime() - y.createdAt.getTime() || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+      const recorded = events.at(-1)?.status;
       const bill = await prisma.bill.findUniqueOrThrow({ where: { id: billId } });
-      const recorded = last ? (last.after as Record<string, unknown>).status : undefined;
-      if (recorded !== undefined && recorded !== bill.status) mismatches.push(`${billId}: audit=${String(recorded)} จริง=${bill.status}`);
+      if (recorded !== bill.status) mismatches.push(`${billId}: audit=${String(recorded)} จริง=${bill.status}`);
     }
     expect(mismatches).toEqual([]);
   });

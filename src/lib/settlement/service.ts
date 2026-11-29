@@ -7,6 +7,8 @@ import {
   execute,
   guard,
   guardClaimed,
+  idListJsonSql,
+  jsonTextSql,
   newToken,
   runBatch,
   table,
@@ -464,7 +466,12 @@ function settlementStatements(actor: Actor, plan: Awaited<ReturnType<typeof plan
       entityType: "Draw",
       entityId: draw.id,
       before: { status: draw.status },
-      after: { status: "SETTLED", agents: previews.length, totalNet: sumMoney(previews.map((preview) => preview.net)).toFixed(2) },
+      // id ของบิลที่เปลี่ยนเป็น SETTLED แบบกลุ่ม ประวัติของบิลแต่ละใบจึงอธิบายได้จาก audit ระดับงวด
+      after: jsonTextSql([
+        `${JSON.stringify({ status: "SETTLED", agents: previews.length, totalNet: sumMoney(previews.map((preview) => preview.net)).toFixed(2) }).slice(0, -1)},"settledBillIds":`,
+        idListJsonSql(Prisma.sql`"id"`, Prisma.sql`FROM ${table("bills")} WHERE "drawId" = ${draw.id} AND "status" = 'SETTLED'`),
+        "}",
+      ]),
       reason: "คำนวณ Settlement",
     }, now),
   ];

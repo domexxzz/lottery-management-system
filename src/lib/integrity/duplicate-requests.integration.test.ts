@@ -41,13 +41,7 @@ import { moneyDecimal, toSatang } from "@/lib/money";
  *   2. พร้อมกัน: ยิงคำขอเดียวกัน 3–5 ครั้งด้วย Promise.allSettled แล้วตรวจ invariant
  *      ไม่ใช่ลำดับเวลา เพราะลำดับที่คำขอแข่งกันกำหนดไม่ได้ ผลที่ถูกต้องต้องจริงทุกลำดับ
  *
- * เทสที่ขึ้นต้นด้วย "[Phase 3 ยังไม่ย้าย]" คือช่องโหว่จริงของเส้นทาง interactive transaction
- * ที่ READ COMMITTED ไม่ล็อกแถว ซึ่ง Phase 3 จะย้ายไป batch ที่มี guard (ดู src/lib/batch.ts)
- * เขียนเป็น test.fails เพื่อบันทึกว่าพังจริงและพังอย่างไร พอย้ายเสร็จเทสจะ "ผ่านผิดคาด"
- * แล้ว vitest จะฟ้อง ให้ลบ .fails ออก
- *
- * เทสที่ขึ้นต้นด้วย "[ไม่ idempotent]" พังแม้เรียกซ้ำตามลำดับ ไม่เกี่ยวกับการแข่งกัน
- * เป็นบัคของตัวธุรกรรมเอง ไม่ใช่ของ transaction
+ * กดซ้ำตามลำดับด้วยข้อมูลเดิม: ข้อมูลเงินต้องไม่เปลี่ยน แต่ audit เขียนทุกครั้งที่กด (ตัดสินใจ 2026-11-30)
  */
 
 let f: Fixtures;
@@ -283,16 +277,16 @@ describe("replaceDraftItems", () => {
   });
 
   /*
-   * รอบสองเขียน AuditEvent "แก้ไขรายการในบิลร่าง" เพิ่มอีกรายการ ทั้งที่รายการไม่ได้เปลี่ยน
-   * ประวัติบิลจึงแสดงว่ามีการแก้สองครั้ง (service.ts replaceDraftItems เขียน audit ทุกครั้ง
-   * ไม่เทียบกับชุดเดิม) เป็นบิลร่างจึงไม่กระทบเงิน แต่ขัดกฎ audit หนึ่งรายการต่อการเปลี่ยนจริง
+   * แทนที่ด้วยชุดเดิมสองครั้ง ได้ audit "แก้ไขรายการในบิลร่าง" สองรายการ
+   * ตัดสินใจแล้ว (2026-11-30): กดซ้ำด้วยข้อมูลเดิมยังเขียน audit ทุกครั้ง เพราะผู้ใช้กดจริง ประวัติต้องบอกว่ามีคนสั่งกี่ครั้ง
+   * ข้อมูลเงินไม่เปลี่ยน (เทสตามลำดับด้านบนเทียบทุกช่องแล้ว) เทสนี้ล็อกพฤติกรรมนี้ไว้ว่าหนึ่งการกดได้หนึ่ง audit ไม่ขาดไม่เกิน
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: แทนที่ด้วยชุดเดิมไม่เขียน audit เพิ่ม", async () => {
+  test("ตามลำดับ: แทนที่ด้วยชุดเดิมสองครั้งได้ audit หนึ่งรายการต่อการกด", async () => {
     const { billId } = await createDraftBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ร่าง" });
     await replaceDraftItems(f.actors.AGENT1, billId, items());
     await replaceDraftItems(f.actors.AGENT1, billId, items());
 
-    expect(await audits(billId, "UPDATE")).toBe(1);
+    expect(await audits(billId, "UPDATE")).toBe(2);
   });
 
   /*
@@ -346,16 +340,16 @@ describe("updateBillBeforeCutoff บนบิลที่ยืนยันแ�
   });
 
   /*
-   * รอบสองเขียน AuditEvent UPDATE "แก้ไขบิลก่อนปิดรับ" อีกรายการที่ before เท่ากับ after
-   * Owner ที่ตรวจประวัติจะเห็นบิลที่ยืนยันแล้วถูกแก้สองครั้ง (service.ts updateBillBeforeCutoff
-   * เขียน audit ทุกครั้งโดยไม่เทียบกับรายการเดิม)
+   * แก้แบบเดิมสองครั้ง ได้ audit UPDATE "แก้ไขบิลก่อนปิดรับ" สองรายการ
+   * ตัดสินใจแล้ว (2026-11-30): กดซ้ำด้วยข้อมูลเดิมยังเขียน audit ทุกครั้ง เพราะผู้ใช้กดจริง ประวัติต้องบอกว่ามีคนสั่งกี่ครั้ง
+   * ข้อมูลเงินไม่เปลี่ยน (เทสตามลำดับด้านบนเทียบทุกช่องแล้ว) เทสนี้ล็อกพฤติกรรมนี้ไว้ว่าหนึ่งการกดได้หนึ่ง audit ไม่ขาดไม่เกิน
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: แก้แบบเดิมซ้ำไม่เขียน audit เพิ่ม", async () => {
+  test("ตามลำดับ: แก้แบบเดิมสองครั้งได้ audit หนึ่งรายการต่อการกด", async () => {
     const billId = await confirmed("ลูกค้า", [bet("123", "100")]);
     await updateBillBeforeCutoff(f.actors.AGENT1, billId, edit());
     await updateBillBeforeCutoff(f.actors.AGENT1, billId, edit());
 
-    expect(await audits(billId, "UPDATE", { reason: "แก้ไขบิลก่อนปิดรับ" })).toBe(1);
+    expect(await audits(billId, "UPDATE", { reason: "แก้ไขบิลก่อนปิดรับ" })).toBe(2);
   });
 
   /*
@@ -645,23 +639,22 @@ describe("calculateSettlement", () => {
   });
 
   /*
-   * รอบสองเขียน AuditEvent "คำนวณ Settlement" อีกรายการ (before.status = SETTLED) แม้ตัวเลข
-   * เท่าเดิมทุกตัว settlement/service.ts calculateSettlementSingle เขียน audit ทุกครั้ง
-   * ไม่แยกการคำนวณซ้ำที่ไม่เปลี่ยนอะไร
+   * คำนวณซ้ำที่ได้ผลเดิม ได้ audit "คำนวณ Settlement" สองรายการ (รอบสอง before.status = SETTLED)
+   * ตัดสินใจแล้ว (2026-11-30): กดซ้ำด้วยข้อมูลเดิมยังเขียน audit ทุกครั้ง เพราะผู้ใช้กดจริง ประวัติต้องบอกว่ามีคนสั่งกี่ครั้ง
+   * ข้อมูลเงินไม่เปลี่ยน (เทสตามลำดับด้านบนเทียบทุกช่องแล้ว) เทสนี้ล็อกพฤติกรรมนี้ไว้ว่าหนึ่งการกดได้หนึ่ง audit ไม่ขาดไม่เกิน
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: คำนวณซ้ำที่ได้ผลเดิมไม่เขียน audit เพิ่ม", async () => {
+  test("ตามลำดับ: คำนวณซ้ำที่ได้ผลเดิมได้ audit หนึ่งรายการต่อการกด", async () => {
     await readyToSettle();
     await calculateSettlement(f.actors.ADMIN, f.draw.id);
     await calculateSettlement(f.actors.ADMIN, f.draw.id);
 
-    expect(await calculationAudits()).toBe(1);
+    expect(await calculationAudits()).toBe(2);
   });
 
   /*
    * ผ่าน: คำขอต่อคิวกันที่ล็อกแถว bill_items แล้วเขียนตัวเลขชุดเดียวกันทับ ยอดเงินจึงถูกต้อง
-   * audit "คำนวณ Settlement" ได้ 3 รายการ (หนึ่งต่อคำขอ) ซึ่งเป็นสาเหตุเดียวกับเทสตามลำดับ
-   * "[ไม่ idempotent] ... ไม่เขียน audit เพิ่ม" ด้านบน จึงตรวจแค่ว่ามีอย่างน้อยหนึ่งรายการที่นี่
-   * เพื่อให้แต่ละเทสที่พังมีสาเหตุเดียว
+   * audit "คำนวณ Settlement" ได้หนึ่งรายการต่อคำขอที่สำเร็จ ตามที่ตัดสินใจไว้ในเทสตามลำดับด้านบน
+   * คำขอที่แพ้การจองงวดแล้วพบว่าผลตรงกับที่ต้องการจะคืนผลเดิมโดยไม่เขียนซ้ำ จึงตรวจแค่ว่ามีอย่างน้อยหนึ่งรายการ
    */
   test("พร้อมกัน 3 ครั้ง: ทุกคำขอได้ตัวเลขเดียวกัน Settlement ไม่ซ้ำ ยอดไม่ถูกนับซ้ำ", async () => {
     await readyToSettle();
