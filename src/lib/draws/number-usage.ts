@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { databaseSchema } from "@/lib/db";
 import { toSatang, type Satang } from "@/lib/money";
+import { chunked, execute, type BatchStatement } from "@/lib/batch";
 
 /**
  * ยอดรับสะสมต่อเลข — ตัวบังคับเพดานด้วยคำสั่ง SQL เดียว
@@ -151,26 +152,98 @@ export async function releaseNumbers(
   client: SqlClient,
   input: { drawId: string; reservations: readonly NumberReservation[] },
 ): Promise<void> {
-  const wanted = groupByKey(input.reservations);
-  if (wanted.length === 0) return;
+  for (const statement of releaseNumbersStatements(input, new Date())) await client.$executeRaw(statement.sql);
+}
 
-  const values = wanted.map((item) => Prisma.sql`(
+/** พารามิเตอร์ต่อแถวของ releaseSql (prizeTypeId, number, stake, itemCount) และพารามิเตอร์คงที่ (drawId, now) */
+const RELEASE_PARAMS_PER_ROW = 4;
+const RELEASE_FIXED_PARAMS = 2;
+
+function releaseSql(drawId: string, rows: readonly NumberReservation[], now: Date): Prisma.Sql {
+  const values = rows.map((item) => Prisma.sql`(
     ${item.prizeTypeId}, ${item.number}, CAST(${satangOf(item.stake)} AS BIGINT), CAST(${item.itemCount} AS INTEGER)
   )`);
-
   /* ตั้งชื่อคอลัมน์ของ VALUES ผ่าน CTE แทน AS v(a, b, ...) ที่ SQLite ไม่รับ
-     WITH ... UPDATE ... FROM ใช้ได้ทั้ง Postgres และ SQLite 3.33 ขึ้นไป (D1) */
-  await client.$executeRaw(Prisma.sql`
+     WITH ... UPDATE ... FROM ใช้ได้ทั้ง Postgres และ SQLite 3.33 ขึ้นไป (D1)
+
+     capStake: ปกติคงค่าเดิม แต่ถ้าแถวนี้ยอดเกินเพดานอยู่แล้วตั้งแต่ก่อนคืน (เพดานถูกลด
+     หลังรับยอดไป ซึ่งเกิดได้จริง) ยอดหลังคืนอาจยังเกิน constraint number_usage_within_cap
+     จะปฏิเสธการคืน แล้วการลบบิลจะล้ม ทั้งที่การคืนยอดต้องสำเร็จเสมอ จึงล้างร่องรอย
+     เพดานของแถวนั้นทิ้ง capStake เป็นแค่ร่องรอย ไม่ได้ใช้ตัดสิน การจองครั้งถัดไปเขียนใหม่ */
+  return Prisma.sql`
     WITH v (prize_type_id, num, stake, item_count) AS (VALUES ${Prisma.join(values, ", ")})
     UPDATE ${table("number_usage")} AS u
        SET "usedStake" = u."usedStake" - v.stake,
            "itemCount" = u."itemCount" - v.item_count,
-           "updatedAt" = ${new Date()}
+           "capStake" = CASE WHEN u."capStake" IS NOT NULL AND u."usedStake" - v.stake > u."capStake" THEN NULL ELSE u."capStake" END,
+           "updatedAt" = ${now}
       FROM v
-     WHERE u."drawId" = ${input.drawId}
+     WHERE u."drawId" = ${drawId}
        AND u."prizeTypeId" = v.prize_type_id
        AND u."number" = v.num
+  `;
+}
+
+/** คืนยอดในรูปคำสั่งของ batch แบ่งคำสั่งตามเพดานพารามิเตอร์ของ D1 */
+export function releaseNumbersStatements(
+  input: { drawId: string; reservations: readonly NumberReservation[] },
+  now: Date,
+): BatchStatement[] {
+  return chunked(groupByKey(input.reservations), RELEASE_PARAMS_PER_ROW, (rows) => execute(releaseSql(input.drawId, rows, now)), RELEASE_FIXED_PARAMS);
+}
+
+/** พารามิเตอร์ต่อแถวของ reserveSql */
+const RESERVE_PARAMS_PER_ROW = 8;
+
+/**
+ * จองยอดในรูปคำสั่งของ batch
+ *
+ * ต่างจาก reserveNumbers ตรงที่เขียนยอดแบบไม่มีเงื่อนไข แล้วให้ constraint
+ * number_usage_within_cap ปฏิเสธถ้าเกินเพดาน การปฏิเสธนั้นย้อนทั้ง batch จึงไม่มีทาง
+ * ที่บิลถูกยืนยันโดยจองเลขได้ไม่ครบ และไม่มีทางที่ยอดถูกจองโดยบิลไม่ถูกยืนยัน
+ *
+ * ทั้งเส้นทาง INSERT (เลขใหม่) และ UPDATE (เลขที่มีคนแทงแล้ว) ถูกตรวจด้วย constraint
+ * เดียวกัน จึงไม่ต้องคัดเลขที่ยอดเดียวก็เกินเพดานออกก่อนแบบ reserveNumbers
+ */
+export function reserveNumbersStatements(
+  input: { organizationId: string; drawId: string; reservations: readonly NumberReservation[] },
+  now: Date,
+): BatchStatement[] {
+  return chunked(groupByKey(input.reservations), RESERVE_PARAMS_PER_ROW, (rows) => {
+    const values = rows.map((item) => Prisma.sql`(
+      ${input.organizationId}, ${input.drawId}, ${item.prizeTypeId}, ${item.number},
+      CAST(${satangOf(item.stake)} AS BIGINT), CAST(${item.itemCount} AS INTEGER),
+      CAST(${item.cap === null ? null : satangOf(item.cap)} AS BIGINT), ${now}
+    )`);
+    return execute(Prisma.sql`
+      INSERT INTO ${table("number_usage")}
+        ("organizationId", "drawId", "prizeTypeId", "number", "usedStake", "itemCount", "capStake", "updatedAt")
+      VALUES ${Prisma.join(values, ", ")}
+      ON CONFLICT ("drawId", "prizeTypeId", "number") DO UPDATE
+         SET "usedStake" = ${table("number_usage")}."usedStake" + excluded."usedStake",
+             "itemCount" = ${table("number_usage")}."itemCount" + excluded."itemCount",
+             "capStake"  = excluded."capStake",
+             "updatedAt" = excluded."updatedAt"
+    `);
+  });
+}
+
+/**
+ * เลขที่จะเกินเพดานถ้าจองตอนนี้ ใช้หลัง batch ถูกปฏิเสธด้วย number_usage_within_cap
+ * เพื่อบอกผู้ใช้ว่าเลขไหนเต็ม เป็นการอ่านเพื่อข้อความเท่านั้น ไม่ได้ใช้ตัดสิน
+ */
+export async function numbersOverCap(
+  client: Pick<Prisma.TransactionClient, "$queryRaw">,
+  input: { drawId: string; reservations: readonly NumberReservation[] },
+): Promise<NumberReservation[]> {
+  const wanted = groupByKey(input.reservations).filter((item) => item.cap !== null);
+  if (wanted.length === 0) return [];
+  const rows = await client.$queryRaw<{ prizeTypeId: string; number: string; usedStake: bigint }[]>(Prisma.sql`
+    SELECT "prizeTypeId", "number", "usedStake" FROM ${table("number_usage")}
+     WHERE "drawId" = ${input.drawId} AND "prizeTypeId" IN (${Prisma.join([...new Set(wanted.map((item) => item.prizeTypeId))])})
   `);
+  const used = new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, row.usedStake]));
+  return wanted.filter((item) => (used.get(`${item.prizeTypeId}:${item.number}`) ?? 0n) + satangOf(item.stake) > satangOf(item.cap!));
 }
 
 export type UsageDrift = {

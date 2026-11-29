@@ -1,0 +1,227 @@
+import { AuditAction, Prisma } from "@prisma/client";
+import { databaseSchema, prisma } from "@/lib/db";
+
+/**
+ * เขียนหลายคำสั่งแบบอะตอมโดยไม่ใช้ interactive transaction (Phase 3)
+ *
+ * ทำไม
+ *   Cloudflare D1 ไม่มี transaction ที่อ่านค่าแล้วตัดสินใจกลางทางได้ มีแค่ batch ของ
+ *   คำสั่งที่กำหนดไว้ล่วงหน้า ซึ่งอะตอมทั้งก้อน: คำสั่งไหนล้ม ทั้ง batch ย้อน
+ *   Prisma $transaction(async (tx) => ...) บน D1 adapter ไม่เป็น transaction จริง
+ *   แต่รันทีละคำสั่งเงียบ ๆ (HANDOFF กฎข้อ 2) จึงห้ามใช้กับงานเงิน
+ *
+ * รูปแบบของทุกธุรกรรมที่ย้ายมาใช้ไฟล์นี้
+ *   1. อ่านและตรวจล่วงหน้า (ไม่อยู่ใน transaction) เพื่อให้ข้อความ error อ่านรู้เรื่อง
+ *      ผลการอ่านนี้ "ใช้ตัดสินความถูกต้องไม่ได้" เพราะเปลี่ยนได้ก่อน batch จะรัน
+ *   2. batch เดียว ซึ่งทุกเงื่อนไขที่ความถูกต้องขึ้นกับมันอยู่ใน SQL ของ batch เอง:
+ *      - คำสั่ง "จอง" แถวหลักแบบมีเงื่อนไข (UPDATE ... WHERE status = ... AND writeToken = ...)
+ *        แล้วเขียนโทเคนสุ่มใหม่ลงแถวนั้น
+ *      - guard ตามหลังทันที ถ้าแถวไม่มีโทเคนของเรา (จองไม่สำเร็จ) ทั้ง batch ย้อน
+ *      - เงื่อนไขอื่นที่อ่านมาตรวจ (วงเงิน เลขปิด อัตราจ่าย) ถูกตรวจหรือคำนวณใหม่ใน SQL
+ *      - เพดานต่อเลขบังคับด้วย CHECK constraint ของ number_usage
+ *   3. ถ้า batch ถูกย้อน อ่านสถานะใหม่เพื่อบอกเหตุผล หรือคืนผลเดิมถ้าเป็นคำขอซ้ำ
+ *
+ * บน Postgres ใช้ $transaction แบบ array ซึ่งเป็น transaction จริงที่ไม่มีการอ่าน
+ * กลางทาง (ความหมายเดียวกับ D1 batch) ตอนขึ้น D1 (Phase 5) เปลี่ยนเฉพาะ runBatch
+ * ให้เรียก env.DB.batch() ส่วนผู้เรียกไม่ต้องแก้
+ *
+ * ข้อควรรู้เรื่อง READ COMMITTED ของ Postgres: แต่ละคำสั่งใน batch เห็นข้อมูลที่
+ * commit แล้ว ณ ตอนเริ่มคำสั่งนั้น ไม่ใช่ตอนเริ่ม batch ถ้าคำสั่งแรกล็อกแถวที่แข่งกัน
+ * (UPDATE แถวนั้น) คำขอที่มาทีหลังจะรอจนคำขอแรก commit แล้วคำสั่งถัดไปของมันจะเห็น
+ * ผลของคำขอแรก ลำดับคำสั่งจึงสำคัญ ส่วน D1 รัน batch ทีละก้อนทั้งฐานข้อมูลอยู่แล้ว
+ */
+
+export type BatchStatement = {
+  /** "query" คืนแถว (ใช้กับ RETURNING) "execute" คืนจำนวนแถวที่ถูกเขียน */
+  kind: "query" | "execute";
+  sql: Prisma.Sql;
+};
+
+/**
+ * เพดานพารามิเตอร์ต่อคำสั่งที่ใช้แบ่งคำสั่งยาว
+ *
+ * D1 จำกัดจำนวน bound parameter ต่อคำสั่ง (เอกสาร limits ของ D1 ระบุ 100 ยืนยันอีกครั้ง
+ * ตอน Phase 5) ตั้งต่ำกว่าเผื่อพารามิเตอร์ที่ไม่ใช่ข้อมูลรายแถว การแบ่งไม่ทำให้เสีย
+ * ความเป็นอะตอม เพราะทุกส่วนอยู่ใน batch เดียวกัน
+ */
+export const MAX_PARAMS_PER_STATEMENT = 90;
+
+export class BatchGuardError extends Error {
+  constructor(cause: unknown) {
+    super("เงื่อนไขของการเขียนไม่เป็นจริงแล้ว ข้อมูลถูกแก้ไขพร้อมกัน", { cause });
+    this.name = "BatchGuardError";
+  }
+}
+
+/** constraint ที่รู้จักชื่อ ทำให้ผู้เรียกแยกได้ว่าการเขียนถูกปฏิเสธเพราะอะไร */
+export class BatchConstraintError extends Error {
+  constructor(readonly constraint: string, cause: unknown) {
+    super(`ถูกปฏิเสธโดย ${constraint}`, { cause });
+    this.name = "BatchConstraintError";
+  }
+}
+
+const KNOWN_CONSTRAINTS = ["number_usage_within_cap"] as const;
+export type KnownConstraint = (typeof KNOWN_CONSTRAINTS)[number];
+
+/** ข้อความทั้งหมดของ error รวม cause และ meta ที่ adapter ซ้อนไว้ */
+function errorText(error: unknown, depth = 0): string {
+  if (depth > 5 || error === null || error === undefined) return "";
+  if (typeof error !== "object") return String(error);
+  const record = error as { message?: unknown; cause?: unknown; meta?: unknown };
+  return [
+    typeof record.message === "string" ? record.message : "",
+    record.meta ? JSON.stringify(record.meta) : "",
+    errorText(record.cause, depth + 1),
+  ].join(" ");
+}
+
+function classify(error: unknown): Error {
+  const text = errorText(error);
+  if (text.includes("batch_guards_never")) return new BatchGuardError(error);
+  const constraint = KNOWN_CONSTRAINTS.find((name) => text.includes(name));
+  if (constraint) return new BatchConstraintError(constraint, error);
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/** รันทุกคำสั่งแบบอะตอม คืนผลของแต่ละคำสั่งตามลำดับ */
+export async function runBatch(statements: readonly BatchStatement[]): Promise<unknown[]> {
+  if (statements.length === 0) return [];
+  try {
+    return await prisma.$transaction(
+      statements.map((statement) => (statement.kind === "query" ? prisma.$queryRaw(statement.sql) : prisma.$executeRaw(statement.sql))),
+    );
+  } catch (error) {
+    throw classify(error);
+  }
+}
+
+/** ชื่อตารางพร้อม schema เพราะ raw SQL ไม่ได้ schema จาก adapter (ดู db.ts) */
+export function table(name: string): Prisma.Sql {
+  if (!/^[a-z_]+$/.test(name)) throw new Error(`ชื่อตารางไม่ถูกต้อง: ${name}`);
+  return Prisma.raw(`"${databaseSchema().replace(/[^A-Za-z0-9_]/g, "")}"."${name}"`);
+}
+
+export const execute = (sql: Prisma.Sql): BatchStatement => ({ kind: "execute", sql });
+export const query = (sql: Prisma.Sql): BatchStatement => ({ kind: "query", sql });
+
+/**
+ * ยกเลิกทั้ง batch ถ้าเงื่อนไขไม่เป็นจริง ณ จุดนี้ของ batch
+ *
+ * name ใช้ตอนอ่าน log ของ Postgres เท่านั้น SQLite ไม่บอกค่าในแถวที่ล้ม
+ * ผู้เรียกจึงต้องอ่านสถานะใหม่เพื่อบอกเหตุผล ไม่ใช่พึ่ง name
+ */
+export function guard(name: string, condition: Prisma.Sql): BatchStatement {
+  return execute(Prisma.sql`INSERT INTO ${table("batch_guards")} ("name") SELECT ${name} WHERE NOT (${condition})`);
+}
+
+/** guard มาตรฐานหลังคำสั่งจอง: แถวต้องมีโทเคนของ batch นี้ */
+export function guardClaimed(tableName: string, id: string, token: string): BatchStatement {
+  return guard(
+    `claimed:${tableName}`,
+    Prisma.sql`EXISTS (SELECT 1 FROM ${table(tableName)} WHERE "id" = ${id} AND "writeToken" = ${token})`,
+  );
+}
+
+/** โทเคนสุ่มสำหรับการเขียนหนึ่งครั้ง และ id ของแถวที่สร้างด้วย raw SQL */
+export function newToken(): string {
+  return globalThis.crypto.randomUUID();
+}
+
+/**
+ * ค่า enum ในรูป literal ของ SQL
+ *
+ * พารามิเตอร์ข้อความใส่ลงคอลัมน์ enum ของ Postgres ตรง ๆ ไม่ได้ (ชนิดไม่ตรง) แต่
+ * literal ได้ และ SQLite เก็บเป็นข้อความเหมือนกัน รับเฉพาะค่าที่อยู่ใน enum จริง
+ */
+export function enumLiteral<T extends string>(allowed: Record<string, T>, value: T): Prisma.Sql {
+  if (!Object.values(allowed).includes(value) || !/^[A-Z_]+$/.test(value)) {
+    throw new Error(`ค่า enum ไม่ถูกต้อง: ${value}`);
+  }
+  return Prisma.raw(`'${value}'`);
+}
+
+/**
+ * แบ่งแถวเป็นหลายคำสั่งให้แต่ละคำสั่งไม่เกินเพดานพารามิเตอร์
+ * paramsPerRow ต้องนับให้ตรงกับที่ build ใช้จริง
+ */
+export function chunked<T>(
+  rows: readonly T[],
+  paramsPerRow: number,
+  build: (rows: readonly T[]) => BatchStatement,
+  fixedParams = 0,
+): BatchStatement[] {
+  const size = Math.max(1, Math.floor((MAX_PARAMS_PER_STATEMENT - fixedParams) / paramsPerRow));
+  const statements: BatchStatement[] = [];
+  for (let start = 0; start < rows.length; start += size) statements.push(build(rows.slice(start, start + size)));
+  return statements;
+}
+
+/**
+ * แปลงค่าเป็นข้อความ JSON สำหรับ AuditEvent
+ *
+ * ปฏิเสธ bigint แทนการแปลงเอง เพราะคอลัมน์เงินเป็นสตางค์ ถ้าแปลงเป็นตัวเลขเงียบ ๆ
+ * audit จะบันทึกสตางค์ในที่ที่คนอ่านเข้าใจว่าเป็นบาท ผู้เรียกต้องแปลงเป็นข้อความบาทเอง
+ */
+export function auditJson(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  return JSON.stringify(value, (key, item: unknown) => {
+    if (typeof item === "bigint") {
+      throw new Error(`audit field "${key}" เป็น bigint ต้องแปลงหน่วยเป็นข้อความก่อน (เช่น moneyText)`);
+    }
+    return item;
+  });
+}
+
+/** คอลัมน์ JSON: Postgres ต้อง CAST เป็น JSONB ส่วน SQLite เก็บข้อความตรง ๆ (Phase 5) */
+function jsonValue(text: string | null | Prisma.Sql): Prisma.Sql {
+  if (text === null) return Prisma.sql`NULL`;
+  return Prisma.sql`CAST(${text} AS JSONB)`;
+}
+
+/**
+ * ข้อความ JSON ที่บางส่วนคำนวณใน SQL เช่นเลขบิลที่ได้จากตัวนับใน batch เดียวกัน
+ *
+ * ส่วนที่มาจาก TS ถูก escape ด้วย JSON.stringify ส่วนที่มาจาก SQL ต้องเป็นตัวเลขหรือ
+ * ข้อความที่รู้ว่าไม่มีอักขระพิเศษเท่านั้น ผู้เรียกรับผิดชอบเรื่องนี้
+ */
+export type JsonTextSql = { readonly jsonTextSql: Prisma.Sql };
+
+export function jsonTextSql(parts: readonly (string | Prisma.Sql)[]): JsonTextSql {
+  return { jsonTextSql: Prisma.join(parts.map((part) => (typeof part === "string" ? Prisma.sql`${part}` : part)), " || ") };
+}
+
+/** ข้อความใน JSON string โดยไม่มีเครื่องหมายคำพูดหัวท้าย ใช้ต่อกับส่วนที่มาจาก SQL */
+export function jsonEscape(value: string): string {
+  return JSON.stringify(value).slice(1, -1);
+}
+
+export type AuditRow = {
+  organizationId: string;
+  actorId: string | null;
+  action: AuditAction;
+  entityType: string;
+  entityId: string;
+  before?: unknown;
+  /** ค่า หรือข้อความ JSON ที่ประกอบใน SQL (jsonTextSql) */
+  after?: unknown;
+  reason?: string | undefined;
+  requestId?: string | undefined;
+  ipAddress?: string | undefined;
+};
+
+function isJsonTextSql(value: unknown): value is JsonTextSql {
+  return typeof value === "object" && value !== null && "jsonTextSql" in value;
+}
+
+/** AuditEvent ในรูปคำสั่งของ batch อยู่ในก้อนเดียวกับการเปลี่ยนแปลงที่บันทึก */
+export function auditStatement(input: AuditRow, at: Date): BatchStatement {
+  return execute(Prisma.sql`
+    INSERT INTO ${table("audit_events")}
+      ("id", "organizationId", "actorId", "action", "entityType", "entityId", "before", "after", "reason", "requestId", "ipAddress", "createdAt")
+    VALUES (
+      ${newToken()}, ${input.organizationId}, ${input.actorId}, ${enumLiteral(AuditAction, input.action)},
+      ${input.entityType}, ${input.entityId}, ${jsonValue(auditJson(input.before))}, ${jsonValue(isJsonTextSql(input.after) ? input.after.jsonTextSql : auditJson(input.after))},
+      ${input.reason ?? null}, ${input.requestId ?? null}, ${input.ipAddress ?? null}, ${at}
+    )`);
+}

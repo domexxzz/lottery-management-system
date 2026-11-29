@@ -136,6 +136,24 @@ async function lockDrawInTransaction(
 
   const now = new Date();
 
+  /*
+   * ปิดงวดก่อนแตะบิล และเฉพาะเมื่อยังเปิดอยู่จริง
+   *
+   * การยืนยันบิลแบบ batch แตะแถวงวดเป็นคำสั่งแรก (ดู confirmStatements) ถ้าตรงนี้แก้แถว
+   * งวดก่อน สองฝั่งจะต่อคิวกันที่แถวงวด: ปิดงวดก่อนก็ทำให้การยืนยันเห็นงวดปิดแล้วและ
+   * ถูกปฏิเสธ ยืนยันก่อนก็ทำให้คำสั่งล็อกบิลด้านล่างเห็นบิลนั้นแล้วล็อกตาม ถ้าแก้บิลก่อน
+   * (ลำดับเดิม) บิลที่ยืนยันระหว่างนั้นจะค้างเป็น CONFIRMED ในงวดที่ปิดแล้ว
+   *
+   * เงื่อนไข status = OPEN ทำให้การปิดงวดพร้อมกันสองครั้งปิดได้ครั้งเดียว
+   */
+  const closed = await tx.draw.updateMany({
+    where: { id: draw.id, status: "OPEN" },
+    data: { status: "LOCKED", lockedAt: now },
+  });
+  if (closed.count === 0) {
+    throw new ConflictError(`งวด "${draw.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
+  }
+
   const locked = await tx.bill.updateMany({
     where: { drawId: draw.id, status: "CONFIRMED" },
     data: { status: "LOCKED" },
@@ -148,11 +166,6 @@ async function lockDrawInTransaction(
       cancelledAt: now,
       cancelReason: "บิลร่างค้างอยู่เมื่อถึงเวลาปิดรับ",
     },
-  });
-
-  await tx.draw.update({
-    where: { id: draw.id },
-    data: { status: "LOCKED", lockedAt: now },
   });
 
   await writeAudit(tx, {

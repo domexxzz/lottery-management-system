@@ -531,6 +531,9 @@ model Bill {
   slipId         String?
 
   status BillStatus @default(DRAFT)
+  /// โทเคนสุ่มของการเขียนครั้งล่าสุด ใช้ตรวจว่าบิลไม่ถูกแก้ระหว่างอ่านกับเขียน และให้คำสั่ง
+  /// ถัดไปใน batch รู้ว่าการจองบิลสำเร็จ (ดู src/lib/batch.ts) ทุกการเขียนรายการบิลต้องเปลี่ยนค่านี้
+  writeToken String?
 
   /// ยอดเดิมพันรวมของบิล คำนวณจาก BillItem ตอนยืนยัน
   totalStake BigInt @default(0)
@@ -929,4 +932,12 @@ model OwnerChatMessage {
   @@unique([conversationId, sequence])
   @@index([conversationId, createdAt])
   @@map("owner_chat_messages")
+}
+
+/// ตารางว่างตลอดไป: คำสั่ง guard ใน batch เขียนลงตารางนี้เมื่อเงื่อนไขล้มเหลว แล้ว CHECK (false)
+/// ทำให้ทั้ง batch ย้อน (ดู migration 20261129190000_batch_primitives และ src/lib/batch.ts)
+model BatchGuard {
+  name String @id
+
+  @@map("batch_guards")
 }

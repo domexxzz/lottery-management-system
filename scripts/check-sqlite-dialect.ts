@@ -129,6 +129,10 @@ const POSTGRES_ONLY: { pattern: RegExp; why: string }[] = [
     pattern: /^\s*TRUNCATE\s+TABLE\b/i,
     why: "ล้างตารางก่อนแต่ละเทส (src/test/fixtures.ts) เทสรันบน Postgres เท่านั้น",
   },
+  {
+    pattern: /^\s*ALTER\s+TABLE\b/i,
+    why: "DDL ในเทสที่จำลองข้อมูลก่อนมี constraint (confirm-batch) แอปไม่เคยแก้ schema ตอนรัน",
+  },
 ];
 
 /** ข้อความ error ของ SQLite -> สาเหตุที่อ่านรู้เรื่อง */

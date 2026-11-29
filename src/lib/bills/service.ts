@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
 import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
 import { prisma } from "@/lib/db";
@@ -19,7 +20,23 @@ import {
   type PrizeTypeRule,
 } from "./validation";
 import { loadCapOverrides, loadNumberUsage } from "@/lib/draws/number-cap";
-import { releaseNumbers, reserveNumbers } from "@/lib/draws/number-usage";
+import { numbersOverCap, releaseNumbers, releaseNumbersStatements, reserveNumbers, reserveNumbersStatements } from "@/lib/draws/number-usage";
+import {
+  auditStatement,
+  BatchConstraintError,
+  BatchGuardError,
+  chunked,
+  enumLiteral,
+  execute,
+  guardClaimed,
+  jsonEscape,
+  jsonTextSql,
+  newToken,
+  runBatch,
+  table as batchTable,
+  type BatchStatement,
+} from "@/lib/batch";
+import { getStorageConfig } from "@/lib/storage/config";
 import { assertBillEvidenceReady } from "@/lib/evidence/service";
 import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
@@ -327,7 +344,8 @@ export async function replaceDraftItems(
 
     await tx.bill.update({
       where: { id: bill.id },
-      data: { totalStake: toSatang(totalStake(parsed))},
+      // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
+      data: { totalStake: toSatang(totalStake(parsed)), writeToken: newToken() },
     });
 
     await writeAudit(tx, {
@@ -506,7 +524,8 @@ export async function updateBillBeforeCutoff(
       }),
     });
     const total = totalStake(parsed);
-    await tx.bill.update({ where: { id: bill.id }, data: { title, totalStake: toSatang(total)} });
+    // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
+    await tx.bill.update({ where: { id: bill.id }, data: { title, totalStake: toSatang(total), writeToken: newToken() } });
     const after = {
       title,
       totalStake: total.toFixed(2),
@@ -587,63 +606,60 @@ export async function deleteBillItemBeforeCutoff(actor: Actor, billId: string, i
   }, `ลบรายการเลข ${removed.number} ออกจากบิล`, true);
 }
 
-/** ลบเชิงระบบ: เก็บบิล รายการเลข และหลักฐานไว้ แต่ตัดออกจากการคำนวณทันที */
+/**
+ * เงื่อนไขของ assertBillMutationAllowed ใน SQL ตรวจ ณ ตอนเขียน ไม่ใช่ค่าที่อ่านไว้
+ */
+function billMutationAllowedSql(actor: Actor, drawId: string, now: Date): Prisma.Sql {
+  const draw = Prisma.sql`d."id" = ${drawId}`;
+  if (!isBillManager(actor)) {
+    return Prisma.sql`EXISTS (SELECT 1 FROM ${batchTable("draws")} d WHERE ${draw} AND d."status" = 'OPEN' AND d."cutoffAt" > ${now})`;
+  }
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM ${batchTable("draws")} d
+     WHERE ${draw} AND d."status" IN ('OPEN', 'LOCKED') AND d."officialNumber" IS NULL
+       AND NOT EXISTS (SELECT 1 FROM ${batchTable("results")} r WHERE r."drawId" = ${drawId})
+       AND NOT EXISTS (SELECT 1 FROM ${batchTable("settlements")} s WHERE s."drawId" = ${drawId}))`;
+}
+
+/**
+ * ลบเชิงระบบ: เก็บบิล รายการเลข และหลักฐานไว้ แต่ตัดออกจากการคำนวณทันที
+ *
+ * batch เดียว (Phase 3): จองบิลด้วยสถานะและโทเคนที่อ่านมา แล้วคืนยอดต่อเลขตามรายการ
+ * ชุดนั้น การลบพร้อมกันหลายครั้งจึงจองได้ครั้งเดียวและคืนยอดครั้งเดียว ของเดิม
+ * (interactive transaction ไม่ล็อกแถว) คืนยอดซ้ำได้จนยอดสะสมติดลบ ซึ่งทำให้เพดานเลข
+ * ยอมรับยอดเกินจริง
+ */
 export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): Promise<void> {
   requirePermission(actor, "bill.delete");
-  await prisma.$transaction(async (tx) => {
-    const bill = await tx.bill.findFirst({
-      where: { id: billId, ...billScope(actor) },
-      include: {
-        draw: {
-          select: {
-            status: true,
-            cutoffAt: true,
-            officialNumber: true,
-            _count: { select: { results: true, settlements: true } },
-          },
-        },
-        items: { orderBy: { createdAt: "asc" }, include: { prizeType: { select: { name: true, matchRule: true } } } },
-      },
-    });
-    if (!bill) throw new NotFoundError("ไม่พบบิล");
+  const loaded = await loadBillForDeletion(actor, billId);
+  if (loaded === "already-deleted") return;
+  const { bill, deleteReason } = loaded;
 
-    /*
-     * ลบซ้ำบิลที่ลบไปแล้ว ถือว่าสำเร็จ ไม่ต้องทำอะไรเพิ่ม
-     *
-     * ถ้าปล่อยให้ตกไปที่ด่านข้างล่างจะได้ ConflictError ซึ่งผู้ใช้อ่านว่าลบไม่สำเร็จ
-     * ทั้งที่บิลถูกลบแล้ว และถ้าปล่อยให้เขียนทับจะได้บันทึกการลบสองรายการ
-     * ทำให้หน้าประวัติการลบที่ Owner ใช้ตรวจแสดงว่าบิลใบเดียวถูกลบสองครั้ง
-     * พร้อมเขียนทับเวลาและผู้ลบของครั้งแรกทิ้งไป ซึ่งคือการทำลายหลักฐาน
-     */
-    if (bill.status === "CANCELLED") return;
-
-    const managerOverride = isBillManager(actor);
-    if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
-      throw new ConflictError("บิลนี้ลบไม่ได้แล้ว");
-    }
-    assertBillMutationAllowed(actor, bill.draw);
-    const deleteReason = managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
-      ? "ผู้ดูแลลบบิลหลังปิดรับก่อนกรอกผล"
-      : SOFT_DELETE_REASON;
-    const deletedAt = new Date();
-    await tx.bill.update({
-      where: { id: bill.id },
-      data: {
-        status: "CANCELLED",
-        cancelledById: actor.userId,
-        cancelledAt: deletedAt,
-        cancelReason: deleteReason,
-      },
-    });
-
-    /*
-     * คืนยอดที่บิลนี้จองไว้ เลขนั้นจึงรับเพิ่มได้ทันที
-     *
-     * คืนเฉพาะบิลที่เคยถูกนับ บิลร่างไม่เคยจองยอดจึงไม่มีอะไรให้คืน
-     * ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบและเพดานจะคุมผิด
-     */
-    if (bill.status !== "DRAFT") {
-      await releaseNumbers(tx, {
+  const token = newToken();
+  const deletedAt = new Date();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${batchTable("bills")} SET
+          "status" = 'CANCELLED',
+          "cancelledById" = ${actor.userId},
+          "cancelledAt" = ${deletedAt},
+          "cancelReason" = ${deleteReason},
+          "writeToken" = ${token},
+          "updatedAt" = ${deletedAt}
+        WHERE "id" = ${bill.id}
+          AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
+          AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
+          AND ${billMutationAllowedSql(actor, bill.drawId, deletedAt)}`),
+      guardClaimed("bills", bill.id, token),
+      /*
+       * คืนยอดที่บิลนี้จองไว้ เลขนั้นจึงรับเพิ่มได้ทันที
+       *
+       * คืนเฉพาะบิลที่เคยถูกนับ บิลร่างไม่เคยจองยอดจึงไม่มีอะไรให้คืน
+       * ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบและเพดานจะคุมผิด
+       * รายการที่คืนคือชุดที่อ่านมา ซึ่งการจองด้านบนรับประกันว่ายังเป็นชุดเดิม
+       */
+      ...(bill.status === "DRAFT" ? [] : releaseNumbersStatements({
         drawId: bill.drawId,
         reservations: bill.items.map((item) => ({
           prizeTypeId: item.prizeTypeId,
@@ -652,26 +668,71 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
           itemCount: 1,
           cap: null,
         })),
-      });
-    }
-    await writeAudit(tx, {
-      organizationId: bill.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "DELETE",
-      entityType: "Bill",
-      entityId: bill.id,
-      before: {
-        status: bill.status,
-        title: bill.title,
-        totalStake: moneyDecimal(bill.totalStake).toFixed(2),
-        items: bill.items.map(itemSnapshot),
+      }, deletedAt)),
+      auditStatement({
+        organizationId: bill.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "DELETE",
+        entityType: "Bill",
+        entityId: bill.id,
+        before: {
+          status: bill.status,
+          title: bill.title,
+          totalStake: moneyDecimal(bill.totalStake).toFixed(2),
+          items: bill.items.map(itemSnapshot),
+        },
+        after: { status: "CANCELLED", deletedAt: deletedAt.toISOString(), excludedFromCalculation: true },
+        reason: deleteReason,
+      }, deletedAt),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // ลบซ้ำที่แข่งกัน: อีกคำขอลบไปแล้ว ถือว่าสำเร็จเหมือนลบซ้ำตามลำดับ
+    // ถ้าไม่ใช่ ตรวจใหม่เพื่อให้ได้เหตุผลจริง (งวดปิด มีผลรางวัล สถานะเปลี่ยน)
+    if ((await loadBillForDeletion(actor, billId)) === "already-deleted") return;
+    throw new ConflictError("บิลถูกแก้ไขระหว่างลบ กรุณาลองใหม่");
+  }
+}
+
+/** อ่านและตรวจบิลที่จะลบ ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function loadBillForDeletion(actor: Actor, billId: string) {
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, ...billScope(actor) },
+    include: {
+      draw: {
+        select: {
+          status: true,
+          cutoffAt: true,
+          officialNumber: true,
+          _count: { select: { results: true, settlements: true } },
+        },
       },
-      after: { status: "CANCELLED", deletedAt: deletedAt.toISOString(), excludedFromCalculation: true },
-      reason: deleteReason,
-    });
+      items: { orderBy: { createdAt: "asc" }, include: { prizeType: { select: { name: true, matchRule: true } } } },
+    },
   });
+  if (!bill) throw new NotFoundError("ไม่พบบิล");
+
+  /*
+   * ลบซ้ำบิลที่ลบไปแล้ว ถือว่าสำเร็จ ไม่ต้องทำอะไรเพิ่ม
+   *
+   * ถ้าปล่อยให้ตกไปที่ด่านข้างล่างจะได้ ConflictError ซึ่งผู้ใช้อ่านว่าลบไม่สำเร็จ
+   * ทั้งที่บิลถูกลบแล้ว และถ้าปล่อยให้เขียนทับจะได้บันทึกการลบสองรายการ
+   * ทำให้หน้าประวัติการลบที่ Owner ใช้ตรวจแสดงว่าบิลใบเดียวถูกลบสองครั้ง
+   * พร้อมเขียนทับเวลาและผู้ลบของครั้งแรกทิ้งไป ซึ่งคือการทำลายหลักฐาน
+   */
+  if (bill.status === "CANCELLED") return "already-deleted" as const;
+
+  const managerOverride = isBillManager(actor);
+  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
+    throw new ConflictError("บิลนี้ลบไม่ได้แล้ว");
+  }
+  assertBillMutationAllowed(actor, bill.draw);
+  const deleteReason = managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
+    ? "ผู้ดูแลลบบิลหลังปิดรับก่อนกรอกผล"
+    : SOFT_DELETE_REASON;
+  return { bill, deleteReason };
 }
 
 function toDecimal(raw: string): Prisma.Decimal {
@@ -694,7 +755,51 @@ export async function confirmBill(
   billId: string,
 ): Promise<{ billNumber: string; drawSequence: number; totalStake: string }> {
   requirePermission(actor, "bill.confirm");
-  return prisma.$transaction((tx) => confirmInTx(tx, actor, billId, { requireEvidence: true }));
+  const options = { requireEvidence: true };
+  const prepared = await planConfirmation(prisma, actor, billId, options);
+  if (prepared.kind === "done") return prepared.result;
+  const { plan } = prepared;
+
+  try {
+    await runBatch(confirmStatements(actor, plan, { ...options, token: newToken(), now: new Date() }));
+  } catch (error) {
+    if (error instanceof BatchGuardError) {
+      /*
+       * การจองบิลไม่สำเร็จ แปลว่ามีอะไรเปลี่ยนระหว่างที่อ่านไปตรวจกับตอนเขียน
+       *
+       * ถ้าบิลกลายเป็นยืนยันแล้ว คือคำขอซ้ำที่แข่งกัน (กดสองครั้ง เน็ตส่งซ้ำ) คืนผลเดิม
+       * เหมือนการเรียกซ้ำตามลำดับ ไม่ใช่ตอบ error ให้ผู้ใช้ไปสร้างบิลซ้ำ
+       * ถ้าไม่ใช่ ตรวจใหม่ทั้งหมดเพื่อให้ได้เหตุผลจริง (งวดปิด วงเงินเต็ม เลขถูกปิด ฯลฯ)
+       * ถ้าตรวจใหม่แล้วผ่าน แปลว่ารายการถูกแก้ระหว่างนั้น ให้ผู้ใช้ตรวจรายการใหม่ก่อน
+       * ไม่ยืนยันซ้ำอัตโนมัติ เพราะรายการที่จะยืนยันไม่ใช่ชุดที่ผู้ใช้เห็นแล้ว
+       */
+      const retry = await planConfirmation(prisma, actor, billId, options);
+      if (retry.kind === "done") return retry.result;
+      throw new ConflictError("บิลถูกแก้ไขระหว่างยืนยัน กรุณาตรวจรายการแล้วยืนยันอีกครั้ง");
+    }
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
+      throw await overCapError(plan, "ยืนยัน");
+    }
+    throw error;
+  }
+
+  const confirmed = confirmedResultOf(await prisma.bill.findUniqueOrThrow({ where: { id: billId } }));
+  if (!confirmed) throw new Error("ยืนยันบิลสำเร็จแต่อ่านเลขบิลไม่ได้");
+  return confirmed;
+}
+
+/**
+ * ข้อความเลขเต็มหลัง batch ถูกปฏิเสธด้วย constraint เพดาน
+ * อ่านยอดใหม่เพื่อบอกว่าเลขไหน ถ้าหาไม่เจอ (ยอดเปลี่ยนอีกแล้ว) ตอบแบบทั่วไป
+ */
+async function overCapError(plan: ConfirmPlan, verb: string): Promise<Error> {
+  const over = await numbersOverCap(prisma, { drawId: plan.bill.drawId, reservations: plan.reservations });
+  if (over.length === 0) return new ConflictError(`เลขเต็มระหว่าง${verb} กรุณาลองใหม่`);
+  const names = over.map((item) => plan.rules.get(item.prizeTypeId)?.name ?? "รางวัล");
+  return new BillItemsRejectedError(
+    `เลขเต็มแล้วระหว่าง${verb}: ${over.map((item, index) => `${names[index]} ${item.number}`).join(" · ")}`,
+    over.map((item, index) => ({ prizeTypeId: item.prizeTypeId, number: item.number, reason: `${names[index]} ${item.number} รับเต็มเพดานแล้ว` })),
+  );
 }
 
 /**
@@ -774,16 +879,21 @@ async function reserveDrawSequence(tx: Prisma.TransactionClient, organizationId:
  * requireEvidence = false ใช้กับหน้าแทงเลขของ Agent ซึ่งยืนยันได้ทันที
  * แล้วแนบหลักฐานภายหลังที่หน้ารายละเอียดโพย
  */
-async function confirmInTx(
+type ConfirmResult = { billNumber: string; drawSequence: number; sequencePeriod: string; totalStake: string };
+
+/**
+ * อ่านและตรวจทุกอย่างที่การยืนยันต้องใช้ โดยยังไม่เขียนอะไร
+ *
+ * ใช้ทั้งเส้นทาง batch (confirmBill) และเส้นทางเดิมใน transaction (placeSlip)
+ * ในเส้นทาง batch ผลการตรวจตรงนี้มีไว้ให้ข้อความ error อ่านรู้เรื่องเท่านั้น
+ * ตัวตัดสินจริงคือเงื่อนไขใน confirmStatements ซึ่งตรวจซ้ำใน SQL ของ batch
+ */
+async function planConfirmation(
   tx: Prisma.TransactionClient,
   actor: Actor,
   billId: string,
-  options: {
-    requireEvidence: boolean;
-    /** บิลหลายประเภทหวยจองเลขเดียวในทุกงวดไว้ก่อนยืนยันแต่ละส่วน */
-    shareSequence?: { drawSequence: number };
-  },
-): Promise<{ billNumber: string; drawSequence: number; sequencePeriod: string; totalStake: string }> {
+  options: { requireEvidence: boolean },
+) {
   const bill = await tx.bill.findFirst({
     where: { id: billId, ...billScope(actor) },
     include: {
@@ -808,14 +918,8 @@ async function confirmInTx(
    * confirmInTx ถูกเรียกจากสองที่เท่านั้น คือ confirmBill และ placeSlip ซึ่ง
    * เรียกบนบิลที่เพิ่งสร้าง จึงไม่มีเส้นทางที่ต้องการให้ยืนยันซ้ำของจริง
    */
-  if (bill.status === "CONFIRMED" && bill.billNumber !== null && bill.drawSequence !== null && bill.sequencePeriod !== null) {
-    return {
-      billNumber: bill.billNumber,
-      drawSequence: bill.drawSequence,
-      sequencePeriod: bill.sequencePeriod,
-      totalStake: moneyDecimal(bill.totalStake).toFixed(2),
-    };
-  }
+  const done = confirmedResultOf(bill);
+  if (done) return { kind: "done" as const, result: done };
 
   if (!canTransition(bill.status, "CONFIRMED")) {
     throw new ConflictError(transitionError(bill.status, "CONFIRMED"));
@@ -900,6 +1004,49 @@ async function confirmInTx(
     };
   });
 
+  return { kind: "plan" as const, plan: { bill, rules, restrictions, draftItems, reservations, total: totalStake(draftItems) } };
+}
+
+type ConfirmPlan = Extract<Awaited<ReturnType<typeof planConfirmation>>, { kind: "plan" }>["plan"];
+
+/** คำตอบของบิลที่ยืนยันแล้ว null ถ้ายังไม่ยืนยัน */
+function confirmedResultOf(bill: {
+  status: BillStatus;
+  billNumber: string | null;
+  drawSequence: number | null;
+  sequencePeriod: string | null;
+  totalStake: bigint;
+}): ConfirmResult | null {
+  if (bill.status !== "CONFIRMED" || bill.billNumber === null || bill.drawSequence === null || bill.sequencePeriod === null) return null;
+  return {
+    billNumber: bill.billNumber,
+    drawSequence: bill.drawSequence,
+    sequencePeriod: bill.sequencePeriod,
+    totalStake: moneyDecimal(bill.totalStake).toFixed(2),
+  };
+}
+
+/**
+ * ยืนยันบิลภายใน interactive transaction — เส้นทางเดิม ใช้เฉพาะ placeSlip
+ *
+ * placeSlip สร้างบิลและยืนยันในธุรกรรมเดียว จะย้ายไปเป็น batch พร้อมกับการสร้างบิล
+ * ใน Phase 3 ขั้นถัดไป ระหว่างนี้สองเส้นทางอยู่ร่วมกันได้เพราะตัดสินกันที่ constraint
+ * และเงื่อนไขในฐานข้อมูลเดียวกัน
+ */
+async function confirmInTx(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  billId: string,
+  options: {
+    requireEvidence: boolean;
+    /** บิลหลายประเภทหวยจองเลขเดียวในทุกงวดไว้ก่อนยืนยันแต่ละส่วน */
+    shareSequence?: { drawSequence: number };
+  },
+): Promise<ConfirmResult> {
+  const prepared = await planConfirmation(tx, actor, billId, options);
+  if (prepared.kind === "done") return prepared.result;
+  const { bill, rules, restrictions, draftItems, reservations } = prepared.plan;
+
   const overCap = await reserveNumbers(tx, {
     organizationId: bill.organizationId,
     drawId: bill.drawId,
@@ -970,6 +1117,148 @@ async function confirmInTx(
   });
 
   return { billNumber, drawSequence, sequencePeriod, totalStake: total.toFixed(2) };
+}
+
+/** เลขลำดับในเลขบิลภายใน กว้างอย่างน้อย 4 หลัก เหมือน padStart ใน buildInternalBillNumber */
+function paddedSequenceSql(sequence: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`CASE WHEN length(CAST(${sequence} AS TEXT)) >= 4 THEN CAST(${sequence} AS TEXT)
+    ELSE substr('0000' || CAST(${sequence} AS TEXT), length(CAST(${sequence} AS TEXT)) + 1) END`;
+}
+
+/**
+ * เงื่อนไขหลักฐานใน SQL ตรงกับ assertBillEvidenceReady
+ * หลักฐาน "ที่ใช้อยู่" คือรายการที่ยังไม่มีรายการอื่นมาแทน (ไม่มีแถวไหน replacesId ชี้มา)
+ */
+function evidenceReadySql(billId: string): Prisma.Sql {
+  const active = Prisma.sql`a."billId" = ${billId} AND NOT EXISTS (SELECT 1 FROM ${batchTable("bill_attachments")} r WHERE r."replacesId" = a."id")`;
+  const requireOrder = getStorageConfig().requireOrderEvidence;
+  return Prisma.sql`
+    ${requireOrder
+      ? Prisma.sql`EXISTS (SELECT 1 FROM ${batchTable("bill_attachments")} a WHERE ${active} AND a."type" = 'ORDER_EVIDENCE' AND a."status" <> 'REJECTED') AND`
+      : Prisma.empty}
+    NOT EXISTS (SELECT 1 FROM ${batchTable("bill_attachments")} a WHERE ${active} AND a."status" = 'REJECTED')
+    AND NOT EXISTS (SELECT 1 FROM ${batchTable("bill_attachments")} a WHERE ${active} AND a."type" = 'PAYMENT_EVIDENCE' AND a."paymentId" IS NULL)`;
+}
+
+/**
+ * คำสั่งทั้งหมดของการยืนยันบิลหนึ่งใบ เป็น batch เดียว
+ *
+ * ลำดับมีความหมาย (ดูหัวไฟล์ batch.ts เรื่อง READ COMMITTED):
+ *   1. แตะแถวงวด: ล็อกแถวงวดไว้จนจบ batch การปิดงวด (lockDraw) ที่แก้แถวงวดก่อนจึงรอ
+ *      หรือถูกรอ ไม่มีทางที่บิลถูกยืนยันในงวดที่ปิดไปแล้วโดยไม่ถูกล็อกตาม
+ *   2. ตัวนับเลขบิลของ Agent ในงวดนี้ ต่อจากเลขสูงสุดที่เคยออก ไม่ใช้เลขซ้ำ
+ *   3. numberKey ของรายการด้วยกฎจริง (ใช้ในข้อ 4 และ 6)
+ *   4. จองบิล: เปลี่ยนเป็น CONFIRMED เฉพาะเมื่อยังเป็นร่างที่ไม่ถูกแก้ตั้งแต่อ่าน (writeToken)
+ *      และงวดยังเปิด Agent ยังใช้งานได้ วงเงินยังพอ ไม่มีเลขปิด ประเภทรางวัลยังเปิด
+ *      หลักฐานครบ ทุกข้อตรวจใน SQL ณ ตอนเขียน ไม่ใช่ค่าที่อ่านไว้ก่อน
+ *      เลขลำดับและเลขบิลคำนวณจากตัวนับในข้อ 2 ใน SQL เพราะ batch อ่านค่ากลางทางไม่ได้
+ *   5. guard: ถ้าบิลไม่มีโทเคนของเรา (ข้อ 4 ไม่สำเร็จ) ย้อนทั้ง batch รวมตัวนับในข้อ 2
+ *   6. อัตราจ่ายของแต่ละรายการคำนวณใน SQL จากเลขอั้นและประเภทรางวัล ณ ตอนเขียน
+ *   7. จองยอดต่อเลข constraint number_usage_within_cap ปฏิเสธถ้าเกินเพดาน = ย้อนทั้งหมด
+ *   8. AuditEvent
+ */
+function confirmStatements(
+  actor: Actor,
+  plan: ConfirmPlan,
+  options: { requireEvidence: boolean; token: string; now: Date },
+): BatchStatement[] {
+  const { bill, rules, reservations, total } = plan;
+  const { token, now } = options;
+  const period = billSequencePeriod(bill.drawId);
+  const counters = batchTable("agent_bill_counters");
+  const bills = batchTable("bills");
+  const sequence = Prisma.sql`(SELECT c."lastSequence" FROM ${counters} c WHERE c."agentId" = ${bill.agentId} AND c."period" = ${period})`;
+  // ส่วนหน้าและหลังของเลขบิลไม่ขึ้นกับเลขลำดับ คำนวณใน TS ด้วยฟังก์ชันเดียวกับเส้นทางเดิม
+  const sample = buildInternalBillNumber({ agentCode: bill.agent.code, lotteryType: bill.draw.lotteryType, issuedAt: now, drawSequence: 0, drawId: bill.drawId });
+  const suffix = `-${bill.drawId}`;
+  const prefix = sample.slice(0, sample.length - suffix.length - 4);
+
+  const numberKeys = bill.items.map((item) => {
+    const rule = rules.get(item.prizeTypeId);
+    if (!rule) throw new ValidationError("ประเภทรางวัลในบิลถูกปิดใช้งานไปแล้ว");
+    return { id: item.id, numberKey: normalizedNumber(item.number, rule.matchRule) };
+  });
+
+  return [
+    execute(Prisma.sql`UPDATE ${batchTable("draws")} SET "status" = "status" WHERE "id" = ${bill.drawId}`),
+    execute(Prisma.sql`
+      INSERT INTO ${counters} ("organizationId", "agentId", "period", "lastSequence", "updatedAt")
+      VALUES (
+        ${bill.organizationId}, ${bill.agentId}, ${period},
+        COALESCE((SELECT MAX(b."drawSequence") FROM ${bills} b
+                   WHERE b."organizationId" = ${bill.organizationId} AND b."agentId" = ${bill.agentId}
+                     AND b."drawId" = ${bill.drawId} AND b."drawSequence" IS NOT NULL), 0) + 1,
+        ${now}
+      )
+      ON CONFLICT ("agentId", "period") DO UPDATE
+         SET "lastSequence" = CASE WHEN ${counters}."lastSequence" + 1 > excluded."lastSequence"
+                                   THEN ${counters}."lastSequence" + 1 ELSE excluded."lastSequence" END,
+             "updatedAt" = excluded."updatedAt"`),
+    ...chunked(numberKeys, 2, (rows) => execute(Prisma.sql`
+      WITH v (id, number_key) AS (VALUES ${Prisma.join(rows.map((row) => Prisma.sql`(${row.id}, ${row.numberKey})`), ", ")})
+      UPDATE ${batchTable("bill_items")} AS bi SET "numberKey" = v.number_key
+        FROM v WHERE bi."id" = v.id AND bi."billId" = ${bill.id}`), 1),
+    execute(Prisma.sql`
+      UPDATE ${bills} SET
+        "status" = 'CONFIRMED',
+        "writeToken" = ${token},
+        "drawSequence" = ${sequence},
+        "sequencePeriod" = ${period},
+        "billNumber" = ${prefix} || ${paddedSequenceSql(sequence)} || ${suffix},
+        "totalStake" = CAST(${toSatang(total)} AS BIGINT),
+        "confirmedAt" = ${now},
+        "updatedAt" = ${now}
+      WHERE "id" = ${bill.id}
+        AND "organizationId" = ${bill.organizationId}
+        AND "status" = 'DRAFT'
+        AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
+        AND EXISTS (SELECT 1 FROM ${batchTable("draws")} d WHERE d."id" = ${bill.drawId} AND d."status" = 'OPEN' AND d."cutoffAt" > ${now})
+        AND EXISTS (
+          SELECT 1 FROM ${batchTable("agents")} a
+           WHERE a."id" = ${bill.agentId} AND a."status" = 'ACTIVE'
+             AND (a."creditLimit" IS NULL OR COALESCE((
+                   SELECT SUM(o."totalStake") FROM ${bills} o
+                    WHERE o."organizationId" = ${bill.organizationId} AND o."agentId" = ${bill.agentId}
+                      AND o."drawId" = ${bill.drawId} AND o."id" <> ${bill.id}
+                      AND o."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')), 0) + CAST(${toSatang(total)} AS BIGINT) <= a."creditLimit"))
+        AND NOT EXISTS (
+          SELECT 1 FROM ${batchTable("bill_items")} bi
+            JOIN ${batchTable("prize_types")} pt ON pt."id" = bi."prizeTypeId"
+           WHERE bi."billId" = ${bill.id} AND NOT pt."isActive")
+        AND NOT EXISTS (
+          SELECT 1 FROM ${batchTable("bill_items")} bi
+            JOIN ${batchTable("restricted_numbers")} r
+              ON r."drawId" = ${bill.drawId} AND r."prizeTypeId" = bi."prizeTypeId" AND r."number" = bi."numberKey" AND r."kind" = 'CLOSED'
+           WHERE bi."billId" = ${bill.id})
+        ${options.requireEvidence ? Prisma.sql`AND ${evidenceReadySql(bill.id)}` : Prisma.empty}`),
+    guardClaimed("bills", bill.id, token),
+    execute(Prisma.sql`
+      UPDATE ${batchTable("bill_items")} AS bi SET "payoutRateSnapshot" = COALESCE(
+        (SELECT r."payoutRate" FROM ${batchTable("restricted_numbers")} r
+          WHERE r."drawId" = ${bill.drawId} AND r."prizeTypeId" = bi."prizeTypeId" AND r."number" = bi."numberKey"
+            AND r."kind" = 'REDUCED_RATE' AND r."payoutRate" IS NOT NULL),
+        (SELECT pt."payoutRate" FROM ${batchTable("prize_types")} pt WHERE pt."id" = bi."prizeTypeId"))
+      WHERE bi."billId" = ${bill.id}`),
+    ...reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations }, now),
+    auditStatement({
+      organizationId: bill.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "CONFIRM",
+      entityType: "Bill",
+      entityId: bill.id,
+      before: { status: "DRAFT", billNumber: null },
+      // เลขบิลและเลขลำดับคำนวณใน SQL จึงประกอบ JSON ใน SQL ด้วย ส่วนที่มาจาก SQL เป็นตัวเลขล้วน
+      after: jsonTextSql([
+        `{"status":"CONFIRMED","billNumber":"${jsonEscape(prefix)}`,
+        paddedSequenceSql(sequence),
+        `${jsonEscape(suffix)}","drawSequence":`,
+        Prisma.sql`CAST(${sequence} AS TEXT)`,
+        `,"sequencePeriod":${JSON.stringify(period)}}`,
+      ]),
+    }, now),
+  ];
 }
 
 /**
