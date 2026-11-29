@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { sanitizeLabel } from "./sanitize";
+import { groupByUtcMonth, type RawInstant } from "@/lib/utc-month";
 
 /**
  * ชุดคำถามที่ผู้ช่วยเรียกใช้เองได้ เพื่อดึงข้อมูลจริงมาตอบ
@@ -369,11 +370,13 @@ const salesByMonth = define({
     "ยอดขายรายเดือน ใช้ตอบคำถามที่อ้างถึงเดือน เช่น เดือนนี้ขายได้เท่าไร แล้วเดือนก่อนล่ะ เทียบรายเดือน",
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
-    const rows = await prisma.$queryRaw<
-      { period: string; draws: unknown; bills: unknown; sales: bigint | null; payout: bigint | null }[]
+    /* หนึ่งแถวต่องวด แล้วรวมเป็นเดือนฝั่ง TS แทน TO_CHAR ที่ SQLite ไม่มี
+       จำนวนงวดต่อองค์กรน้อย การดึงทุกงวดจึงไม่ใช่ภาระ ยอดเงินรวมด้วย bigint
+       จึงไม่มีเศษหาย ดู utc-month.ts ว่าทำไมเป็นเดือนแบบ UTC */
+    const perDraw = await prisma.$queryRaw<
+      { cutoff_at: RawInstant; bills: unknown; sales: bigint | null; payout: bigint | null }[]
     >`
-      SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
-             COUNT(DISTINCT d."id") AS draws,
+      SELECT d."cutoffAt" AS cutoff_at,
              COUNT(b."id") AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
              COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
@@ -382,18 +385,17 @@ const salesByMonth = define({
         ON b."drawId" = d."id"
        AND b."status" IN (${COUNTED})
       WHERE d."organizationId" = ${actor.organizationId}
-      GROUP BY TO_CHAR(d."cutoffAt", 'YYYY-MM')
-      ORDER BY period DESC
-      LIMIT ${params.limit}
+      GROUP BY d."id", d."cutoffAt"
     `;
+    const months = groupByUtcMonth(perDraw, (row) => row.cutoff_at).slice(0, params.limit);
     return {
       coverage: "จัดกลุ่มตามเดือนของเวลาปิดรับ เรียงจากเดือนล่าสุด",
-      rows: rows.map((row) => ({
-        month: row.period,
-        draws: num(row.draws),
-        bills: num(row.bills),
-        sales: money(row.sales),
-        prizeExpense: money(row.payout),
+      rows: months.map(({ period, rows: draws }) => ({
+        month: period,
+        draws: draws.length,
+        bills: draws.reduce((sum, row) => sum + num(row.bills), 0),
+        sales: money(draws.reduce((sum, row) => sum + (row.sales ?? 0n), 0n)),
+        prizeExpense: money(draws.reduce((sum, row) => sum + (row.payout ?? 0n), 0n)),
       })),
     };
   },

@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { sanitizeLabel } from "./sanitize";
+import { groupByUtcMonth, utcMonthOf, type RawInstant } from "@/lib/utc-month";
 
 /**
  * มุมมองการตลาด
@@ -172,18 +173,21 @@ async function buildConcentration(
 }
 
 async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
-  const months = await prisma.$queryRaw<{ period: string; sales: bigint | null }[]>`
-    SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
+  /* หนึ่งแถวต่องวด แล้วรวมเป็นเดือนฝั่ง TS แทน TO_CHAR ที่ SQLite ไม่มี
+     ดู utc-month.ts ว่าทำไมเป็นเดือนแบบ UTC */
+  const perDraw = await prisma.$queryRaw<{ cutoff_at: RawInstant; sales: bigint | null }[]>`
+    SELECT d."cutoffAt" AS cutoff_at,
            COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"
      AND b."status" IN (${COUNTED})
     WHERE d."organizationId" = ${actor.organizationId}
-    GROUP BY TO_CHAR(d."cutoffAt", 'YYYY-MM')
-    ORDER BY period DESC
-    LIMIT 2
+    GROUP BY d."id", d."cutoffAt"
   `;
+  const months = groupByUtcMonth(perDraw, (row) => row.cutoff_at)
+    .slice(0, 2)
+    .map(({ period, rows }) => ({ period, sales: rows.reduce((sum, row) => sum + (row.sales ?? 0n), 0n) }));
 
   if (months.length === 0) {
     return {
@@ -199,19 +203,16 @@ async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
   const previous = months[1];
 
   // ลูกค้าใหม่ = ซื้อครั้งแรกในเดือนล่าสุด
-  const newCustomers = await prisma.$queryRaw<{ count: unknown }[]>`
-    SELECT COUNT(*) AS count
-    FROM (
-      SELECT b."title" AS title,
-             MIN(TO_CHAR(d."cutoffAt", 'YYYY-MM')) AS first_month
-      FROM ${table("bills")} b
-      JOIN ${table("draws")} d ON d."id" = b."drawId"
-      WHERE b."organizationId" = ${actor.organizationId}
-        AND b."status" IN (${COUNTED})
-      GROUP BY b."title"
-    ) AS firsts
-    WHERE firsts.first_month = ${latest.period}
+  // เดือนของงวดแรกสุด = เดือนของ MIN(cutoffAt) เพราะ "YYYY-MM" เรียงตามเวลาอยู่แล้ว
+  const firsts = await prisma.$queryRaw<{ first_cutoff: RawInstant }[]>`
+    SELECT MIN(d."cutoffAt") AS first_cutoff
+    FROM ${table("bills")} b
+    JOIN ${table("draws")} d ON d."id" = b."drawId"
+    WHERE b."organizationId" = ${actor.organizationId}
+      AND b."status" IN (${COUNTED})
+    GROUP BY b."title"
   `;
+  const newCustomerCount = firsts.filter((row) => utcMonthOf(row.first_cutoff) === latest.period).length;
 
   // sales เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทก่อนคิดเปอร์เซ็นต์และก่อนแสดง
   const latestSales = moneyDecimal(latest.sales).toNumber();
@@ -225,7 +226,7 @@ async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
       previousSales === null || previousSales === 0
         ? null
         : (((latestSales - previousSales) / previousSales) * 100).toFixed(2),
-    newCustomersLatestMonth: Number(newCustomers[0]?.count ?? 0),
+    newCustomersLatestMonth: newCustomerCount,
   };
 }
 

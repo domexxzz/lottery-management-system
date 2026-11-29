@@ -304,6 +304,58 @@ describe("มุมมองการตลาด", () => {
     expect(market.growth.changePercent).toBeNull();
   });
 
+  /*
+   * เดิมจัดกลุ่มเดือนด้วย TO_CHAR(cutoffAt, 'YYYY-MM') ใน SQL ซึ่ง SQLite ไม่มี
+   * ย้ายมาจัดกลุ่มฝั่ง TS แล้วต้องได้ผลเท่าเดิมทุกตัว รวมถึงกรณีขอบ:
+   *   - งวดที่ปิด 06:30 เวลาไทยของวันที่ 1 ยังเป็นเดือนก่อนตาม UTC (คอลัมน์เก็บ UTC)
+   *   - งวดที่ไม่มีบิลยังนับเป็นงวดของเดือนนั้น (LEFT JOIN เดิม)
+   *   - ลูกค้าที่ซื้อทั้งสองเดือนไม่ใช่ลูกค้าใหม่ของเดือนล่าสุด
+   */
+  test("ยอดรายเดือนหลายเดือนตรงกับการจัดกลุ่มแบบ TO_CHAR เดิม", async () => {
+    const extraDraw = (name: string) =>
+      prisma.draw.create({
+        data: {
+          organizationId: f.org.id,
+          name,
+          opensAt: new Date(Date.now() - 3_600_000),
+          cutoffAt: new Date(Date.now() + 3_600_000),
+          status: "OPEN",
+        },
+      });
+    const [march10, april1, april15] = await Promise.all([extraDraw("10 มี.ค."), extraDraw("1 เม.ย."), extraDraw("15 เม.ย.")]);
+
+    await billFor("ลูกค้าเก่า", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "111", stake: "100" }], f.draw.id);
+    await billFor("ลูกค้าเก่า", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "222", stake: "50" }], march10.id);
+    await billFor("ลูกค้าเก่า", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "333", stake: "30" }], april1.id);
+    await billFor("ลูกค้าใหม่", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "444", stake: "70" }], april1.id);
+
+    // ย้ายเวลาปิดรับไปในอดีตหลังยืนยันบิลแล้ว (ยืนยันได้เฉพาะงวดที่ยังเปิด)
+    const moveTo = (id: string, iso: string) => {
+      const cutoffAt = new Date(iso);
+      return prisma.draw.update({ where: { id }, data: { opensAt: new Date(cutoffAt.getTime() - 86_400_000), cutoffAt } });
+    };
+    await moveTo(f.draw.id, "2026-03-31T23:30:00.000Z"); // 1 เม.ย. 06:30 เวลาไทย แต่ UTC ยังเป็นมีนาคม
+    await moveTo(march10.id, "2026-03-10T10:00:00.000Z");
+    await moveTo(april1.id, "2026-04-01T00:00:00.000Z");
+    await moveTo(april15.id, "2026-04-15T10:00:00.000Z"); // ไม่มีบิล
+
+    const result = await runQueryTool(f.actors.OWNER, "sales_by_month", {});
+    if (!("rows" in result)) throw new Error("expected rows");
+    expect(result.rows).toEqual([
+      { month: "2026-04", draws: 2, bills: 2, sales: "100.00", prizeExpense: "0.00" },
+      { month: "2026-03", draws: 2, bills: 2, sales: "150.00", prizeExpense: "0.00" },
+    ]);
+
+    const market = await buildMarketInsight(f.actors.OWNER);
+    expect(market.growth).toEqual({
+      latestMonth: "2026-04",
+      latestMonthSales: "100.00",
+      previousMonthSales: "150.00",
+      changePercent: "-33.33",
+      newCustomersLatestMonth: 1,
+    });
+  });
+
   test("ไม่มีข้อมูลเลยก็ไม่ล้มและไม่หารด้วยศูนย์", async () => {
     const market = await buildMarketInsight(f.actors.OWNER);
     expect(market.customerConcentration.totalCustomers).toBe(0);
