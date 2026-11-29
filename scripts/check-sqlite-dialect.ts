@@ -28,7 +28,7 @@ import { readFileSync } from "node:fs";
  *   npx tsx scripts/check-sqlite-dialect.ts sql.jsonl
  */
 
-type Captured = { method: string; sql: string; count: number };
+type Captured = { method: string; sql: string; count: number; origin?: "app" | "test" };
 
 /** ชนิดของ Postgres -> ชนิดที่ SQLite เข้าใจ */
 function sqliteType(dataType: string): string {
@@ -119,22 +119,12 @@ function normalize(sql: string, schema: string): string {
 }
 
 /**
- * ประโยคที่ไม่ต้องรันบน D1 โดยเจตนา ไม่นับว่ารับได้และไม่นับว่าไม่รับ แต่รายงานแยก
- * ให้เห็นทุกครั้ง เพื่อไม่ให้ข้อยกเว้นกลายเป็นที่ซ่อนของประโยคจริงที่พัง
+ * ประโยคที่โค้ดเทสเขียนเอง (ตัวดักใน db.ts ระบุ origin = "test") ไม่นับว่ารับได้หรือไม่รับ
  *
- * เพิ่มรายการได้เฉพาะโค้ดที่ไม่มีทางรันบน production เท่านั้น
+ * เช่น TRUNCATE ล้างตาราง ตัวช่วย fingerprint และ trigger จำลองความล้มเหลว ซึ่งเป็น SQL ของ
+ * Postgres โดยเจตนาและไม่มีวันรันบน D1 ส่วนโค้ดแอปที่เทสเรียกยังถูกนับตามปกติ
+ * รายงานจำนวนแยกให้เห็นทุกครั้ง
  */
-const POSTGRES_ONLY: { pattern: RegExp; why: string }[] = [
-  {
-    pattern: /^\s*TRUNCATE\s+TABLE\b/i,
-    why: "ล้างตารางก่อนแต่ละเทส (src/test/fixtures.ts) เทสรันบน Postgres เท่านั้น",
-  },
-  {
-    pattern: /^\s*ALTER\s+TABLE\b/i,
-    why: "DDL ในเทสที่จำลองข้อมูลก่อนมี constraint (confirm-batch) แอปไม่เคยแก้ schema ตอนรัน",
-  },
-];
-
 /** ข้อความ error ของ SQLite -> สาเหตุที่อ่านรู้เรื่อง */
 function reason(message: string): string {
   const noFunction = /no such function: (\w+)/.exec(message);
@@ -159,16 +149,18 @@ async function main() {
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     const row = JSON.parse(line) as Captured;
-    if (!seen.has(row.sql)) seen.set(row.sql, row);
+    // ประโยคเดียวกันที่ทั้งแอปและเทสยิง นับเป็นของแอป ไม่ให้ข้อยกเว้นของเทสบังประโยคจริง
+    const previous = seen.get(row.sql);
+    if (!previous || (previous.origin === "test" && row.origin !== "test")) seen.set(row.sql, row);
   }
 
   const failures: { reason: string; sql: string }[] = [];
   const skipped = new Map<string, number>();
   for (const row of seen.values()) {
     const sql = normalize(row.sql, schema);
-    const exempt = POSTGRES_ONLY.find((rule) => rule.pattern.test(sql));
-    if (exempt) {
-      skipped.set(exempt.why, (skipped.get(exempt.why) ?? 0) + 1);
+    if (row.origin === "test") {
+      const why = "SQL ที่โค้ดเทสเขียนเอง (Postgres โดยเจตนา ไม่รันบน D1)";
+      skipped.set(why, (skipped.get(why) ?? 0) + 1);
       continue;
     }
     try {

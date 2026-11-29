@@ -189,6 +189,19 @@ function statementOf(args: unknown[]): RawSql | null {
   return null;
 }
 
+/**
+ * ใครเขียนประโยคนี้: โค้ดแอป หรือโค้ดเทสที่ยิง SQL เอง (เช่นตัวช่วย fingerprint หรือ trigger
+ * จำลองความล้มเหลว ซึ่งเป็น SQL ของ Postgres โดยเจตนาและไม่มีวันรันบน D1)
+ *
+ * ดูจาก frame แรกของ stack ที่อยู่นอกไฟล์นี้และนอก node_modules คือจุดที่เรียก $queryRaw
+ * จริง ไม่ใช่ดูว่า stack มีไฟล์เทสไหม เพราะโค้ดแอปที่เทสเรียกก็มีไฟล์เทสอยู่ใน stack เสมอ
+ */
+function sqlOrigin(): "app" | "test" {
+  const frames = (new Error().stack ?? "").split("\n").slice(1).map((line) => line.replaceAll("\\", "/"));
+  const caller = frames.find((line) => !line.includes("/src/lib/db.ts") && !line.includes("/node_modules/") && !line.includes("node:"));
+  return caller && /\.test\.ts|\/src\/test\//.test(caller) ? "test" : "app";
+}
+
 function recordSql(method: string, args: unknown[]): void {
   const path = process.env.CAPTURE_SQL_PATH;
   if (!path) return;
@@ -197,7 +210,7 @@ function recordSql(method: string, args: unknown[]): void {
   try {
     // require แบบ dynamic เพื่อไม่ให้ bundle ของ Workers ต้องมี node:fs
     const { appendFileSync } = require("node:fs") as typeof import("node:fs");
-    appendFileSync(path, `${JSON.stringify({ method, sql: statement.sql, count: statement.values.length })}
+    appendFileSync(path, `${JSON.stringify({ method, sql: statement.sql, count: statement.values.length, origin: sqlOrigin() })}
 `, "utf8");
   } catch {
     // การบันทึกล้มเหลวต้องไม่ทำให้คิวรีล้ม เพราะนี่เป็นเครื่องมือตรวจ ไม่ใช่ฟีเจอร์

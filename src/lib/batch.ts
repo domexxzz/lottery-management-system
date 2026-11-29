@@ -87,12 +87,36 @@ function classify(error: unknown): Error {
 /** รันทุกคำสั่งแบบอะตอม คืนผลของแต่ละคำสั่งตามลำดับ */
 export async function runBatch(statements: readonly BatchStatement[]): Promise<unknown[]> {
   if (statements.length === 0) return [];
+  recordBatchStats(statements);
   try {
     return await prisma.$transaction(
       statements.map((statement) => (statement.kind === "query" ? prisma.$queryRaw(statement.sql) : prisma.$executeRaw(statement.sql))),
     );
   } catch (error) {
     throw classify(error);
+  }
+}
+
+/**
+ * ขนาดของแต่ละ batch ลงไฟล์เมื่อ BATCH_STATS_PATH ถูกตั้ง (ใช้วัดตอนทดสอบเท่านั้น)
+ *
+ * D1 จำกัดทั้งพารามิเตอร์ต่อคำสั่งและขนาดของ batch ตัวเลขจริงของงวดขนาดใหญ่จึงต้องวัด
+ * ไม่ใช่เดา ดู scripts/benchmark-writes.ts
+ */
+function recordBatchStats(statements: readonly BatchStatement[]): void {
+  const path = process.env.BATCH_STATS_PATH;
+  if (!path) return;
+  const params = statements.map((statement) => statement.sql.values.length);
+  try {
+    const { appendFileSync } = require("node:fs") as typeof import("node:fs");
+    appendFileSync(path, `${JSON.stringify({
+      statements: statements.length,
+      totalParams: params.reduce((sum, n) => sum + n, 0),
+      maxParams: Math.max(...params),
+      sqlBytes: statements.reduce((sum, statement) => sum + statement.sql.sql.length, 0),
+    })}\n`, "utf8");
+  } catch {
+    // เครื่องมือวัด ต้องไม่ทำให้การเขียนจริงล้ม
   }
 }
 

@@ -30,6 +30,7 @@
     "satang:sql": "tsx scripts/generate-satang-migration.ts",
     "benchmark:seed": "tsx scripts/benchmark-seed.ts",
     "benchmark:queries": "tsx scripts/benchmark-queries.ts",
+    "benchmark:writes": "tsx scripts/benchmark-writes.ts",
     "benchmark:proxy": "tsx scripts/latency-proxy.ts",
     "notify:link": "tsx scripts/link-telegram-user.ts",
     "notify:probe": "tsx scripts/probe-updates.ts",
