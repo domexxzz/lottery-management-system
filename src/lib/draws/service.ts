@@ -119,6 +119,29 @@ type LockOptions = { actorId: string | null; reason: string; requestId?: string 
  *
  * actorId เป็น null ได้เมื่อ job อัตโนมัติเป็นผู้เรียก
  */
+/**
+ * ปิดงวดซ้ำ ให้คืนผลของการปิดครั้งแรกจาก audit แทนการตอบ error
+ *
+ * ผู้ใช้กดปิดซ้ำหรือเน็ตส่งซ้ำแล้วเห็น "ไม่ได้อยู่ในสถานะเปิดรับ" จะเข้าใจว่าปิดไม่สำเร็จ
+ * ทั้งที่งวดปิดไปแล้ว ถ้าอ่านจำนวนจาก audit ไม่ได้ (ไม่มี หรือรูปแบบเปลี่ยน) ตอบ error เดิม
+ * ไม่เดาตัวเลข เพราะคืนจำนวนบิลที่ล็อกผิดแย่กว่าคืน error
+ */
+async function previousLockOrThrow(
+  tx: Prisma.TransactionClient,
+  draw: { id: string; name: string; status: string },
+): Promise<LockOutcome> {
+  const notOpen = new ConflictError(`งวด "${draw.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
+  if (draw.status === "OPEN") throw notOpen;
+  const audit = await tx.auditEvent.findFirst({
+    where: { entityType: "Draw", entityId: draw.id, action: "LOCK" },
+    orderBy: { createdAt: "asc" },
+    select: { after: true },
+  });
+  const after = audit?.after as { billsLocked?: unknown; draftsCancelled?: unknown } | null | undefined;
+  if (typeof after?.billsLocked !== "number" || typeof after.draftsCancelled !== "number") throw notOpen;
+  return { drawId: draw.id, drawName: draw.name, billsLocked: after.billsLocked, draftsCancelled: after.draftsCancelled };
+}
+
 async function lockDrawInTransaction(
   tx: Prisma.TransactionClient,
   drawId: string,
@@ -130,28 +153,28 @@ async function lockDrawInTransaction(
   });
 
   if (!draw) throw new NotFoundError("ไม่พบงวด");
-  if (draw.status !== "OPEN") {
-    throw new ConflictError(`งวด "${draw.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
-  }
+  if (draw.status !== "OPEN") return previousLockOrThrow(tx, draw);
 
   const now = new Date();
 
   /*
-   * ปิดงวดก่อนแตะบิล และเฉพาะเมื่อยังเปิดอยู่จริง
+   * ปิดงวดก่อนแตะบิล และเฉพาะเมื่อยังเปิดอยู่จริง ณ ตอนนี้
    *
    * การยืนยันบิลแบบ batch แตะแถวงวดเป็นคำสั่งแรก (ดู confirmStatements) ถ้าตรงนี้แก้แถว
    * งวดก่อน สองฝั่งจะต่อคิวกันที่แถวงวด: ปิดงวดก่อนก็ทำให้การยืนยันเห็นงวดปิดแล้วและ
    * ถูกปฏิเสธ ยืนยันก่อนก็ทำให้คำสั่งล็อกบิลด้านล่างเห็นบิลนั้นแล้วล็อกตาม ถ้าแก้บิลก่อน
    * (ลำดับเดิม) บิลที่ยืนยันระหว่างนั้นจะค้างเป็น CONFIRMED ในงวดที่ปิดแล้ว
    *
-   * เงื่อนไข status = OPEN ทำให้การปิดงวดพร้อมกันสองครั้งปิดได้ครั้งเดียว
+   * และคำขอปิดพร้อมกัน (กดซ้ำ หรือกดเองพร้อมกับงานปิดอัตโนมัติ) ปิดได้ครั้งเดียว คำขอถัดไป
+   * รอที่แถวงวด แล้วเห็นว่าปิดแล้ว จึงคืนผลของครั้งแรก (hotfix 69bdb97)
    */
   const closed = await tx.draw.updateMany({
     where: { id: draw.id, status: "OPEN" },
     data: { status: "LOCKED", lockedAt: now },
   });
   if (closed.count === 0) {
-    throw new ConflictError(`งวด "${draw.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
+    const current = await tx.draw.findUniqueOrThrow({ where: { id: draw.id }, select: { id: true, name: true, status: true, organizationId: true } });
+    return previousLockOrThrow(tx, current);
   }
 
   const locked = await tx.bill.updateMany({
@@ -211,35 +234,40 @@ async function lockDrawFamily(drawId: string, options: LockOptions): Promise<Loc
       },
     });
     if (!selected) throw new NotFoundError("ไม่พบงวด");
-    if (selected.status !== "OPEN") {
-      throw new ConflictError(`งวด "${selected.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
-    }
 
     const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET")
       && selected.laoFamilyId;
-    const members = paired
-      ? await tx.draw.findMany({
+    const familyOf = (status?: "OPEN") => paired
+      ? tx.draw.findMany({
         where: {
           organizationId: selected.organizationId,
           laoFamilyId: selected.laoFamilyId,
           lotteryType: { in: ["LAO", "LAO_SET"] },
-          status: "OPEN",
+          ...(status ? { status } : {}),
         },
         orderBy: [{ lotteryType: "asc" }, { createdAt: "asc" }],
-        select: { id: true },
+        select: { id: true, name: true, status: true },
       })
-      : [{ id: selected.id }];
-
-    const outcomes: LockOutcome[] = [];
-    for (const member of members) {
-      outcomes.push(await lockDrawInTransaction(tx, member.id, options));
-    }
-    return {
+      : Promise.resolve([selected]);
+    const combine = (outcomes: LockOutcome[]): LockOutcome => ({
       drawId: selected.id,
       drawName: outcomes.map((outcome) => outcome.drawName).join(" + "),
       billsLocked: outcomes.reduce((sum, outcome) => sum + outcome.billsLocked, 0),
       draftsCancelled: outcomes.reduce((sum, outcome) => sum + outcome.draftsCancelled, 0),
-    };
+    });
+
+    // ปิดซ้ำ: คืนผลของการปิดครั้งแรกของทั้งคู่งวด แทนการตอบว่าไม่ได้อยู่ในสถานะเปิดรับ
+    if (selected.status !== "OPEN") {
+      const previous: LockOutcome[] = [];
+      for (const member of await familyOf()) previous.push(await previousLockOrThrow(tx, member));
+      return combine(previous);
+    }
+
+    const outcomes: LockOutcome[] = [];
+    for (const member of await familyOf("OPEN")) {
+      outcomes.push(await lockDrawInTransaction(tx, member.id, options));
+    }
+    return combine(outcomes);
   });
 }
 
@@ -430,7 +458,29 @@ export async function deleteDrawPermanently(
   const alreadyDeleted = await previousDrawDeletion(actor, drawId);
   if (alreadyDeleted) return alreadyDeleted;
 
-  const outcome = await prisma.$transaction(async (tx) => {
+  const outcome = await deleteDrawInTransaction(actor, drawId).catch(async (error: unknown) => {
+    /*
+     * ลบพร้อมกันหลายคำขอ: คำขอที่แพ้เจองวดที่ถูกลบไประหว่างทาง (Prisma P2025 หรือ "ไม่พบงวด")
+     * ถ้ามีบันทึกการลบแล้ว แปลว่าอีกคำขอลบสำเร็จ คืนผลเดียวกับการลบซ้ำตามลำดับ
+     * ไฟล์หลักฐานถูกลบโดยคำขอที่ชนะคำขอเดียว
+     */
+    const deletedMeanwhile = await previousDrawDeletion(actor, drawId);
+    if (deletedMeanwhile) return { storageKeys: [] as string[], result: deletedMeanwhile };
+    throw error;
+  });
+
+  await Promise.all(outcome.storageKeys.map(async (storageKey) => {
+    try {
+      await storage.delete(storageKey);
+    } catch (error) {
+      console.error("Draw deleted but evidence object cleanup failed", { storageKey, error });
+    }
+  }));
+  return outcome.result;
+}
+
+function deleteDrawInTransaction(actor: Actor, drawId: string) {
+  return prisma.$transaction(async (tx) => {
     const draw = await tx.draw.findFirst({
       where: { id: drawId, ...orgScope(actor) },
       select: {
@@ -516,15 +566,6 @@ export async function deleteDrawPermanently(
       },
     };
   });
-
-  await Promise.all(outcome.storageKeys.map(async (storageKey) => {
-    try {
-      await storage.delete(storageKey);
-    } catch (error) {
-      console.error("Draw deleted but evidence object cleanup failed", { storageKey, error });
-    }
-  }));
-  return outcome.result;
 }
 
 /**

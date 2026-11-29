@@ -20,6 +20,10 @@ import { commissionDrawDateKey } from "@/lib/reports/commission-period";
 import { ConflictError } from "@/lib/errors";
 import { moneyDecimal, toSatang } from "@/lib/money";
 
+/*
+ * hotfix 69bdb97 แก้ 10 ข้อในไฟล์นี้ที่เคยเป็น test.fails (ปิดงวด ลบงวด อนุมัติ/ตีกลับผล ตรวจยอด
+ * ปิดบัญชี และบันทึกจ่ายค่าคอม) คอมเมนต์ "พังทุกครั้ง" เหนือเทสเหล่านั้นบันทึกอาการเดิมไว้
+ */
 /**
  * Phase 4 — คำขอซ้ำ (กดสองครั้ง เน็ตหลุดแล้วลองใหม่ เบราว์เซอร์ส่งซ้ำ) ทุกธุรกรรมเงิน
  *
@@ -431,21 +435,23 @@ describe("lockDraw", () => {
    * (draws/service.ts lockDrawInTransaction ตรวจ status !== "OPEN" แล้วโยนทันที ไม่แยก
    * กรณีที่ปิดไปแล้ว) ผู้ดูแลที่กดซ้ำหลังเน็ตหลุดจะเห็นว่าปิดงวดไม่สำเร็จ
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: ปิดงวดซ้ำได้คำตอบเดิม ไม่ใช่ error", async () => {
+  test("ตามลำดับ: ปิดงวดซ้ำได้คำตอบเดิม ไม่ใช่ error", async () => {
     await drawWithBills();
     const first = await lock();
 
     await expect(lock()).resolves.toEqual(first);
   });
 
-  test("พร้อมกัน 5 ครั้ง: ปิดได้ครั้งเดียว audit เดียว บิลล็อกครบ คำขอที่แพ้ได้ ConflictError", async () => {
+  // เดิมคำขอที่แพ้ได้ ConflictError ตั้งแต่ hotfix 69bdb97 ทุกคำขอได้ผลของการปิดครั้งแรก
+  // กติกาเดียวกับการเรียกซ้ำตามลำดับ ผู้ใช้ไม่เห็นข้อความที่อ่านว่าปิดไม่สำเร็จ
+  test("พร้อมกัน 5 ครั้ง: ปิดได้ครั้งเดียว audit เดียว บิลล็อกครบ ทุกคำขอได้ผลเดียวกัน", async () => {
     await drawWithBills();
 
     const { values, errors } = settled(await Promise.allSettled(Array.from({ length: 5 }, lock)));
 
-    expect(values).toHaveLength(1);
-    expect(values[0]).toMatchObject({ billsLocked: 1, draftsCancelled: 1 });
-    expectOnlyConflicts(errors);
+    expect(errors).toEqual([]);
+    expect(values).toHaveLength(5);
+    for (const value of values) expect(value).toMatchObject({ billsLocked: 1, draftsCancelled: 1 });
     expect(await audits(f.draw.id, "LOCK")).toBe(1);
     const statuses = await prisma.bill.groupBy({ by: ["status"], where: { drawId: f.draw.id }, _count: { _all: true } });
     expect(Object.fromEntries(statuses.map((row) => [row.status, row._count._all]))).toEqual({ LOCKED: 1, CANCELLED: 1 });
@@ -474,7 +480,7 @@ describe("deleteDrawPermanently", () => {
    * ทำไม: คำขอที่แพ้อ่านงวดได้ก่อนคำขอแรก commit แล้วรอล็อกตอนลบ พอถึงคิวแถวงวดหายไปแล้ว
    * เส้นทาง "ลบไปแล้ว คืนคำตอบเดิมจาก audit" (previousDrawDeletion) ตรวจแค่ก่อนเปิด transaction
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: ทุกคำขอได้คำตอบเดียวกัน audit เดียว ไม่เหลือข้อมูลลูก", async () => {
+  test("พร้อมกัน 3 ครั้ง: ทุกคำขอได้คำตอบเดียวกัน audit เดียว ไม่เหลือข้อมูลลูก", async () => {
     const billId = await confirmed("บิลในงวด", [bet("123", "100")]);
 
     const { values, errors } = settled(await Promise.allSettled(Array.from({ length: 3 }, () => deleteDrawPermanently(f.actors.OWNER, f.draw.id))));
@@ -528,7 +534,7 @@ describe("approveResult (อนุมัติการแก้ผลหลั�
    * ทำไม: approveResult (results/service.ts) อ่าน status = DRAFT ใน interactive transaction
    * แล้ว update โดยไม่มีเงื่อนไข status ใน WHERE คำขอที่รอล็อกแถวจึงเขียนทับหลังคำขอแรก commit
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: อนุมัติครั้งเดียว ล้างยอดครั้งเดียว", async () => {
+  test("พร้อมกัน 3 ครั้ง: อนุมัติครั้งเดียว ล้างยอดครั้งเดียว", async () => {
     const resultId = await pendingCorrection({ settled: true });
 
     const { errors } = settled(await Promise.allSettled(Array.from({ length: 3 }, () => approveResult(f.actors.OWNER, resultId))));
@@ -558,7 +564,7 @@ describe("rejectResult", () => {
    * รอบสองโยน ConflictError "ผลนี้ถูกตรวจไปแล้ว" (results/service.ts rejectResult ไม่แยกกรณี
    * REJECTED ด้วยเหตุผลเดิม) ต่างจาก approveResult ที่คืนสำเร็จเมื่ออนุมัติไปแล้ว
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: ตีกลับซ้ำได้ความสำเร็จ ไม่ใช่ error", async () => {
+  test("ตามลำดับ: ตีกลับซ้ำได้ความสำเร็จ ไม่ใช่ error", async () => {
     const resultId = await pendingCorrection({ settled: false });
     await reject(resultId);
 
@@ -570,7 +576,7 @@ describe("rejectResult", () => {
    * REJECT ของผลเดียวกัน 3 รายการ และ checkedAt เป็นของคำขอที่ commit ทีหลังสุด
    * ทำไม: rejectResult ตรวจ status = DRAFT ตอนอ่าน แล้ว update โดยไม่มีเงื่อนไข status ใน WHERE
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: ตีกลับครั้งเดียว audit เดียว", async () => {
+  test("พร้อมกัน 3 ครั้ง: ตีกลับครั้งเดียว audit เดียว", async () => {
     const resultId = await pendingCorrection({ settled: false });
 
     const { errors } = settled(await Promise.allSettled(Array.from({ length: 3 }, () => reject(resultId))));
@@ -692,7 +698,7 @@ describe("reconcileSettlement", () => {
    * รอบสองโยน ConflictError "รายการนี้ตรวจสอบยอดไปแล้ว" (settlement/service.ts
    * reconcileSettlement ตรวจ status !== "DRAFT" แล้วโยน ไม่แยกกรณี RECONCILED แล้ว)
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: ตรวจยอดซ้ำได้ความสำเร็จ ไม่ใช่ error", async () => {
+  test("ตามลำดับ: ตรวจยอดซ้ำได้ความสำเร็จ ไม่ใช่ error", async () => {
     const settlement = await calculated();
     await reconcileSettlement(f.actors.ADMIN, settlement.id);
 
@@ -704,7 +710,7 @@ describe("reconcileSettlement", () => {
    * 3 รายการ และ reconciledAt เป็นของคำขอที่ commit ทีหลังสุด (ตรงกับช่องโหว่ใน HANDOFF Phase 3)
    * ทำไม: reconcileSettlement ตรวจ status = DRAFT ตอนอ่าน แล้ว update โดยไม่มีเงื่อนไข status
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: ตรวจยอดครั้งเดียว audit เดียว", async () => {
+  test("พร้อมกัน 3 ครั้ง: ตรวจยอดครั้งเดียว audit เดียว", async () => {
     const settlement = await calculated();
 
     const { errors } = settled(await Promise.allSettled(Array.from({ length: 3 }, () => reconcileSettlement(f.actors.ADMIN, settlement.id))));
@@ -734,7 +740,7 @@ describe("approveSettlement", () => {
    * ทำไม: approveSettlement ข้ามงวดที่ CLOSED แล้วเฉพาะตอนอ่านก่อนเปิด transaction และใน
    * approveSettlementSingle ไม่มีเงื่อนไข status ใน WHERE ของ updateMany/update
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: ปิดบัญชีครั้งเดียว audit เดียว ผู้อนุมัติและเวลาไม่ถูกเขียนทับ", async () => {
+  test("พร้อมกัน 3 ครั้ง: ปิดบัญชีครั้งเดียว audit เดียว ผู้อนุมัติและเวลาไม่ถูกเขียนทับ", async () => {
     await readyToSettle();
     await calculateSettlement(f.actors.ADMIN, f.draw.id);
 
@@ -780,7 +786,7 @@ describe("markAgentCommissionPaid (บันทึกการจ่ายค่
    * (การทำเครื่องหมายใหม่เมื่อยอดเปลี่ยนเป็นความตั้งใจ ดู commission-payment.integration.test.ts
    * แต่คำขอซ้ำที่ยอดเท่าเดิมไม่ควรเปลี่ยนอะไร)
    */
-  test.fails("[ไม่ idempotent] ตามลำดับ: กดซ้ำด้วยยอดเดิมไม่เขียนทับเวลาจ่าย และไม่เขียน audit เพิ่ม", async () => {
+  test("ตามลำดับ: กดซ้ำด้วยยอดเดิมไม่เขียนทับเวลาจ่าย และไม่เขียน audit เพิ่ม", async () => {
     const month = await monthWithSettlement();
     const first = await mark(month);
     const before = await fingerprint();
@@ -810,7 +816,7 @@ describe("markAgentCommissionPaid (บันทึกการจ่ายค่
    * (commission-payment.ts อ่าน findUnique แล้ว upsert แยกกันใน interactive transaction)
    * ธุรกรรมนี้ไม่อยู่ในตาราง 8 ธุรกรรมของ Phase 3 ใน HANDOFF ต้องเพิ่มเข้าแผน
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: audit การบันทึกจ่ายค่าคอมรายการเดียว", async () => {
+  test("พร้อมกัน 3 ครั้ง: audit การบันทึกจ่ายค่าคอมรายการเดียว", async () => {
     const month = await monthWithSettlement();
 
     await Promise.allSettled(Array.from({ length: 3 }, () => mark(month)));
