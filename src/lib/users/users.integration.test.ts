@@ -14,8 +14,10 @@ import {
   listManagedUsers,
   setManagedUserPassword,
   updateManagedUser,
+  getManagedUser,
   type UpdateManagedUserInput,
 } from "./service";
+import { editableAgentFields } from "./editable";
 
 let f: Fixtures;
 
@@ -269,5 +271,43 @@ describe("ตั้งโปรโมชั่นค่าคอมพร้อ�
     await expect(applyCommissionPromotion(f.actors.OWNER, [outsider.id], campaign)).rejects.toThrow(/ไม่พบ Agent/);
     const after = await prisma.agent.findUniqueOrThrow({ where: { id: outsider.id }, select: { commissionPromotionStartsOn: true } });
     expect(after.commissionPromotionStartsOn).toBeNull();
+  });
+});
+
+describe("ฟอร์มแก้ไข Agent", () => {
+  /*
+   * หน้าแก้ไขเคยใส่ค่าสตางค์ดิบลงฟอร์ม (วงเงิน 5,000 บาทแสดงเป็น 500000) กดบันทึกโดยไม่แก้อะไร
+   * วงเงิน เพดานต่อเลข และยอดขั้นต่ำโปรโมชั่นจะคูณ 100 ทุกครั้ง ส่วนอัตราโปรโมชั่นบันทึกไม่ผ่าน
+   */
+  test("บันทึกฟอร์มที่ไม่ได้แก้อะไร ค่าเงินและอัตราในฐานข้อมูลไม่เปลี่ยน", async () => {
+    const created = await newAgent("ตัวแทนฟอร์ม", "form");
+    const user = await prisma.user.findFirstOrThrow({ where: { organizationId: f.org.id, login: created.login } });
+    await updateManagedUser(f.actors.OWNER, user.id, {
+      displayName: "ตัวแทนฟอร์ม", role: "AGENT", status: "ACTIVE",
+      commissionRate: "25.5", laoCommissionRate: "27.25",
+      commissionPromotionStartsOn: "2026-11-01", commissionPromotionEndsOn: "2026-12-01",
+      commissionPromotionThaiMinGross: "20000.50", commissionPromotionLaoMinGross: "15000",
+      commissionPromotionThaiRate: "35", commissionPromotionLaoRate: "30.5",
+      creditLimit: "5000", perNumberLimit: "250.25",
+    });
+    const before = await prisma.agent.findFirstOrThrow({ where: { userId: user.id } });
+
+    const managed = await getManagedUser(f.actors.OWNER, user.id);
+    const form = editableAgentFields(managed.agent!);
+    expect(form).toMatchObject({ creditLimit: "5000", perNumberLimit: "250.25", commissionPromotionThaiMinGross: "20000.5", commissionPromotionThaiRate: "35" });
+    await updateManagedUser(f.actors.OWNER, user.id, {
+      displayName: managed.displayName, role: "AGENT", status: "ACTIVE",
+      agentCode: form.code, agentName: form.name, ...form,
+    });
+
+    const after = await prisma.agent.findFirstOrThrow({ where: { userId: user.id } });
+    const money = (agent: typeof before) => ({
+      creditLimit: agent.creditLimit, perNumberLimit: agent.perNumberLimit,
+      commissionRate: agent.commissionRate, laoCommissionRate: agent.laoCommissionRate,
+      thaiMin: agent.commissionPromotionThaiMinGross, laoMin: agent.commissionPromotionLaoMinGross,
+      thaiRate: agent.commissionPromotionThaiRate, laoRate: agent.commissionPromotionLaoRate,
+    });
+    expect(money(after)).toEqual(money(before));
+    expect(after.creditLimit).toBe(500000n);
   });
 });

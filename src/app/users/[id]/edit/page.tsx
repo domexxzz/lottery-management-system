@@ -1,4 +1,3 @@
-import { rateDecimal } from "@/lib/money";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
@@ -6,6 +5,7 @@ import { can } from "@/lib/auth/permissions";
 import { NotFoundError } from "@/lib/errors";
 import { displayLogin } from "@/lib/users/identity";
 import { getManagedUser } from "@/lib/users/service";
+import { editableAgentFields } from "@/lib/users/editable";
 import { EditUserForm, type EditableUser } from "../../UserForms";
 import "../../users.css";
 
@@ -33,20 +33,7 @@ export default async function EditUserPage({ params }: { params: Promise<{ id: s
     displayName: managedUser.displayName,
     role: managedUser.role,
     status: managedUser.status,
-    agent: managedUser.agent ? {
-      code: managedUser.agent.code,
-      name: managedUser.agent.name,
-      commissionRate: rateDecimal(managedUser.agent.commissionRate).toString(),
-      laoCommissionRate: rateDecimal(managedUser.agent.laoCommissionRate).toString(),
-      commissionPromotionStartsOn: managedUser.agent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? "",
-      commissionPromotionEndsOn: managedUser.agent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? "",
-      commissionPromotionThaiMinGross: managedUser.agent.commissionPromotionThaiMinGross?.toString() ?? "",
-      commissionPromotionLaoMinGross: managedUser.agent.commissionPromotionLaoMinGross?.toString() ?? "",
-      commissionPromotionThaiRate: managedUser.agent.commissionPromotionThaiRate?.toString() ?? "",
-      commissionPromotionLaoRate: managedUser.agent.commissionPromotionLaoRate?.toString() ?? "",
-      creditLimit: managedUser.agent.creditLimit?.toString() ?? "",
-      perNumberLimit: managedUser.agent.perNumberLimit?.toString() ?? "",
-    } : null,
+    agent: managedUser.agent ? editableAgentFields(managedUser.agent) : null,
   };
 
   return <main className="users-page user-edit-page">
