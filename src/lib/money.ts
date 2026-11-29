@@ -234,16 +234,34 @@ export function sumSatang(values: readonly Satang[]): Satang {
  * อยู่ในนิพจน์เดียวกัน เมื่อย้ายครบแล้วค่อยบีบชนิดให้แคบลง
  * ====================================================================== */
 
-/** เงินเป็น Decimal บาท รับสตางค์ (bigint) หรือบาท (Decimal) ก็ได้ */
+/**
+ * เงินเป็น Decimal บาท รับสตางค์ (bigint) หรือบาท (Decimal) ก็ได้
+ *
+ * ตัวเลข number ถูกปฏิเสธเสียงดัง ไม่ใช่เดาหน่วยให้
+ *   ชนิดห้ามส่ง number อยู่แล้ว ทางเดียวที่ number จะมาถึงคือผ่านช่องที่ชนิด
+ *   หลวม เช่น ผลของ raw SQL ที่ประกาศเป็น unknown ซึ่งเกิดขึ้นจริงตอนย้าย:
+ *   CAST(... AS INTEGER) บน Postgres เป็น int4 แล้ว Prisma คืนมาเป็น number
+ *   ไม่ใช่ bigint ค่าเลยถูกมองว่าเป็นบาททั้งที่เป็นสตางค์ และผิดไปร้อยเท่า
+ *   โดยไม่มีอะไรฟ้อง การเดาแทนจะกลบบัคชนิดนี้ไว้ จึงเลือกให้ล้มทันที
+ */
 export function moneyDecimal(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal {
   if (value === null || value === undefined) return ZERO;
-  return typeof value === "bigint" ? fromSatang(value as Satang) : value;
+  if (typeof value === "bigint") return fromSatang(value as Satang);
+  if (typeof value === "number") {
+    throw new Error(`moneyDecimal ได้ number (${value}) ซึ่งไม่บอกหน่วย — ให้ SQL คืน BIGINT หรือแปลงที่ต้นทาง`);
+  }
+  return value;
 }
 
 /** อัตราเป็น Decimal รับหน่วยหนึ่งในหมื่น (bigint) หรืออัตราตรง (Decimal) ก็ได้ */
 export function rateDecimal(value: bigint | Prisma.Decimal | null | undefined): Prisma.Decimal {
   if (value === null || value === undefined) return ZERO;
-  return typeof value === "bigint" ? fromRateE4(value as RateE4) : value;
+  if (typeof value === "bigint") return fromRateE4(value as RateE4);
+  // เหตุผลเดียวกับ moneyDecimal: number ไม่บอกหน่วย จึงไม่เดาให้
+  if (typeof value === "number") {
+    throw new Error(`rateDecimal ได้ number (${value}) ซึ่งไม่บอกหน่วย — ให้ SQL คืน BIGINT หรือแปลงที่ต้นทาง`);
+  }
+  return value;
 }
 
 /** เงินเป็นสตริงสองตำแหน่ง */

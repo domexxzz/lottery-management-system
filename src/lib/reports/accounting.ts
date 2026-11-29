@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { agentPromotionOf } from "@/lib/agents/commission";
 import { Prisma, type DrawStatus, type LotteryType } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -126,7 +127,9 @@ export type AccountingReport = {
   totals: AccountingTotals;
 };
 
-const money = (value: Prisma.Decimal | string | number | null) => Number(value ?? 0);
+/* รับเฉพาะค่าหน่วยบาทจากชั้นโดเมน ไม่รับ bigint เพื่อให้คอมไพเลอร์ฟ้องถ้ามี
+   ใครส่งสตางค์ดิบจากฐานข้อมูลเข้ามา ค่าจากฐานข้อมูลต้องผ่าน moneyDecimal */
+const money = (value: Prisma.Decimal | number | null) => Number(value ?? 0);
 /** ปัดเป็นสตางค์ กันทศนิยมลอยจากการบวกเลขทศนิยม */
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
@@ -175,16 +178,18 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
   const lotteryFilter = query.lotteries.length === 0
     ? Prisma.sql`AND FALSE`
     // เทียบเป็น text เพื่อให้ raw query ทำงานได้ทั้ง public schema และ schema แยกของ integration test
-    : Prisma.sql`AND d."lotteryType"::text IN (${Prisma.join(query.lotteries)})`;
+    : Prisma.sql`AND CAST(d."lotteryType" AS TEXT) IN (${Prisma.join(query.lotteries)})`;
 
   const rows = await prisma.$queryRaw<{
-    drawId: string; agentId: string; bills: number; winners: number; gross: Prisma.Decimal; payout: Prisma.Decimal;
+    drawId: string; agentId: string; bills: number; winners: number;
+    /** จำนวนเต็มสตางค์ */
+    gross: bigint | null; payout: bigint | null;
   }[]>(Prisma.sql`
     SELECT b."drawId", b."agentId",
-           COUNT(*)::int AS bills,
-           COUNT(DISTINCT LOWER(BTRIM(b.title))) FILTER (WHERE (b."totalPayout"::numeric / 100) > 0)::int AS winners,
-           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS gross,
-           COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
+           CAST(COUNT(*) AS INTEGER) AS bills,
+           CAST(COUNT(DISTINCT LOWER(TRIM(b.title))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS winners,
+           COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS gross,
+           COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
     FROM ${table("bills")} b
     JOIN ${table("draws")} d ON d.id = b."drawId"
     WHERE b."organizationId" = ${actor.organizationId}
@@ -239,7 +244,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
     const lines: AccountingAgentLine[] = (rowsByDraw.get(draw.id) ?? [])
       .map((row) => {
         const agent = agentById.get(row.agentId)!;
-        const gross = money(row.gross);
+        const gross = moneyDecimal(row.gross).toNumber();
         /*
          * ของเดิมประมาณค่าคอมของงวดที่ยังไม่คำนวณด้วยเรตปกติเสมอ
          * งวดที่ยอดถึงเกณฑ์โปรโมชั่นแล้วจึงแสดงต่ำกว่าที่ต้องจ่ายจริง
@@ -250,13 +255,13 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
           lotteryType: draw.lotteryType,
           drawDay: drawDay(draw),
           gross: new Prisma.Decimal(gross),
-          payout: new Prisma.Decimal(money(row.payout)),
+          payout: moneyDecimal(row.payout),
           settlement: settlementFactsOf(settlementByKey.get(`${draw.id}:${row.agentId}`)),
         });
         const rate = money(basis.rate);
         const commission = round2(money(basis.commission));
         const net = round2(gross - commission);
-        const payout = settled ? money(row.payout) : 0;
+        const payout = settled ? moneyDecimal(row.payout).toNumber() : 0;
         return {
           agentId: agent.id,
           code: agent.code,

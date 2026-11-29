@@ -1,3 +1,4 @@
+import { moneyText } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { Actor } from "@/lib/auth/context";
@@ -29,7 +30,13 @@ function table(name: string): Prisma.Sql {
   return Prisma.raw(`"${schema}"."${name}"`);
 }
 
-function money(value: unknown): string {
+/** ยอดเงินจาก raw SQL เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทที่นี่ */
+function money(value: bigint | Prisma.Decimal | null | undefined): string {
+  return moneyText(value);
+}
+
+/** สัดส่วนเป็นเปอร์เซ็นต์อยู่แล้ว ไม่ใช่เงิน จึงไม่แปลงหน่วย */
+function percent(value: Prisma.Decimal | number | null | undefined): string {
   return Number(value ?? 0).toFixed(2);
 }
 
@@ -83,19 +90,19 @@ const drawProfitRanking = define({
   }),
   async run(actor, params) {
     const rows = await prisma.$queryRaw<
-      { draw_name: string; cutoff_at: Date; gross: unknown; payout: unknown; commission: unknown; net: unknown }[]
+      { draw_name: string; cutoff_at: Date; gross: bigint | null; payout: bigint | null; commission: bigint | null; net: bigint | null }[]
     >`
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
-             SUM((s."gross"::numeric / 100)) AS gross,
-             SUM((s."payout"::numeric / 100)) AS payout,
-             SUM((s."commission"::numeric / 100)) AS commission,
-             SUM((s."net"::numeric / 100)) AS net
+             CAST(SUM(s."gross") AS BIGINT) AS gross,
+             CAST(SUM(s."payout") AS BIGINT) AS payout,
+             CAST(SUM(s."commission") AS BIGINT) AS commission,
+             CAST(SUM(s."net") AS BIGINT) AS net
       FROM ${table("settlements")} s
       JOIN ${table("draws")} d ON d."id" = s."drawId"
       WHERE s."organizationId" = ${actor.organizationId}
       GROUP BY d."id", d."name", d."cutoffAt"
-      ORDER BY SUM(s."net") ${params.order === "best" ? Prisma.raw("DESC") : Prisma.raw("ASC")}
+      ORDER BY CAST(SUM(s."net") AS BIGINT) ${params.order === "best" ? Prisma.raw("DESC") : Prisma.raw("ASC")}
       LIMIT ${params.limit}
     `;
     return {
@@ -133,17 +140,19 @@ const customerRanking = define({
         customer_reference: string;
         bills: unknown;
         draws_played: unknown;
-        spend: unknown;
-        avg_bill: unknown;
-        winnings: unknown;
+        spend: bigint | null;
+        avg_bill: bigint | null;
+        winnings: bigint | null;
       }[]
     >`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
              COUNT(DISTINCT b."drawId") AS draws_played,
-             SUM((b."totalStake"::numeric / 100)) AS spend,
-             AVG((b."totalStake"::numeric / 100)) AS avg_bill,
-             SUM((b."totalPayout"::numeric / 100)) AS winnings
+             CAST(SUM(b."totalStake") AS BIGINT) AS spend,
+             -- AVG ของสตางค์ได้ทศนิยม ปัดเป็นจำนวนเต็มใน SQL เพื่อให้ Postgres
+             -- กับ SQLite ได้ค่าเท่ากัน และฝั่ง TS รับเป็นสตางค์เหมือนคอลัมน์อื่น
+             CAST(ROUND(AVG(b."totalStake")) AS BIGINT) AS avg_bill,
+             CAST(SUM(b."totalPayout") AS BIGINT) AS winnings
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
@@ -180,16 +189,16 @@ const customerDetail = define({
         draw_name: string;
         cutoff_at: Date;
         draw_sequence: number | null;
-        stake: unknown;
-        payout: unknown;
+        stake: bigint | null;
+        payout: bigint | null;
         items: unknown;
       }[]
     >`
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
              b."drawSequence" AS draw_sequence,
-             (b."totalStake"::numeric / 100) AS stake,
-             (b."totalPayout"::numeric / 100) AS payout,
+             b."totalStake" AS stake,
+             b."totalPayout" AS payout,
              (SELECT COUNT(*) FROM ${table("bill_items")} bi WHERE bi."billId" = b."id") AS items
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d."id" = b."drawId"
@@ -240,12 +249,12 @@ const numberDemand = define({
       : Prisma.empty;
 
     const rows = await prisma.$queryRaw<
-      { number: string; prize_type: string; item_count: unknown; stake: unknown }[]
+      { number: string; prize_type: string; item_count: unknown; stake: bigint | null }[]
     >`
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM((bi."stake"::numeric / 100)) AS stake
+             CAST(SUM(bi."stake") AS BIGINT) AS stake
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -253,7 +262,7 @@ const numberDemand = define({
         AND b."status" IN (${COUNTED})
         ${drawFilter}
       GROUP BY bi."number", pt."name"
-      ORDER BY COUNT(*) DESC, SUM(bi."stake") DESC, bi."number" ASC
+      ORDER BY COUNT(*) DESC, CAST(SUM(bi."stake") AS BIGINT) DESC, bi."number" ASC
       LIMIT ${params.limit}
     `;
     return {
@@ -278,13 +287,13 @@ const prizeTypeMix = define({
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
     const rows = await prisma.$queryRaw<
-      { prize_type: string; item_count: unknown; stake: unknown; share: unknown }[]
+      { prize_type: string; item_count: unknown; stake: bigint | null; share: Prisma.Decimal | null }[]
     >`
       SELECT pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM((bi."stake"::numeric / 100)) AS stake,
+             CAST(SUM(bi."stake") AS BIGINT) AS stake,
              ROUND(
-               100.0 * SUM((bi."stake"::numeric / 100)) / NULLIF(SUM(SUM((bi."stake"::numeric / 100))) OVER (), 0),
+               100.0 * CAST(SUM(bi."stake") AS BIGINT) / NULLIF(SUM(CAST(SUM(bi."stake") AS BIGINT)) OVER (), 0),
                2
              ) AS share
       FROM ${table("bill_items")} bi
@@ -293,7 +302,7 @@ const prizeTypeMix = define({
       WHERE bi."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
       GROUP BY pt."name"
-      ORDER BY SUM(bi."stake") DESC
+      ORDER BY CAST(SUM(bi."stake") AS BIGINT) DESC
       LIMIT ${params.limit}
     `;
     return {
@@ -303,7 +312,7 @@ const prizeTypeMix = define({
         prizeType: sanitizeLabel(row.prize_type),
         itemCount: num(row.item_count),
         stake: money(row.stake),
-        sharePercent: row.share === null ? "0.00" : money(row.share),
+        sharePercent: percent(row.share),
       })),
     };
   },
@@ -320,23 +329,23 @@ const agentPerformance = define({
         name: string;
         bills: unknown;
         customers: unknown;
-        sales: unknown;
-        payout: unknown;
+        sales: bigint | null;
+        payout: bigint | null;
       }[]
     >`
       SELECT a."code" AS code,
              a."name" AS name,
              COUNT(b."id") AS bills,
              COUNT(DISTINCT b."title") AS customers,
-             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales,
-             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
+             COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
       FROM ${table("agents")} a
       LEFT JOIN ${table("bills")} b
         ON b."agentId" = a."id"
        AND b."status" IN (${COUNTED})
       WHERE a."organizationId" = ${actor.organizationId}
       GROUP BY a."id", a."code", a."name"
-      ORDER BY COALESCE(SUM(b."totalStake"), 0) DESC, a."code" ASC
+      ORDER BY COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) DESC, a."code" ASC
       LIMIT ${params.limit}
     `;
     return {
@@ -361,13 +370,13 @@ const salesByMonth = define({
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
     const rows = await prisma.$queryRaw<
-      { period: string; draws: unknown; bills: unknown; sales: unknown; payout: unknown }[]
+      { period: string; draws: unknown; bills: unknown; sales: bigint | null; payout: bigint | null }[]
     >`
       SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
              COUNT(DISTINCT d."id") AS draws,
              COUNT(b."id") AS bills,
-             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales,
-             COALESCE(SUM((b."totalPayout"::numeric / 100)), 0) AS payout
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
+             COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
       FROM ${table("draws")} d
       LEFT JOIN ${table("bills")} b
         ON b."drawId" = d."id"
@@ -409,11 +418,11 @@ const churnedCustomers = define({
 
     const recentIds = recent.map((draw) => draw.id);
     const rows = await prisma.$queryRaw<
-      { customer_reference: string; bills: unknown; spend: unknown; last_draw: string; last_cutoff: Date }[]
+      { customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: Date }[]
     >`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
-             SUM((b."totalStake"::numeric / 100)) AS spend,
+             CAST(SUM(b."totalStake") AS BIGINT) AS spend,
              (ARRAY_AGG(d."name" ORDER BY d."cutoffAt" DESC))[1] AS last_draw,
              MAX(d."cutoffAt") AS last_cutoff
       FROM ${table("bills")} b
@@ -422,7 +431,7 @@ const churnedCustomers = define({
         AND b."status" IN (${COUNTED})
       GROUP BY b."title"
       HAVING COUNT(*) FILTER (WHERE b."drawId" IN (${Prisma.join(recentIds)})) = 0
-      ORDER BY SUM(b."totalStake") DESC, b."title" ASC
+      ORDER BY CAST(SUM(b."totalStake") AS BIGINT) DESC, b."title" ASC
       LIMIT ${params.limit}
     `;
     return {
@@ -461,13 +470,17 @@ const riskByNumber = define({
       };
     }
     const rows = await prisma.$queryRaw<
-      { number: string; prize_type: string; item_count: unknown; stake: unknown; payout: unknown }[]
+      { number: string; prize_type: string; item_count: unknown; stake: bigint | null; payout: bigint | null }[]
     >`
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
-             SUM((bi."stake"::numeric / 100)) AS stake,
-             SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)) AS payout
+             CAST(SUM(bi."stake") AS BIGINT) AS stake,
+             -- เงินรางวัลต่อรายการ = stake(สตางค์) * rate(หน่วยหนึ่งในหมื่น) / 10000
+           -- หารด้วยจำนวนเต็มแบบปัดครึ่งขึ้นทีละแถวก่อนรวม ให้ตรงกับ
+           -- itemPayoutSatang ใน src/lib/money.ts เป๊ะ ๆ และเป็นจำนวนเต็ม
+           -- ล้วนจึงได้ผลเท่ากันทั้งบน Postgres และ SQLite
+             CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT) AS payout
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -475,7 +488,7 @@ const riskByNumber = define({
         AND b."drawId" = ${draw.id}
         AND b."status" IN (${COUNTED})
       GROUP BY bi."number", pt."name"
-      ORDER BY SUM(bi."stake" * bi."payoutRateSnapshot") DESC
+      ORDER BY CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT) DESC
       LIMIT ${params.limit}
     `;
     return {
@@ -514,7 +527,7 @@ const customerNumberRepeat = define({
         customer_reference: string;
         number: string;
         item_count: unknown;
-        stake: unknown;
+        stake: bigint | null;
         bills: unknown;
         draws: unknown;
         prize_types: unknown;
@@ -523,7 +536,7 @@ const customerNumberRepeat = define({
       SELECT b."title" AS customer_reference,
              bi."number" AS number,
              COUNT(*) AS item_count,
-             SUM((bi."stake"::numeric / 100)) AS stake,
+             CAST(SUM(bi."stake") AS BIGINT) AS stake,
              COUNT(DISTINCT b."id") AS bills,
              COUNT(DISTINCT b."drawId") AS draws,
              COUNT(DISTINCT bi."prizeTypeId") AS prize_types
@@ -533,7 +546,7 @@ const customerNumberRepeat = define({
         AND b."status" IN (${COUNTED})
       GROUP BY b."title", bi."number"
       HAVING COUNT(*) >= ${params.minItems}
-      ORDER BY COUNT(*) DESC, SUM(bi."stake") DESC, b."title" ASC
+      ORDER BY COUNT(*) DESC, CAST(SUM(bi."stake") AS BIGINT) DESC, b."title" ASC
       LIMIT ${params.limit}
     `;
     return {

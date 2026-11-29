@@ -1374,15 +1374,22 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
    * ตรรกะการจำแนกสถานะต้องตรงกับ slipFacts กับ betStatusOf เป๊ะ ๆ มี
    * bet-history.integration.test.ts ล็อกไว้ทุกกรณี
    */
+  /*
+   * ธงสถานะเก็บเป็น 0/1 ไม่ใช่ boolean
+   *
+   * SQLite ไม่มี bool_or และไม่มีชนิด boolean จริง ส่วน Postgres ไม่ยอมให้เอา
+   * จำนวนเต็มมาใช้เป็นเงื่อนไขตรง ๆ การเทียบ = 1 จึงเป็นรูปเดียวที่ทั้งสองฐานรับ
+   */
   const tabColumn = Prisma.sql`CASE
-    WHEN NOT has_active THEN 'CANCELLED'
-    WHEN has_won THEN 'WON'
-    WHEN has_pending THEN 'PENDING'
+    WHEN has_active = 0 THEN 'CANCELLED'
+    WHEN has_won = 1 THEN 'WON'
+    WHEN has_pending = 1 THEN 'PENDING'
     ELSE 'LOST'
   END`;
   const tabFilter = filter.tab === "ALL"
-    ? Prisma.sql`has_active`
+    ? Prisma.sql`has_active = 1`
     : Prisma.sql`tab = ${filter.tab}`;
+  const page = Math.max(1, Math.floor(filter.page ?? 1));
   const order = {
     oldest: Prisma.sql`created_at ASC, slip_id ASC`,
     stake_desc: Prisma.sql`total_stake DESC, created_at DESC, slip_id DESC`,
@@ -1390,17 +1397,20 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     newest: Prisma.sql`created_at DESC, slip_id DESC`,
   }[filter.sort ?? "newest"];
 
-  const [summary] = await prisma.$queryRaw<{
-    payload: {
-      tally: Partial<Record<BetTab, number>>;
-      activeStake: string;
-      activePayout: string;
-      highestSequence: number | null;
-      total: number;
-      page: number;
-      pageCount: number;
-      pageIds: string[];
-    };
+  /*
+   * คืนผลเป็นแถวที่มีคอลัมน์บอกชนิด ไม่ใช่ JSON ก้อนเดียว
+   *
+   * ของเดิมประกอบ json_build_object + json_object_agg + json_agg ซึ่งเป็น
+   * ฟังก์ชันของ Postgres ที่ SQLite ไม่มี (ชื่อต่างและรับอาร์กิวเมนต์ต่าง)
+   * การแยกเป็นแถวแบบ UNION ALL ใช้ได้ทั้งสองฐานและยังเป็นคิวรีเดียวเหมือนเดิม
+   * จึงไม่เสียรอบเดินทางที่ตั้งใจประหยัดไว้
+   */
+  const summaryRows = await prisma.$queryRaw<{
+    kind: string;
+    key: string | null;
+    /** จำนวนเต็ม: ยอดเงินเป็นสตางค์ ส่วนที่เหลือเป็นจำนวนนับ */
+    num: bigint | null;
+    ord: number;
   }[]>(Prisma.sql`
     WITH matched AS (
       SELECT DISTINCT COALESCE(b."slipId", b."id") AS slip_id
@@ -1415,7 +1425,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
             : Prisma.sql`AND b."drawId" IN (${Prisma.join(drawIds)})`}
         ${likePattern === null
           ? Prisma.empty
-          : Prisma.sql`AND (b."billNumber" ILIKE ${likePattern} OR b."title" ILIKE ${likePattern})`}
+          : Prisma.sql`AND (LOWER(b."billNumber") LIKE LOWER(${likePattern}) ESCAPE '\\' OR LOWER(b."title") LIKE LOWER(${likePattern}) ESCAPE '\\')`}
         ${filter.dateFrom ? Prisma.sql`AND b."createdAt" >= ${filter.dateFrom}` : Prisma.empty}
         ${filter.dateTo ? Prisma.sql`AND b."createdAt" <= ${filter.dateTo}` : Prisma.empty}
     ),
@@ -1426,7 +1436,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
      */
     parts AS (
       SELECT COALESCE(b."slipId", b."id") AS slip_id,
-             b."id", b."status", (b."totalStake"::numeric / 100) AS "totalStake", (b."totalPayout"::numeric / 100) AS "totalPayout", b."createdAt", b."drawSequence"
+             b."id", b."status", b."totalStake" AS "totalStake", b."totalPayout" AS "totalPayout", b."createdAt", b."drawSequence"
       FROM ${table("bills")} b
       JOIN matched m ON m.slip_id = COALESCE(b."slipId", b."id")
       WHERE b."organizationId" = ${actor.organizationId}
@@ -1435,12 +1445,12 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     ),
     slips AS (
       SELECT slip_id,
-             bool_or("status" <> 'CANCELLED') AS has_active,
-             bool_or("status" = 'SETTLED' AND "totalPayout" > 0) AS has_won,
-             bool_or("status" IN ('CONFIRMED', 'LOCKED')) AS has_pending,
+             MAX(CASE WHEN "status" <> 'CANCELLED' THEN 1 ELSE 0 END) AS has_active,
+             MAX(CASE WHEN "status" = 'SETTLED' AND "totalPayout" > 0 THEN 1 ELSE 0 END) AS has_won,
+             MAX(CASE WHEN "status" IN ('CONFIRMED', 'LOCKED') THEN 1 ELSE 0 END) AS has_pending,
              -- ยอดเงินนับจากบิลย่อยที่ยังไม่ถูกยกเลิก ถ้าถูกยกเลิกหมดจึงนับทั้งหมด
-             COALESCE(SUM("totalStake") FILTER (WHERE "status" <> 'CANCELLED'), SUM("totalStake")) AS total_stake,
-             COALESCE(SUM("totalPayout") FILTER (WHERE "status" <> 'CANCELLED'), SUM("totalPayout")) AS total_payout,
+             COALESCE(CAST(SUM("totalStake") FILTER (WHERE "status" <> 'CANCELLED') AS BIGINT), CAST(SUM("totalStake") AS BIGINT)) AS total_stake,
+             COALESCE(CAST(SUM("totalPayout") FILTER (WHERE "status" <> 'CANCELLED') AS BIGINT), CAST(SUM("totalPayout") AS BIGINT)) AS total_payout,
              -- วันที่ของโพยคือวันที่ของบิลใบหลัก ซึ่งเป็นใบที่ id ตรงกับ slip_id
              COALESCE(MAX("createdAt") FILTER (WHERE "id" = slip_id), MIN("createdAt")) AS created_at,
              MAX("drawSequence") AS highest_sequence
@@ -1450,42 +1460,60 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     classified AS (SELECT *, ${tabColumn} AS tab FROM slips),
     chosen AS (SELECT * FROM classified WHERE ${tabFilter}),
     paging AS (
-      SELECT COUNT(*)::int AS total,
-             GREATEST(1, CEIL(COUNT(*)::numeric / ${pageSize})::int) AS page_count
+      -- เพดานหน้าแบบจำนวนเต็มล้วน GREATEST/LEAST และ CEIL กับ numeric เป็นของ
+      -- Postgres เท่านั้น การปัดขึ้นด้วย (n + s - 1) / s ใช้ได้ทั้งสองฐาน
+      SELECT CAST(COUNT(*) AS INTEGER) AS total,
+             CASE WHEN COUNT(*) = 0 THEN 1
+                  ELSE CAST((COUNT(*) + ${pageSize} - 1) / ${pageSize} AS INTEGER) END AS page_count
       FROM chosen
+    ),
+    -- หน้าที่ขอเกินจำนวนที่มีให้ถอยมาหน้าสุดท้าย ไม่ใช่คืนหน้าว่าง
+    shown AS (
+      SELECT CASE WHEN ${page} > page_count THEN page_count ELSE ${page} END AS page, page_count, total
+      FROM paging
+    ),
+    picked AS (
+      SELECT slip_id, ROW_NUMBER() OVER (ORDER BY ${order}) AS ord
+      FROM chosen
+      ORDER BY ${order}
+      LIMIT ${pageSize}
+      OFFSET (SELECT (page - 1) * ${pageSize} FROM shown)
     )
-    SELECT json_build_object(
-      'tally', (SELECT COALESCE(json_object_agg(tab, n), '{}'::json)
-                FROM (SELECT tab, COUNT(*)::int AS n FROM classified GROUP BY tab) counted),
-      'activeStake', (SELECT COALESCE(SUM(total_stake), 0)::text FROM classified WHERE has_active),
-      'activePayout', (SELECT COALESCE(SUM(total_payout), 0)::text FROM classified WHERE has_active),
-      'highestSequence', (SELECT MAX(highest_sequence) FROM classified),
-      'total', (SELECT total FROM paging),
-      'pageCount', (SELECT page_count FROM paging),
-      -- หน้าที่ขอเกินจำนวนที่มีให้ถอยมาหน้าสุดท้าย ไม่ใช่คืนหน้าว่าง
-      'page', (SELECT LEAST(GREATEST(${Math.max(1, Math.floor(filter.page ?? 1))}, 1), page_count) FROM paging),
-      'pageIds', (SELECT COALESCE(json_agg(slip_id ORDER BY ord), '[]'::json) FROM (
-         SELECT slip_id, ROW_NUMBER() OVER (ORDER BY ${order}) AS ord
-         FROM chosen
-         ORDER BY ${order}
-         LIMIT ${pageSize}
-         OFFSET (SELECT (LEAST(GREATEST(${Math.max(1, Math.floor(filter.page ?? 1))}, 1), page_count) - 1) * ${pageSize} FROM paging)
-       ) picked)
-    ) AS payload
+    SELECT 'tally' AS kind, tab AS key, CAST(COUNT(*) AS BIGINT) AS num, 0 AS ord
+    FROM classified GROUP BY tab
+    UNION ALL SELECT 'active_stake', NULL, COALESCE(CAST(SUM(total_stake) AS BIGINT), 0), 0 FROM classified WHERE has_active = 1
+    UNION ALL SELECT 'active_payout', NULL, COALESCE(CAST(SUM(total_payout) AS BIGINT), 0), 0 FROM classified WHERE has_active = 1
+    UNION ALL SELECT 'highest_sequence', NULL, CAST(MAX(highest_sequence) AS BIGINT), 0 FROM classified
+    UNION ALL SELECT 'total', NULL, CAST(total AS BIGINT), 0 FROM shown
+    UNION ALL SELECT 'page_count', NULL, CAST(page_count AS BIGINT), 0 FROM shown
+    UNION ALL SELECT 'page', NULL, CAST(page AS BIGINT), 0 FROM shown
+    UNION ALL SELECT 'page_id', slip_id, CAST(0 AS BIGINT), CAST(ord AS INTEGER) FROM picked
   `);
 
-  const payload = summary?.payload ?? {
-    tally: {}, activeStake: "0", activePayout: "0", highestSequence: null,
-    total: 0, page: 1, pageCount: 1, pageIds: [],
+  const scalar = (kind: string): bigint | null => summaryRows.find((row) => row.kind === kind)?.num ?? null;
+  const tally = new Map<string, number>(
+    summaryRows.filter((row) => row.kind === "tally" && row.key !== null).map((row) => [row.key!, Number(row.num ?? 0)]),
+  );
+  const pageIds = summaryRows
+    .filter((row) => row.kind === "page_id" && row.key !== null)
+    .sort((left, right) => left.ord - right.ord)
+    .map((row) => row.key!);
+  const payload = {
+    activeStake: scalar("active_stake") ?? 0n,
+    activePayout: scalar("active_payout") ?? 0n,
+    // เลขรันของบิลเป็นจำนวนนับ ผู้เรียกคาด number ไม่ใช่ bigint
+    highestSequence: ((value) => value === null ? null : Number(value))(scalar("highest_sequence")),
+    total: Number(scalar("total") ?? 0n),
+    page: Number(scalar("page") ?? 1n),
+    pageCount: Number(scalar("page_count") ?? 1n),
   };
-  const pageIds: string[] = payload.pageIds ?? [];
 
   const counts: Record<BetTab, number> = {
-    ALL: (payload.tally.PENDING ?? 0) + (payload.tally.WON ?? 0) + (payload.tally.LOST ?? 0),
-    PENDING: payload.tally.PENDING ?? 0,
-    WON: payload.tally.WON ?? 0,
-    LOST: payload.tally.LOST ?? 0,
-    CANCELLED: payload.tally.CANCELLED ?? 0,
+    ALL: (tally.get("PENDING") ?? 0) + (tally.get("WON") ?? 0) + (tally.get("LOST") ?? 0),
+    PENDING: tally.get("PENDING") ?? 0,
+    WON: tally.get("WON") ?? 0,
+    LOST: tally.get("LOST") ?? 0,
+    CANCELLED: tally.get("CANCELLED") ?? 0,
   };
 
   /*
@@ -1519,8 +1547,8 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     pageSize,
     total: payload.total ?? 0,
     totals: {
-      stake: new Prisma.Decimal(payload.activeStake ?? "0"),
-      payout: new Prisma.Decimal(payload.activePayout ?? "0"),
+      stake: moneyDecimal(payload.activeStake),
+      payout: moneyDecimal(payload.activePayout),
     },
     sequence: {
       highest: payload.highestSequence ?? null,

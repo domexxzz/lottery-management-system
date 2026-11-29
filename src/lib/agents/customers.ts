@@ -12,8 +12,9 @@ type CustomerQueryRow = {
   key: string;
   name: string;
   billCount: number;
-  gross: Prisma.Decimal | string;
-  payout: Prisma.Decimal | string;
+  /** จำนวนเต็มสตางค์ SQL ไม่หารให้ เพราะ SQLite ไม่มีทศนิยมแบบ exact */
+  gross: bigint | null;
+  payout: bigint | null;
   lastBillAt: Date;
 };
 
@@ -26,9 +27,9 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
   const rows = await prisma.$queryRaw<CustomerQueryRow[]>(Prisma.sql`
     WITH normalized AS (
       SELECT b."agentId",
-             CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(BTRIM(b.title)) END AS key,
-             CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE BTRIM(b.title) END AS name,
-             (b."totalStake"::numeric / 100) AS "totalStake", (b."totalPayout"::numeric / 100) AS "totalPayout", b."createdAt"
+             CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
+             CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE TRIM(b.title) END AS name,
+             b."totalStake" AS "totalStake", b."totalPayout" AS "totalPayout", b."createdAt"
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
@@ -37,9 +38,9 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
     )
     SELECT n."agentId", a.code AS "agentCode", a.name AS "agentName",
            n.key, MIN(n.name) AS name,
-           COUNT(*)::int AS "billCount",
-           COALESCE(SUM((n."totalStake"::numeric / 100)), 0) AS gross,
-           COALESCE(SUM((n."totalPayout"::numeric / 100)), 0) AS payout,
+           CAST(COUNT(*) AS INTEGER) AS "billCount",
+           COALESCE(CAST(SUM(n."totalStake") AS BIGINT), 0) AS gross,
+           COALESCE(CAST(SUM(n."totalPayout") AS BIGINT), 0) AS payout,
            MAX(n."createdAt") AS "lastBillAt"
     FROM normalized n
     JOIN ${table("agents")} a ON a.id = n."agentId"
@@ -54,8 +55,8 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
     key: row.key,
     name: row.name,
     billCount: row.billCount,
-    gross: Number(row.gross),
-    payout: Number(row.payout),
+    gross: moneyDecimal(row.gross).toNumber(),
+    payout: moneyDecimal(row.payout).toNumber(),
     lastBillAt: row.lastBillAt,
   }));
 }

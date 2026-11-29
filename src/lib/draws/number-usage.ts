@@ -199,7 +199,7 @@ export async function reconcileNumberUsage(
                   ELSE bi."number" END AS num,
              -- bill_items.stake เป็นสตางค์แล้วเหมือนกับ usedStake จึงรวมตรง ๆ
              -- รอยต่อที่เคยต้องคูณร้อยหายไปตอนแปลง bill_items ใน Phase 2c
-             SUM(bi."stake")::bigint AS used
+             CAST(CAST(SUM(bi."stake") AS BIGINT) AS BIGINT) AS used
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -214,8 +214,8 @@ export async function reconcileNumberUsage(
     )
     SELECT COALESCE(c.prize_type_id, a.prize_type_id) AS "prizeTypeId",
            COALESCE(c.num, a.num) AS "number",
-           COALESCE(c.used, 0)::bigint AS "counter",
-           COALESCE(a.used, 0)::bigint AS "actual"
+           CAST(COALESCE(c.used, 0) AS BIGINT) AS "counter",
+           CAST(COALESCE(a.used, 0) AS BIGINT) AS "actual"
       FROM counter c
       FULL OUTER JOIN actual a ON a.prize_type_id = c.prize_type_id AND a.num = c.num
      WHERE COALESCE(c.used, 0) <> COALESCE(a.used, 0)

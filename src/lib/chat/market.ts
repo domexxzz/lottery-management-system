@@ -1,3 +1,4 @@
+import { moneyDecimal, moneyText } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -20,8 +21,9 @@ function table(name: string): Prisma.Sql {
   return Prisma.raw(`"${schema}"."${name}"`);
 }
 
-function money(value: unknown): string {
-  return Number(value ?? 0).toFixed(2);
+/** ยอดเงินจาก raw SQL เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทที่นี่ */
+function money(value: bigint | Prisma.Decimal | null | undefined): string {
+  return moneyText(value);
 }
 
 function percent(value: unknown): string {
@@ -71,11 +73,11 @@ export type MarketInsight = {
 
 async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"]> {
   const rows = await prisma.$queryRaw<
-    { prize_type: string; stake: unknown; share: unknown; item_count: unknown }[]
+    { prize_type: string; stake: bigint | null; share: unknown; item_count: unknown }[]
   >`
     SELECT pt."name" AS prize_type,
-           SUM((bi."stake"::numeric / 100)) AS stake,
-           100.0 * SUM((bi."stake"::numeric / 100)) / NULLIF(SUM(SUM((bi."stake"::numeric / 100))) OVER (), 0) AS share,
+           CAST(SUM(bi."stake") AS BIGINT) AS stake,
+           100.0 * CAST(SUM(bi."stake") AS BIGINT) / NULLIF(SUM(CAST(SUM(bi."stake") AS BIGINT)) OVER (), 0) AS share,
            COUNT(*) AS item_count
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
@@ -83,7 +85,7 @@ async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"
     WHERE bi."organizationId" = ${actor.organizationId}
       AND b."status" IN (${COUNTED})
     GROUP BY pt."name"
-    ORDER BY SUM(bi."stake") DESC
+    ORDER BY CAST(SUM(bi."stake") AS BIGINT) DESC
     LIMIT 9
   `;
   return {
@@ -100,18 +102,18 @@ async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"
 
 async function buildChannelMix(actor: Actor): Promise<MarketInsight["channelMix"]> {
   const rows = await prisma.$queryRaw<
-    { code: string; sales: unknown; share: unknown; customers: unknown }[]
+    { code: string; sales: bigint | null; share: unknown; customers: unknown }[]
   >`
     SELECT a."code" AS code,
-           SUM((b."totalStake"::numeric / 100)) AS sales,
-           100.0 * SUM((b."totalStake"::numeric / 100)) / NULLIF(SUM(SUM((b."totalStake"::numeric / 100))) OVER (), 0) AS share,
+           CAST(SUM(b."totalStake") AS BIGINT) AS sales,
+           100.0 * CAST(SUM(b."totalStake") AS BIGINT) / NULLIF(SUM(CAST(SUM(b."totalStake") AS BIGINT)) OVER (), 0) AS share,
            COUNT(DISTINCT b."title") AS customers
     FROM ${table("bills")} b
     JOIN ${table("agents")} a ON a."id" = b."agentId"
     WHERE b."organizationId" = ${actor.organizationId}
       AND b."status" IN (${COUNTED})
     GROUP BY a."code"
-    ORDER BY SUM(b."totalStake") DESC
+    ORDER BY CAST(SUM(b."totalStake") AS BIGINT) DESC
     LIMIT 10
   `;
   return {
@@ -140,7 +142,7 @@ async function buildConcentration(
   >`
     WITH per_customer AS (
       SELECT b."title" AS title,
-             SUM((b."totalStake"::numeric / 100)) AS spend,
+             CAST(SUM(b."totalStake") AS BIGINT) AS spend,
              COUNT(DISTINCT b."drawId") AS draws
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
@@ -153,10 +155,10 @@ async function buildConcentration(
       FROM per_customer
     )
     SELECT COUNT(*) AS total_customers,
-           100.0 * SUM(spend) FILTER (WHERE position <= 5) / NULLIF(MAX(total_spend), 0) AS top5_share,
-           100.0 * SUM(spend) FILTER (WHERE position <= 10) / NULLIF(MAX(total_spend), 0) AS top10_share,
+           100.0 * CAST(SUM(spend) FILTER (WHERE position <= 5) AS BIGINT) / NULLIF(CAST(MAX(total_spend) AS BIGINT), 0) AS top5_share,
+           100.0 * CAST(SUM(spend) FILTER (WHERE position <= 10) AS BIGINT) / NULLIF(CAST(MAX(total_spend) AS BIGINT), 0) AS top10_share,
            COUNT(*) FILTER (WHERE draws > 1) AS multi_draw_customers,
-           100.0 * SUM(spend) FILTER (WHERE draws > 1) / NULLIF(MAX(total_spend), 0) AS multi_draw_share
+           100.0 * CAST(SUM(spend) FILTER (WHERE draws > 1) AS BIGINT) / NULLIF(CAST(MAX(total_spend) AS BIGINT), 0) AS multi_draw_share
     FROM ranked
   `;
   const row = rows[0];
@@ -170,9 +172,9 @@ async function buildConcentration(
 }
 
 async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
-  const months = await prisma.$queryRaw<{ period: string; sales: unknown }[]>`
+  const months = await prisma.$queryRaw<{ period: string; sales: bigint | null }[]>`
     SELECT TO_CHAR(d."cutoffAt", 'YYYY-MM') AS period,
-           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
+           COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"
@@ -211,8 +213,9 @@ async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
     WHERE firsts.first_month = ${latest.period}
   `;
 
-  const latestSales = Number(latest.sales ?? 0);
-  const previousSales = previous ? Number(previous.sales ?? 0) : null;
+  // sales เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทก่อนคิดเปอร์เซ็นต์และก่อนแสดง
+  const latestSales = moneyDecimal(latest.sales).toNumber();
+  const previousSales = previous ? moneyDecimal(previous.sales).toNumber() : null;
 
   return {
     latestMonth: latest.period,

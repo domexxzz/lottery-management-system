@@ -154,13 +154,13 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
         _sum: { totalStake: true, totalPayout: true },
       }),
       prisma.$queryRaw<Array<{ drawId: string; items: number; winners: number }>>(Prisma.sql`
-        SELECT b."drawId", COUNT(i.id)::int AS items, COUNT(i.id) FILTER (WHERE i."isWinner")::int AS winners
+        SELECT b."drawId", CAST(COUNT(i.id) AS INTEGER) AS items, CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS winners
         FROM ${table("bill_items")} i
         JOIN ${table("bills")} b ON b.id = i."billId"
         WHERE b."organizationId" = ${actor.organizationId}
           AND b."agentId" = ${agentId}
           AND b."drawId" IN (${Prisma.join(drawIds)})
-          AND b.status::text IN (${Prisma.join(COUNTED_STATUSES)})
+          AND CAST(b.status AS TEXT) IN (${Prisma.join(COUNTED_STATUSES)})
         GROUP BY b."drawId"
       `),
       prisma.settlement.findMany({
@@ -342,13 +342,13 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
       _sum: { totalStake: true, totalPayout: true },
     }),
     prisma.$queryRaw<Array<{ drawId: string; winners: number }>>(Prisma.sql`
-      SELECT b."drawId", COUNT(i.id) FILTER (WHERE i."isWinner")::int AS winners
+      SELECT b."drawId", CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS winners
       FROM ${itemsTable} i
       JOIN ${billsTable} b ON b.id = i."billId"
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."agentId" = ${actor.agentId}
         AND b."drawId" IN (${Prisma.join(drawIds)})
-        AND b.status::text IN (${Prisma.join(COUNTED_STATUSES)})
+        AND CAST(b.status AS TEXT) IN (${Prisma.join(COUNTED_STATUSES)})
       GROUP BY b."drawId"
     `),
     prisma.settlement.findMany({

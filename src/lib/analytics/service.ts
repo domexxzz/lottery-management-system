@@ -13,7 +13,13 @@ type AnalyticsFilter = {
   dateTo?: Date;
 };
 
-type MoneyValue = Prisma.Decimal | string | number | null;
+/**
+ * ยอดเงินที่ raw SQL คืนมา — จำนวนเต็มสตางค์
+ *
+ * SQL ไม่หารกลับเป็นบาทให้ เพราะ SQLite ไม่มีทศนิยมแบบ exact การหารใน SQL
+ * จึงไม่พอร์ตได้ การแปลงหน่วยอยู่ที่ชั้น TS ทั้งหมด
+ */
+type MoneyValue = bigint | null;
 
 function table(name: "bills" | "bill_items" | "prize_types" | "draws" | "agents") {
   const schema = databaseSchema().replaceAll('"', '""');
@@ -39,7 +45,7 @@ function billWhere(filter: AnalyticsFilter) {
 }
 
 function number(value: MoneyValue): number {
-  return Number(value ?? 0);
+  return moneyDecimal(value).toNumber();
 }
 
 type SummaryRow = { billCount: number; totalSales: MoneyValue };
@@ -76,7 +82,7 @@ export function prizeLabel(lotteryType: string, name: string): string {
  */
 function customerNameSql(column: Prisma.Sql) {
   // ตัดคำว่า "คุณ" นำหน้าเฉพาะเมื่อตัวถัดไปขึ้นต้นคำได้ ชื่ออย่าง "คุณากร" (ตามด้วยสระ) จึงไม่ถูกตัด
-  return Prisma.sql`LOWER(REGEXP_REPLACE(REGEXP_REPLACE(BTRIM(${column}), '^คุณ(?![ะาำิีึืุูั็่้๊๋์ๅ])\\s*', ''), '\\s+', ' ', 'g'))`;
+  return Prisma.sql`LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(${column}), '^คุณ(?![ะาำิีึืุูั็่้๊๋์ๅ])\\s*', ''), '\\s+', ' ', 'g'))`;
 }
 type TimeRow = { label: string; bills: number; sales: MoneyValue };
 type DrawRow = { id: string; name: string; cutoffAt: Date; bills: number; sales: MoneyValue };
@@ -92,8 +98,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
   const where = billWhere(filter);
   const [summaryRows, customerRows, prizeRows, prizeNumberRows, timeRows, drawRows] = await Promise.all([
     prisma.$queryRaw<SummaryRow[]>(Prisma.sql`
-      SELECT COUNT(*)::int AS "billCount",
-             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS "totalSales"
+      SELECT CAST(COUNT(*) AS INTEGER) AS "billCount",
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS "totalSales"
       FROM ${table("bills")} b
       WHERE ${where}
     `),
@@ -101,7 +107,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       WITH normalized_bills AS (
         SELECT b.id, b."agentId",
                ${customerNameSql(Prisma.sql`b.title`)} AS name_key,
-               BTRIM(b.title) AS label,
+               TRIM(b.title) AS label,
                b."totalStake"
         FROM ${table("bills")} b
         WHERE ${where}
@@ -109,26 +115,26 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
         SELECT * FROM normalized_bills WHERE name_key <> ''
       ), customer_bills AS (
         SELECT nb."agentId", nb.name_key, MIN(nb.label) AS label,
-               COUNT(*)::int AS bills,
-               COALESCE(SUM((nb."totalStake"::numeric / 100)), 0) AS spend
+               CAST(COUNT(*) AS INTEGER) AS bills,
+               COALESCE(CAST(SUM(nb."totalStake") AS BIGINT), 0) AS spend
         FROM named_bills nb
         GROUP BY nb."agentId", nb.name_key
       ), customer_items AS (
-        SELECT nb."agentId", nb.name_key, COUNT(i.id)::int AS items
+        SELECT nb."agentId", nb.name_key, CAST(COUNT(i.id) AS INTEGER) AS items
         FROM named_bills nb
         JOIN ${table("bill_items")} i ON i."billId" = nb.id
         GROUP BY nb."agentId", nb.name_key
       ), extras AS (
-        SELECT COUNT(*) FILTER (WHERE name_key = '')::int AS "unknownBills"
+        SELECT CAST(COUNT(*) FILTER (WHERE name_key = '') AS INTEGER) AS "unknownBills"
         FROM normalized_bills
       )
       SELECT cb.label || ' · ' || a.code AS label, cb.label AS name, a.code AS "agentCode",
-             cb.bills, cb.spend, COALESCE(ci.items, 0)::int AS items,
-             COUNT(*) OVER ()::int AS "customerCount",
-             COUNT(*) FILTER (WHERE cb.bills > 1) OVER ()::int AS "repeatCustomers",
-             COUNT(*) FILTER (WHERE cb.bills >= 3) OVER ()::int AS "loyalCustomers",
-             COUNT(*) FILTER (WHERE cb.bills = 2) OVER ()::int AS "occasionalCustomers",
-             COUNT(*) FILTER (WHERE cb.bills = 1) OVER ()::int AS "newCustomers",
+             cb.bills, cb.spend, CAST(COALESCE(ci.items, 0) AS INTEGER) AS items,
+             CAST(COUNT(*) OVER () AS INTEGER) AS "customerCount",
+             CAST(COUNT(*) FILTER (WHERE cb.bills > 1) OVER () AS INTEGER) AS "repeatCustomers",
+             CAST(COUNT(*) FILTER (WHERE cb.bills >= 3) OVER () AS INTEGER) AS "loyalCustomers",
+             CAST(COUNT(*) FILTER (WHERE cb.bills = 2) OVER () AS INTEGER) AS "occasionalCustomers",
+             CAST(COUNT(*) FILTER (WHERE cb.bills = 1) OVER () AS INTEGER) AS "newCustomers",
              (SELECT "unknownBills" FROM extras) AS "unknownBills",
              SUM(cb.spend) OVER () AS "namedSales"
       FROM customer_bills cb
@@ -138,9 +144,9 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       LIMIT 50
     `),
     prisma.$queryRaw<PrizeRow[]>(Prisma.sql`
-      SELECT pt.id, pt.name, pt."lotteryType"::text AS "lotteryType",
-             COUNT(i.id)::int AS count,
-             COALESCE(SUM((i.stake::numeric / 100)), 0) AS stake
+      SELECT pt.id, pt.name, CAST(pt."lotteryType" AS TEXT) AS "lotteryType",
+             CAST(COUNT(i.id) AS INTEGER) AS count,
+             COALESCE(CAST(SUM(i.stake) AS BIGINT), 0) AS stake
       FROM ${table("bills")} b
       JOIN ${table("bill_items")} i ON i."billId" = b.id
       JOIN ${table("prize_types")} pt ON pt.id = i."prizeTypeId"
@@ -151,14 +157,14 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     prisma.$queryRaw<PrizeNumberRow[]>(Prisma.sql`
       WITH number_totals AS (
         SELECT i."prizeTypeId", i.number,
-               COUNT(i.id)::int AS count,
-               COALESCE(SUM((i.stake::numeric / 100)), 0) AS stake
+               CAST(COUNT(i.id) AS INTEGER) AS count,
+               COALESCE(CAST(SUM(i.stake) AS BIGINT), 0) AS stake
         FROM ${table("bills")} b
         JOIN ${table("bill_items")} i ON i."billId" = b.id
         WHERE ${where}
         GROUP BY i."prizeTypeId", i.number
       ), ranked AS (
-        SELECT nt."prizeTypeId", pt.name AS "prizeName", pt."lotteryType"::text AS "lotteryType",
+        SELECT nt."prizeTypeId", pt.name AS "prizeName", CAST(pt."lotteryType" AS TEXT) AS "lotteryType",
                nt.number, nt.count, nt.stake,
                ROW_NUMBER() OVER (PARTITION BY nt."prizeTypeId" ORDER BY nt.stake DESC, nt.count DESC, nt.number) AS rank
         FROM number_totals nt
@@ -175,16 +181,16 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
                WHEN EXTRACT(HOUR FROM b."createdAt" AT TIME ZONE 'Asia/Bangkok') < 17 THEN 'บ่าย'
                ELSE 'เย็น/ค่ำ'
              END AS label,
-             COUNT(*)::int AS bills,
-             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
+             CAST(COUNT(*) AS INTEGER) AS bills,
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
       FROM ${table("bills")} b
       WHERE ${where}
       GROUP BY label
     `),
     prisma.$queryRaw<DrawRow[]>(Prisma.sql`
       SELECT d.id, d.name, d."cutoffAt",
-             COUNT(*)::int AS bills,
-             COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
+             CAST(COUNT(*) AS INTEGER) AS bills,
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d.id = b."drawId"
       WHERE ${where}
@@ -193,7 +199,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     `),
   ]);
 
-  const summary = summaryRows[0] ?? { billCount: 0, totalSales: 0 };
+  const summary = summaryRows[0] ?? { billCount: 0, totalSales: null };
   const customerSummary = customerRows[0] ?? {
     customerCount: 0,
     repeatCustomers: 0,
@@ -201,7 +207,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     occasionalCustomers: 0,
     newCustomers: 0,
     unknownBills: 0,
-    namedSales: 0,
+    namedSales: null,
   };
 
   return {

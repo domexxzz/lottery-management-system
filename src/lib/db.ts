@@ -133,6 +133,77 @@ function currentClient(): PrismaClient {
   return client;
 }
 
+/*
+ * บันทึก SQL ดิบลงไฟล์เมื่อ CAPTURE_SQL_PATH ถูกตั้ง (ใช้ตอนทดสอบเท่านั้น)
+ *
+ * ทำไมต้องดักตอนรัน ไม่ใช่อ่านจากซอร์ส
+ *   คิวรีดิบในโปรเจกต์นี้ประกอบจากชิ้นส่วน เช่น ${table("bills")} และ
+ *   ${billWhere(actor, draws)} การอ่านจากซอร์สจึงได้ข้อความที่ยังไม่ใช่ SQL
+ *   จริง ประโยคที่ฐานข้อมูลได้รับจริงมีแค่ตอนรัน
+ *
+ * ใช้คู่กับ scripts/check-sqlite-dialect.ts ซึ่งเอาประโยคที่บันทึกไว้ไปลอง
+ * prepare บน SQLite เพื่อหาไวยากรณ์และฟังก์ชันที่ D1 ไม่มี
+ */
+const RAW_METHODS = new Set(["$queryRaw", "$executeRaw", "$queryRawUnsafe", "$executeRawUnsafe"]);
+
+type RawSql = { sql: string; values: unknown[] };
+
+/** ชิ้นส่วน SQL ที่ประกอบไว้แล้ว เช่นผลของ Prisma.sql หรือ Prisma.raw */
+function composedSql(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as { sql?: unknown };
+  return typeof candidate.sql === "string" ? candidate.sql : null;
+}
+
+function statementOf(args: unknown[]): RawSql | null {
+  const [first, ...rest] = args;
+  if (typeof first === "string") return { sql: first, values: rest };
+  if (Array.isArray(first)) {
+    /*
+     * รูปแบบ tagged template: prisma.$queryRaw`...${value}...`
+     *
+     * ค่าที่แทรกมีสองชนิดที่ต่างกันโดยสิ้นเชิง ค่าปกติกลายเป็นพารามิเตอร์
+     * แต่ชิ้นส่วนที่สร้างด้วย Prisma.raw (เช่นชื่อตารางจาก table()) ถูกต่อ
+     * เป็นข้อความ ถ้านับเป็นพารามิเตอร์ทั้งหมด ประโยคที่บันทึกจะกลายเป็น
+     * FROM ? ซึ่งไม่ใช่ SQL ที่ฐานข้อมูลได้รับและทำให้ตัวตรวจรายงานผิด
+     */
+    const parts: string[] = [];
+    const values: unknown[] = [];
+    first.forEach((text, index) => {
+      parts.push(String(text));
+      if (index >= rest.length) return;
+      const fragment = composedSql(rest[index]);
+      if (fragment === null) {
+        parts.push("?");
+        values.push(rest[index]);
+      } else {
+        parts.push(fragment);
+      }
+    });
+    return { sql: parts.join(""), values };
+  }
+  const composed = composedSql(first);
+  if (composed !== null) {
+    return { sql: composed, values: (first as { values?: unknown[] }).values ?? [] };
+  }
+  return null;
+}
+
+function recordSql(method: string, args: unknown[]): void {
+  const path = process.env.CAPTURE_SQL_PATH;
+  if (!path) return;
+  const statement = statementOf(args);
+  if (!statement) return;
+  try {
+    // require แบบ dynamic เพื่อไม่ให้ bundle ของ Workers ต้องมี node:fs
+    const { appendFileSync } = require("node:fs") as typeof import("node:fs");
+    appendFileSync(path, `${JSON.stringify({ method, sql: statement.sql, count: statement.values.length })}
+`, "utf8");
+  } catch {
+    // การบันทึกล้มเหลวต้องไม่ทำให้คิวรีล้ม เพราะนี่เป็นเครื่องมือตรวจ ไม่ใช่ฟีเจอร์
+  }
+}
+
 /**
  * เลื่อนการสร้าง client ไปจนถึงตอน query แรก ตอนนั้น OpenNext ได้ใส่
  * Hyperdrive binding ลงใน request context แล้ว การสร้าง client ตอน import
@@ -142,7 +213,15 @@ export const prisma = new Proxy({} as PrismaClient, {
   get(_target, property) {
     const client = currentClient();
     const value = Reflect.get(client, property, client) as unknown;
-    return typeof value === "function" ? value.bind(client) : value;
+    if (typeof value !== "function") return value;
+    const method = value.bind(client) as (...args: unknown[]) => unknown;
+    if (!process.env.CAPTURE_SQL_PATH || typeof property !== "string" || !RAW_METHODS.has(property)) {
+      return method;
+    }
+    return (...args: unknown[]) => {
+      recordSql(property, args);
+      return method(...args);
+    };
   },
 });
 

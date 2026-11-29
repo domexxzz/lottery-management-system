@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyText } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -41,8 +41,9 @@ const TOP_LIMIT = 10;
 /** ลูกค้าที่ไม่ซื้อติดต่อกันเกินจำนวนรอบนี้ ถือว่าหายไป */
 const CHURN_DRAW_WINDOW = 3;
 
-function money(value: unknown): string {
-  return Number(value ?? 0).toFixed(2);
+/** ยอดเงินจาก raw SQL เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทที่นี่ */
+function money(value: bigint | Prisma.Decimal | null | undefined): string {
+  return moneyText(value);
 }
 
 function count(value: unknown): number {
@@ -156,9 +157,13 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     };
   }
 
-  const totals = await prisma.$queryRaw<{ stake: unknown; max_payout: unknown }[]>`
-    SELECT COALESCE(SUM((bi."stake"::numeric / 100)), 0) AS stake,
-           COALESCE(SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)), 0) AS max_payout
+  const totals = await prisma.$queryRaw<{ stake: bigint | null; max_payout: bigint | null }[]>`
+    SELECT COALESCE(CAST(SUM(bi."stake") AS BIGINT), 0) AS stake,
+           -- เงินรางวัลต่อรายการ = stake(สตางค์) * rate(หน่วยหนึ่งในหมื่น) / 10000
+           -- หารด้วยจำนวนเต็มแบบปัดครึ่งขึ้นทีละแถวก่อนรวม ให้ตรงกับ
+           -- itemPayoutSatang ใน src/lib/money.ts เป๊ะ ๆ และเป็นจำนวนเต็ม
+           -- ล้วนจึงได้ผลเท่ากันทั้งบน Postgres และ SQLite
+           COALESCE(CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT), 0) AS max_payout
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     WHERE bi."organizationId" = ${actor.organizationId}
@@ -171,15 +176,19 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
       number: string;
       prize_type: string;
       item_count: unknown;
-      stake: unknown;
-      payout_if_wins: unknown;
+      stake: bigint | null;
+      payout_if_wins: bigint | null;
     }[]
   >`
     SELECT bi."number" AS number,
            pt."name" AS prize_type,
            COUNT(*) AS item_count,
-           SUM((bi."stake"::numeric / 100)) AS stake,
-           SUM((bi."stake"::numeric / 100) * (bi."payoutRateSnapshot"::numeric / 10000)) AS payout_if_wins
+           CAST(SUM(bi."stake") AS BIGINT) AS stake,
+           -- เงินรางวัลต่อรายการ = stake(สตางค์) * rate(หน่วยหนึ่งในหมื่น) / 10000
+           -- หารด้วยจำนวนเต็มแบบปัดครึ่งขึ้นทีละแถวก่อนรวม ให้ตรงกับ
+           -- itemPayoutSatang ใน src/lib/money.ts เป๊ะ ๆ และเป็นจำนวนเต็ม
+           -- ล้วนจึงได้ผลเท่ากันทั้งบน Postgres และ SQLite
+           CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT) AS payout_if_wins
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -191,7 +200,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     LIMIT ${TOP_LIMIT + 1}
   `;
 
-  const totalStake = Number(totals[0]?.stake);
+  const totalStake = moneyDecimal(totals[0]?.stake);
 
   const topRow = rows[0];
   return {
@@ -212,7 +221,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
       itemCount: count(row.item_count),
       stake: money(row.stake),
       payoutIfWins: money(row.payout_if_wins),
-      netIfWins: (totalStake - Number(row.payout_if_wins ?? 0)).toFixed(2),
+      netIfWins: totalStake.minus(moneyDecimal(row.payout_if_wins)).toFixed(2),
     })),
   };
 }
@@ -237,17 +246,19 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
       total_customers: unknown;
       repeat_customers: unknown;
       avg_bills: unknown;
-      avg_spend: unknown;
+      avg_spend: bigint | null;
     }[]
   >`
     SELECT COUNT(*) AS total_customers,
            COUNT(*) FILTER (WHERE per_customer.bills > 1) AS repeat_customers,
            COALESCE(AVG(per_customer.bills), 0) AS avg_bills,
-           COALESCE(AVG(per_customer.spend), 0) AS avg_spend
+           -- AVG ของสตางค์ได้ทศนิยม ปัดเป็นจำนวนเต็มใน SQL เพื่อให้ Postgres
+             -- กับ SQLite ได้ค่าเท่ากัน และฝั่ง TS รับเป็นสตางค์เหมือนคอลัมน์อื่น
+           CAST(ROUND(COALESCE(AVG(per_customer.spend), 0)) AS BIGINT) AS avg_spend
     FROM (
       SELECT b."title" AS title,
              COUNT(*) AS bills,
-             SUM((b."totalStake"::numeric / 100)) AS spend
+             CAST(SUM(b."totalStake") AS BIGINT) AS spend
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
@@ -278,18 +289,20 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
       customer_reference: string;
       bills: unknown;
       draws_played: unknown;
-      total_spend: unknown;
-      average_bill: unknown;
-      total_won: unknown;
+      total_spend: bigint | null;
+      average_bill: bigint | null;
+      total_won: bigint | null;
       last_seen_draw: string | null;
     }[]
   >`
     SELECT b."title" AS customer_reference,
            COUNT(DISTINCT b."id") AS bills,
            COUNT(DISTINCT b."drawId") AS draws_played,
-           SUM((b."totalStake"::numeric / 100)) AS total_spend,
-           AVG((b."totalStake"::numeric / 100)) AS average_bill,
-           SUM((b."totalPayout"::numeric / 100)) AS total_won,
+           CAST(SUM(b."totalStake") AS BIGINT) AS total_spend,
+           -- AVG ของสตางค์ได้ทศนิยม ปัดเป็นจำนวนเต็มใน SQL เพื่อให้ Postgres
+             -- กับ SQLite ได้ค่าเท่ากัน และฝั่ง TS รับเป็นสตางค์เหมือนคอลัมน์อื่น
+           CAST(ROUND(AVG(b."totalStake")) AS BIGINT) AS average_bill,
+           CAST(SUM(b."totalPayout") AS BIGINT) AS total_won,
            (
              SELECT d2."name"
              FROM ${table("bills")} b2
@@ -339,7 +352,7 @@ async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
     SELECT d."name" AS draw_name,
            d."cutoffAt" AS cutoff_at,
            COUNT(b."id") AS bills,
-           COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
+           COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"

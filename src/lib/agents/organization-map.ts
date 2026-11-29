@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -6,7 +6,13 @@ import { drawFilterSql, type DrawFilter } from "@/lib/draws/range";
 
 const CUSTOMER_PREVIEW_LIMIT = 6;
 
-type MoneyValue = Prisma.Decimal | string | number | null;
+/**
+ * ยอดเงินที่ raw SQL คืนมา — จำนวนเต็มสตางค์
+ *
+ * SQL ไม่หารกลับเป็นบาทให้ เพราะ SQLite ไม่มีทศนิยมแบบ exact การหารใน SQL
+ * จึงไม่พอร์ตได้ การแปลงหน่วยอยู่ที่ชั้น TS ทั้งหมด
+ */
+type MoneyValue = bigint | null;
 
 function table(name: "agents" | "bills" | "draws" | "settlements" | "users") {
   const schema = databaseSchema().replaceAll('"', '""');
@@ -29,12 +35,13 @@ function settlementWhere(actor: Actor, draws: DrawFilter) {
 }
 
 function number(value: MoneyValue): number {
-  return Number(value ?? 0);
+  return moneyDecimal(value).toNumber();
 }
 
 /** อัตราที่ไม่ซ้ำกัน เรียงจากน้อยไปมาก เพื่อให้ข้อความที่แสดงคงที่ */
 function rates(values: MoneyValue[] | null): number[] {
-  return [...new Set((values ?? []).map((value) => Number(value ?? 0)))].sort((a, b) => a - b);
+  // อัตราเป็นหน่วยหนึ่งในหมื่น ไม่ใช่สตางค์ จึงใช้ rateDecimal
+  return [...new Set((values ?? []).map((value) => rateDecimal(value).toNumber()))].sort((a, b) => a - b);
 }
 
 type StatRow = {
@@ -60,10 +67,11 @@ type StatRow = {
    * เป็นตัวเลขที่ไม่ปรากฏในข้อตกลงกับใครเลยและกระทบยอดด้วยมือไม่ได้
    * ตั้ง 32 ไว้ก็ต้องเห็น 32 ไม่ใช่ 31.97
    */
-  thaiBaseRates: number[];
-  thaiPromotionRates: number[];
-  laoBaseRates: number[];
-  laoPromotionRates: number[];
+  /* ARRAY_AGG คืนค่าดิบจากคอลัมน์ จึงเป็นหน่วยหนึ่งในหมื่น ไม่ใช่เปอร์เซ็นต์ */
+  thaiBaseRates: MoneyValue[];
+  thaiPromotionRates: MoneyValue[];
+  laoBaseRates: MoneyValue[];
+  laoPromotionRates: MoneyValue[];
 };
 
 type CustomerRow = {
@@ -100,8 +108,8 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
     }),
     prisma.$queryRaw<StatRow[]>(Prisma.sql`
       WITH bill_agg AS (
-        SELECT b."agentId", COUNT(*)::int AS "billCount",
-               COALESCE(SUM((b."totalStake"::numeric / 100)), 0) AS sales
+        SELECT b."agentId", CAST(COUNT(*) AS INTEGER) AS "billCount",
+               COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
         FROM ${table("bills")} b
         WHERE ${billWhere(actor, draws)}
         GROUP BY b."agentId"
@@ -114,20 +122,20 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
          * ธงที่ Settlement เก็บไว้ตอนคำนวณจึงเป็นคำตอบเดียวที่เชื่อได้
          */
         SELECT s."agentId",
-               COALESCE(SUM((s.payout::numeric / 100)), 0) AS payout,
-               COALESCE(SUM(CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN (s.commission::numeric / 100) ELSE 0 END), 0) AS "thaiCommission",
-               COALESCE(SUM(CASE WHEN d."lotteryType" IN ('LAO', 'LAO_SET') THEN (s.commission::numeric / 100) ELSE 0 END), 0) AS "laoCommission",
-               COALESCE(SUM(CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN (s.gross::numeric / 100) ELSE 0 END), 0) AS "thaiSettledGross",
-               COALESCE(SUM(CASE WHEN d."lotteryType" IN ('LAO', 'LAO_SET') THEN (s.gross::numeric / 100) ELSE 0 END), 0) AS "laoSettledGross",
-               COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT')::int AS "thaiPromotionDraws",
-               COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET'))::int AS "laoPromotionDraws",
-               COUNT(*)::int AS "settledDraws",
-               COALESCE(ARRAY_AGG(DISTINCT (s."commissionRateSnapshot"::numeric / 10000)) FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiBaseRates",
-               COALESCE(ARRAY_AGG(DISTINCT (s."commissionRateSnapshot"::numeric / 10000)) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiPromotionRates",
-               COALESCE(ARRAY_AGG(DISTINCT (s."commissionRateSnapshot"::numeric / 10000)) FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoBaseRates",
-               COALESCE(ARRAY_AGG(DISTINCT (s."commissionRateSnapshot"::numeric / 10000)) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoPromotionRates",
-               COALESCE(SUM((s.commission::numeric / 100)), 0) AS commission,
-               COALESCE(SUM((s.net::numeric / 100)), 0) AS net
+               COALESCE(CAST(SUM(s.payout) AS BIGINT), 0) AS payout,
+               COALESCE(CAST(SUM(CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN s.commission ELSE 0 END) AS BIGINT), 0) AS "thaiCommission",
+               COALESCE(CAST(SUM(CASE WHEN d."lotteryType" IN ('LAO', 'LAO_SET') THEN s.commission ELSE 0 END) AS BIGINT), 0) AS "laoCommission",
+               COALESCE(CAST(SUM(CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN s.gross ELSE 0 END) AS BIGINT), 0) AS "thaiSettledGross",
+               COALESCE(CAST(SUM(CASE WHEN d."lotteryType" IN ('LAO', 'LAO_SET') THEN s.gross ELSE 0 END) AS BIGINT), 0) AS "laoSettledGross",
+               CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT') AS INTEGER) AS "thaiPromotionDraws",
+               CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')) AS INTEGER) AS "laoPromotionDraws",
+               CAST(COUNT(*) AS INTEGER) AS "settledDraws",
+               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiBaseRates",
+               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiPromotionRates",
+               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoBaseRates",
+               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoPromotionRates",
+               COALESCE(CAST(SUM(s.commission) AS BIGINT), 0) AS commission,
+               COALESCE(CAST(SUM(s.net) AS BIGINT), 0) AS net
         FROM ${table("settlements")} s
         INNER JOIN ${table("draws")} d
           ON d.id = s."drawId" AND d."organizationId" = s."organizationId"
@@ -136,15 +144,15 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
       )
       SELECT a.id AS "agentId",
              COALESCE(ba.sales, 0) AS sales,
-             COALESCE(ba."billCount", 0)::int AS "billCount",
+             CAST(COALESCE(ba."billCount", 0) AS INTEGER) AS "billCount",
              COALESCE(sa.payout, 0) AS payout,
              COALESCE(sa."thaiCommission", 0) AS "thaiCommission",
              COALESCE(sa."laoCommission", 0) AS "laoCommission",
              COALESCE(sa."thaiSettledGross", 0) AS "thaiSettledGross",
              COALESCE(sa."laoSettledGross", 0) AS "laoSettledGross",
-             COALESCE(sa."thaiPromotionDraws", 0)::int AS "thaiPromotionDraws",
-             COALESCE(sa."laoPromotionDraws", 0)::int AS "laoPromotionDraws",
-             COALESCE(sa."settledDraws", 0)::int AS "settledDraws",
+             CAST(COALESCE(sa."thaiPromotionDraws", 0) AS INTEGER) AS "thaiPromotionDraws",
+             CAST(COALESCE(sa."laoPromotionDraws", 0) AS INTEGER) AS "laoPromotionDraws",
+             CAST(COALESCE(sa."settledDraws", 0) AS INTEGER) AS "settledDraws",
              COALESCE(sa."thaiBaseRates", '{}') AS "thaiBaseRates",
              COALESCE(sa."thaiPromotionRates", '{}') AS "thaiPromotionRates",
              COALESCE(sa."laoBaseRates", '{}') AS "laoBaseRates",
@@ -161,9 +169,9 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
     prisma.$queryRaw<CustomerRow[]>(Prisma.sql`
       WITH normalized_bills AS (
         SELECT b."agentId",
-               CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(BTRIM(b.title)) END AS key,
-               CASE WHEN BTRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE BTRIM(b.title) END AS name,
-               (b."totalStake"::numeric / 100) AS "totalStake"
+               CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
+               CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE TRIM(b.title) END AS name,
+               b."totalStake" AS "totalStake"
         FROM ${table("bills")} b
         INNER JOIN ${table("agents")} a
           ON a.id = b."agentId" AND a."organizationId" = b."organizationId"
@@ -172,13 +180,13 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
           AND (a."userId" IS NULL OR u."deletedAt" IS NULL)
       ), customers AS (
         SELECT nb."agentId", nb.key, MIN(nb.name) AS name,
-               COUNT(*)::int AS "billCount",
-               COALESCE(SUM((nb."totalStake"::numeric / 100)), 0) AS gross
+               CAST(COUNT(*) AS INTEGER) AS "billCount",
+               COALESCE(CAST(SUM(nb."totalStake") AS BIGINT), 0) AS gross
         FROM normalized_bills nb
         GROUP BY nb."agentId", nb.key
       ), ranked AS (
         SELECT *,
-               COUNT(*) OVER (PARTITION BY "agentId")::int AS "customerCount",
+               CAST(COUNT(*) OVER (PARTITION BY "agentId") AS INTEGER) AS "customerCount",
                ROW_NUMBER() OVER (PARTITION BY "agentId" ORDER BY gross DESC, "billCount" DESC, name) AS rank
         FROM customers
       )

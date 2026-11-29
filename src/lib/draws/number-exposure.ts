@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyDecimalOrNull, toSatang } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import { databaseSchema } from "@/lib/db";
 
@@ -17,6 +17,16 @@ import { databaseSchema } from "@/lib/db";
 
 /** เริ่มเตือนเมื่อใช้วงเงินแล้ว 80% (เหลือรับได้ไม่เกิน 20%) */
 export const NEAR_FULL_RATIO = 0.8;
+/*
+ * เกณฑ์เดียวกันในรูปเศษส่วนจำนวนเต็ม สำหรับเทียบใน SQL
+ *
+ * ยอดและเพดานเป็น bigint หน่วยสตางค์ การคูณด้วย 0.8 ทำให้ Postgres เดา
+ * ชนิดพารามิเตอร์เป็น bigint แล้วล้มด้วย invalid input syntax for type
+ * bigint: "0.8" และบน SQLite การคูณจำนวนเต็มด้วย float ก็พาเข้า float
+ * เทียบด้วยการคูณไขว้จึงเป็นจำนวนเต็มล้วนและได้ผลเท่ากันทั้งสองฐาน
+ */
+const NEAR_FULL_NUMERATOR = 8;
+const NEAR_FULL_DENOMINATOR = 10;
 export const COMMITTED_BILL_STATUSES = ["CONFIRMED", "LOCKED", "SETTLED"] as const;
 
 export type ExposureStatus = "normal" | "near" | "full";
@@ -67,18 +77,20 @@ export type ExposureScope = {
 
 /** CTE "exposure" หนึ่งแถวต่อประเภทรางวัล + เลข พร้อมสถานะเทียบเพดาน */
 function exposureCte(scope: ExposureScope): Prisma.Sql {
-  const cap = scope.cap === null ? null : moneyDecimal(scope.cap).toFixed(2);
+  /* เพดานส่งเข้า SQL เป็นสตางค์ ให้หน่วยเดียวกับ bill_items.stake และ
+     number_cap_overrides.cap ทั้งคิวรีจึงเป็นจำนวนเต็มล้วน ไม่มีการหารใน SQL
+     เลย ซึ่งจำเป็นเพราะ SQLite ไม่มีทศนิยมแบบ exact: CAST(x AS NUMERIC)/100
+     จะเป็นการหารจำนวนเต็มที่ตัดสตางค์ทิ้งเงียบ ๆ */
+  const cap = scope.cap === null ? null : typeof scope.cap === "bigint" ? scope.cap : toSatang(scope.cap);
   return Prisma.sql`
     WITH agg AS (
       SELECT bi."prizeTypeId" AS prize_type_id,
              CASE WHEN pt."matchRule" = 'PERMUTATION'
                   THEN array_to_string(ARRAY(SELECT d FROM unnest(string_to_array(bi.number, NULL)) AS d ORDER BY d), '')
                   ELSE bi.number END AS num,
-             -- bi.stake เก็บเป็นจำนวนเต็มสตางค์ หารกลับเป็นบาทที่นี่
-             -- เพื่อให้ผู้เรียกยังได้ Decimal หน่วยบาทเหมือนเดิมทุกจุด
-             -- หารด้วย numeric ไม่ใช่ float จึงแม่นยำ ไม่มีเศษเพี้ยน
-             SUM(bi.stake)::numeric / 100 AS used,
-             COUNT(*)::int AS item_count
+             -- ทุกยอดในคิวรีนี้เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทที่ toRow
+             CAST(SUM(bi.stake) AS BIGINT) AS used,
+             CAST(COUNT(*) AS INTEGER) AS item_count
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b.id = bi."billId"
       JOIN ${table("prize_types")} pt ON pt.id = bi."prizeTypeId"
@@ -90,12 +102,11 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
       GROUP BY 1, 2
     ),
     capped AS (
-      -- เพดานเฉพาะเลข (number_cap_overrides) ทับเพดานทั้งงวด
-      -- o.cap เป็นสตางค์ ส่วนเพดานของงวดส่งมาเป็นบาทแล้ว จึงหารเฉพาะ o.cap
+      -- เพดานเฉพาะเลข (number_cap_overrides) ทับเพดานทั้งงวด ทั้งสองเป็นสตางค์
       -- ห้ามเขียนชื่อตัวแปรแบบแทนค่าในคอมเมนต์ SQL เพราะ template literal
       -- ยังแทนค่าให้ กลายเป็นพารามิเตอร์ที่ซ่อนอยู่ในคอมเมนต์และ Postgres
       -- หาชนิดไม่ได้ (could not determine data type of parameter)
-      SELECT a.*, COALESCE(o.cap::numeric / 100, ${cap}::numeric) AS eff_cap
+      SELECT a.*, COALESCE(o.cap, ${cap}) AS eff_cap
       FROM agg a
       LEFT JOIN ${table("number_cap_overrides")} o
         ON o."drawId" = ${scope.drawId} AND o."prizeTypeId" = a.prize_type_id AND o.number = a.num
@@ -105,11 +116,14 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
              pt.name AS prize_type_name, pt.code AS prize_type_code,
              (pt."matchRule" = 'PERMUTATION') AS is_perm,
              (c.eff_cap - c.used) AS remaining,
-             ROUND(c.used * 100 / NULLIF(c.eff_cap, 0), 2) AS percent,
+             -- คีย์สำหรับเรียงลำดับเท่านั้น เป็นสัดส่วนในหน่วยหนึ่งในหมื่น
+             -- เปอร์เซ็นต์ที่แสดงคำนวณด้วย Decimal ที่ toRow เพื่อไม่ให้
+             -- การหารจำนวนเต็มใน SQL ตัดทศนิยมทิ้ง
+             (c.used * 10000 / NULLIF(c.eff_cap, 0)) AS percent,
              CASE
                WHEN c.eff_cap IS NULL THEN 'normal'
                WHEN c.used >= c.eff_cap THEN 'full'
-               WHEN c.used >= c.eff_cap * ${NEAR_FULL_RATIO} THEN 'near'
+               WHEN c.used * ${NEAR_FULL_DENOMINATOR} >= c.eff_cap * ${NEAR_FULL_NUMERATOR} THEN 'near'
                ELSE 'normal'
              END AS status
       FROM capped c
@@ -121,17 +135,26 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
 type RawRow = {
   prize_type_id: string;
   num: string;
-  used: Prisma.Decimal;
+  /** จำนวนเต็มสตางค์ */
+  used: bigint;
   item_count: number;
   prize_type_name: string;
   prize_type_code: number;
   is_perm: boolean;
-  cap: Prisma.Decimal | null;
-  remaining: Prisma.Decimal | null;
-  percent: Prisma.Decimal | null;
+  /** จำนวนเต็มสตางค์ null = ไม่จำกัด */
+  cap: bigint | null;
+  remaining: bigint | null;
+  /** สัดส่วนในหน่วยหนึ่งในหมื่น ใช้เรียงลำดับ ไม่ใช่ค่าที่แสดง */
+  percent: bigint | null;
   status: ExposureStatus;
   total_count?: bigint;
 };
+
+/** เปอร์เซ็นต์ที่ใช้ไปของเพดาน คิดด้วย Decimal จึงไม่มีเศษหาย */
+function percentOf(used: bigint, cap: bigint | null): number | null {
+  if (cap === null || cap === 0n) return null;
+  return moneyDecimal(used).div(moneyDecimal(cap)).mul(100).toDecimalPlaces(2).toNumber();
+}
 
 function toRow(row: RawRow): ExposureRow {
   return {
@@ -140,24 +163,24 @@ function toRow(row: RawRow): ExposureRow {
     prizeTypeCode: row.prize_type_code,
     number: row.num,
     isPermutation: row.is_perm,
-    used: new Prisma.Decimal(row.used),
+    used: moneyDecimal(row.used),
     itemCount: row.item_count,
-    cap: row.cap === null ? null : new Prisma.Decimal(row.cap),
-    remaining: row.remaining === null ? null : new Prisma.Decimal(row.remaining),
-    percent: row.percent === null ? null : Number(row.percent),
+    cap: moneyDecimalOrNull(row.cap),
+    remaining: moneyDecimalOrNull(row.remaining),
+    percent: percentOf(row.used, row.cap),
     status: row.status,
   };
 }
 
 /** สรุปจำนวนเลขแยกสถานะ */
 export async function exposureSummary(client: SqlClient, scope: ExposureScope): Promise<ExposureSummary> {
-  const [row] = await client.$queryRaw<{ total: number; normal: number; near: number; full: number; total_stake: Prisma.Decimal | null }[]>(Prisma.sql`
+  const [row] = await client.$queryRaw<{ total: number; normal: number; near: number; full: number; total_stake: bigint | null }[]>(Prisma.sql`
     ${exposureCte(scope)}
-    SELECT COUNT(*)::int AS total,
-           COUNT(*) FILTER (WHERE status = 'normal')::int AS normal,
-           COUNT(*) FILTER (WHERE status = 'near')::int AS near,
-           COUNT(*) FILTER (WHERE status = 'full')::int AS full,
-           SUM(used) AS total_stake
+    SELECT CAST(COUNT(*) AS INTEGER) AS total,
+           CAST(COUNT(*) FILTER (WHERE status = 'normal') AS INTEGER) AS normal,
+           CAST(COUNT(*) FILTER (WHERE status = 'near') AS INTEGER) AS near,
+           CAST(COUNT(*) FILTER (WHERE status = 'full') AS INTEGER) AS full,
+           CAST(SUM(used) AS BIGINT) AS total_stake
     FROM exposure
   `);
   return {
@@ -165,7 +188,7 @@ export async function exposureSummary(client: SqlClient, scope: ExposureScope): 
     normal: row?.normal ?? 0,
     near: row?.near ?? 0,
     full: row?.full ?? 0,
-    totalStake: new Prisma.Decimal(row?.total_stake ?? 0),
+    totalStake: moneyDecimal(row?.total_stake),
   };
 }
 
@@ -224,7 +247,7 @@ export async function listExposure(
   if (raw.length === 0 && page > 1) {
     const [countRow] = await client.$queryRaw<{ total: number }[]>(Prisma.sql`
       ${exposureCte(scope)}
-      SELECT COUNT(*)::int AS total FROM exposure ${where}
+      SELECT CAST(COUNT(*) AS INTEGER) AS total FROM exposure ${where}
     `);
     total = countRow?.total ?? 0;
     if (total > 0) {
@@ -243,11 +266,12 @@ export async function listExposure(
 
 /** ยอดรวมทุกเลขแบบ map คีย์ตาม dedupeKey ("prizeTypeId:เลข") ใช้ตอนตรวจบิล */
 export async function exposureMap(client: SqlClient, scope: ExposureScope): Promise<Map<string, Prisma.Decimal>> {
-  const raw = await client.$queryRaw<{ prize_type_id: string; num: string; used: Prisma.Decimal }[]>(Prisma.sql`
+  const raw = await client.$queryRaw<{ prize_type_id: string; num: string; used: bigint }[]>(Prisma.sql`
     ${exposureCte(scope)}
     SELECT prize_type_id, num, used FROM exposure
   `);
-  return new Map(raw.map((row) => [`${row.prize_type_id}:${row.num}`, new Prisma.Decimal(row.used)]));
+  // used เป็นสตางค์ ผู้เรียกทุกคนคาด Decimal หน่วยบาท จึงแปลงที่นี่
+  return new Map(raw.map((row) => [`${row.prize_type_id}:${row.num}`, moneyDecimal(row.used)]));
 }
 
 /** เลขทุกตัวในสถานะที่ระบุ ใช้กับรายการที่ต้องครบ เช่น เลขเต็มที่หน้าแทงต้องบล็อก */

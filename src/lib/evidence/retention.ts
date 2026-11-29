@@ -98,7 +98,7 @@ export type EvidenceDrawSummary = { drawId: string; drawName: string; drawDate: 
 export async function evidenceSummaryByDraw(actor: Actor): Promise<{ total: number; draws: EvidenceDrawSummary[] }> {
   requirePermission(actor, "evidence.deleteAll");
   const rows = await prisma.$queryRaw<{ drawId: string; drawName: string; drawDate: Date | null; count: number }[]>(Prisma.sql`
-    SELECT d.id AS "drawId", d.name AS "drawName", d."drawDate", COUNT(a.id)::int AS count
+    SELECT d.id AS "drawId", d.name AS "drawName", d."drawDate", CAST(COUNT(a.id) AS INTEGER) AS count
     FROM ${table("bill_attachments")} a
     JOIN ${table("bills")} b ON b.id = a."billId"
     JOIN ${table("draws")} d ON d.id = b."drawId"
