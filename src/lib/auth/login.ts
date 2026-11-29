@@ -70,20 +70,22 @@ export async function login(input: {
     userAgent: input.userAgent,
   });
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-    await writeAudit(tx, {
-      organizationId: user.organizationId,
-      actorId: user.id,
-      action: "LOGIN",
-      entityType: "User",
-      entityId: user.id,
-      ipAddress: input.ipAddress,
-      requestId: input.requestId,
-    });
+  // Interactive transactions remain open on a dedicated PostgreSQL connection.
+  // Cloudflare Hyperdrive does not preserve that connection across the callback,
+  // causing a successful login request to hang until Workers cancels it.
+  // These two writes are telemetry only; the session was already created above.
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { lastLoginAt: new Date() },
+  });
+  await writeAudit(prisma, {
+    organizationId: user.organizationId,
+    actorId: user.id,
+    action: "LOGIN",
+    entityType: "User",
+    entityId: user.id,
+    ipAddress: input.ipAddress,
+    requestId: input.requestId,
   });
 
   return {
