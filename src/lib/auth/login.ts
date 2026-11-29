@@ -3,6 +3,7 @@ import { writeAudit } from "@/lib/audit";
 import { createSession, revokeAllSessionsForUser } from "./session";
 import { hashPassword, validatePasswordStrength, verifyPassword } from "./password";
 import { ValidationError } from "@/lib/errors";
+import { logger } from "@/lib/logger";
 import type { Role } from "@prisma/client";
 
 export type LoginResult =
@@ -64,20 +65,25 @@ export async function login(input: {
     return { ok: false, message: GENERIC_FAILURE };
   }
 
+  logger.info("login stage", { requestId: input.requestId, stage: "create_session_start" });
   const { token, expiresAt } = await createSession({
     userId: user.id,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent,
   });
+  logger.info("login stage", { requestId: input.requestId, stage: "create_session_done" });
 
   // Interactive transactions remain open on a dedicated PostgreSQL connection.
   // Cloudflare Hyperdrive does not preserve that connection across the callback,
   // causing a successful login request to hang until Workers cancels it.
   // These two writes are telemetry only; the session was already created above.
+  logger.info("login stage", { requestId: input.requestId, stage: "update_user_start" });
   await prisma.user.update({
     where: { id: user.id },
     data: { lastLoginAt: new Date() },
   });
+  logger.info("login stage", { requestId: input.requestId, stage: "update_user_done" });
+  logger.info("login stage", { requestId: input.requestId, stage: "audit_start" });
   await writeAudit(prisma, {
     organizationId: user.organizationId,
     actorId: user.id,
@@ -87,6 +93,7 @@ export async function login(input: {
     ipAddress: input.ipAddress,
     requestId: input.requestId,
   });
+  logger.info("login stage", { requestId: input.requestId, stage: "audit_done" });
 
   return {
     ok: true,

@@ -2,6 +2,7 @@ node_modules/
 .next/
 .open-next/
 .wrangler/
+src/generated/d1/
 out/
 build/
 dist/
@@ -22,6 +23,7 @@ coverage/
 
 .qa/
 tmp/
+.migration-data/
 
 *.tsbuildinfo
 next-env.d.ts
