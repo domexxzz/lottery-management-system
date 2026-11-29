@@ -357,12 +357,65 @@ export type DeleteDrawOutcome = {
  * ต้องห้ามลบโดยอุบัติเหตุ จึงลบอย่างชัดเจนภายใน transaction นี้เท่านั้น
  * ไฟล์หลักฐานอยู่คนละระบบกับ PostgreSQL จึงลบหลัง transaction สำเร็จ
  */
+/**
+ * คำตอบของการลบงวดที่เคยทำสำเร็จไปแล้ว อ่านจากบันทึกการตรวจสอบ
+ *
+ * อ่านตัวเลขจาก before ซึ่งเป็นค่าที่ deleteDrawPermanently เขียนไว้ตอนลบ
+ * ถ้าโครงสร้างนั้นเปลี่ยน ให้ถือว่าอ่านไม่ได้แล้วเดินเส้นทางปกติ ไม่เดาค่า
+ * เพราะคืนจำนวนที่ลบผิดแย่กว่าคืน error
+ */
+async function previousDrawDeletion(actor: Actor, drawId: string): Promise<DeleteDrawOutcome | null> {
+  const event = await prisma.auditEvent.findFirst({
+    where: { ...orgScope(actor), action: "DELETE", entityType: "Draw", entityId: drawId },
+    orderBy: { createdAt: "asc" },
+    select: { before: true },
+  });
+  if (!event || event.before === null || typeof event.before !== "object" || Array.isArray(event.before)) return null;
+
+  const before = event.before as Record<string, unknown>;
+  const count = (key: string) => (typeof before[key] === "number" ? (before[key] as number) : null);
+  const name = typeof before.name === "string" ? before.name : null;
+  const counts = {
+    billsDeleted: count("bills"),
+    billItemsDeleted: count("billItems"),
+    attachmentsDeleted: count("attachments"),
+    paymentsDeleted: count("payments"),
+    resultsDeleted: count("results"),
+    settlementsDeleted: count("settlements"),
+  };
+  if (name === null || Object.values(counts).some((value) => value === null)) return null;
+
+  return {
+    drawId,
+    drawName: name,
+    billsDeleted: counts.billsDeleted!,
+    billItemsDeleted: counts.billItemsDeleted!,
+    attachmentsDeleted: counts.attachmentsDeleted!,
+    paymentsDeleted: counts.paymentsDeleted!,
+    resultsDeleted: counts.resultsDeleted!,
+    settlementsDeleted: counts.settlementsDeleted!,
+  };
+}
+
 export async function deleteDrawPermanently(
   actor: Actor,
   drawId: string,
   storage: PrivateObjectStorage = getStorageProvider(),
 ): Promise<DeleteDrawOutcome> {
   requirePermission(actor, "draw.delete");
+
+  /*
+   * ลบซ้ำงวดที่ลบไปแล้ว ให้คืนคำตอบเดิมจากบันทึกการตรวจสอบ
+   *
+   * การลบถาวรไม่เหลือสถานะไว้ให้ดูว่าทำไปแล้วหรือยัง สิ่งที่เหลืออยู่คือ
+   * AuditEvent ซึ่งเก็บจำนวนที่ลบไปครบทุกช่อง จึงใช้เป็นคำตอบของการเรียกซ้ำได้
+   *
+   * ถ้าไม่ทำ การลองใหม่หลังเน็ตหลุดจะได้ "ไม่พบงวด" ซึ่งอ่านว่าลบไม่สำเร็จ
+   * ทั้งที่งวดถูกลบไปแล้วพร้อมบิลและยอดเงินทั้งงวด เป็นข้อความที่ทำให้
+   * เจ้าของกิจการเข้าใจผิดในเรื่องที่กู้คืนไม่ได้
+   */
+  const alreadyDeleted = await previousDrawDeletion(actor, drawId);
+  if (alreadyDeleted) return alreadyDeleted;
 
   const outcome = await prisma.$transaction(async (tx) => {
     const draw = await tx.draw.findFirst({
