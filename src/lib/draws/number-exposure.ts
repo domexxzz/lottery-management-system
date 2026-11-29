@@ -84,16 +84,14 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
   const cap = scope.cap === null ? null : typeof scope.cap === "bigint" ? scope.cap : toSatang(scope.cap);
   return Prisma.sql`
     WITH agg AS (
+      -- numberKey คือเลขที่ normalize แล้วตอนเขียน (รางวัลโต๊ดเรียงหลัก) ตรงกับ dedupeKey
       SELECT bi."prizeTypeId" AS prize_type_id,
-             CASE WHEN pt."matchRule" = 'PERMUTATION'
-                  THEN array_to_string(ARRAY(SELECT d FROM unnest(string_to_array(bi.number, NULL)) AS d ORDER BY d), '')
-                  ELSE bi.number END AS num,
+             bi."numberKey" AS num,
              -- ทุกยอดในคิวรีนี้เป็นจำนวนเต็มสตางค์ แปลงเป็นบาทที่ toRow
              CAST(SUM(bi.stake) AS BIGINT) AS used,
              CAST(COUNT(*) AS INTEGER) AS item_count
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b.id = bi."billId"
-      JOIN ${table("prize_types")} pt ON pt.id = bi."prizeTypeId"
       WHERE b."drawId" = ${scope.drawId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
         ${scope.organizationId ? Prisma.sql`AND b."organizationId" = ${scope.organizationId}` : Prisma.empty}

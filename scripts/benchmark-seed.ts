@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 // import แบบ type เท่านั้น ถูกลบตอนคอมไพล์ จึงไม่ได้สร้าง client ก่อนตั้ง DATABASE_URL
 import { type Prisma } from "@prisma/client";
 import { rateDecimal, toRateE4, toSatang } from "@/lib/money";
+import { normalizedNumber } from "@/lib/bills/betting";
 
 /**
  * สร้างข้อมูลปริมาณจริงไว้วัดความเร็วคิวรี
@@ -131,7 +132,7 @@ async function main() {
   console.log(`  draws ${draws.length} งวด`);
 
   type BillRow = { id: string; organizationId: string; agentId: string; drawId: string; title: string; createdById: string; status: "SETTLED"; totalStake: bigint; totalPayout: bigint; billNumber: string; drawSequence: number; sequencePeriod: string; confirmedAt: Date; createdAt: Date };
-  type ItemRow = { organizationId: string; billId: string; prizeTypeId: string; number: string; stake: bigint; payoutRateSnapshot: bigint; isWinner: boolean; payout: bigint };
+  type ItemRow = { organizationId: string; billId: string; prizeTypeId: string; number: string; numberKey: string; stake: bigint; payoutRateSnapshot: bigint; isWinner: boolean; payout: bigint };
 
   const bills: BillRow[] = [];
   const items: ItemRow[] = [];
@@ -177,9 +178,10 @@ async function main() {
           // ประมาณหนึ่งในร้อยรายการถูกรางวัล ใกล้เคียงสัดส่วนจริง
           const isWinner = random() < 0.01;
           const itemPayout = isWinner ? stake.times(rateDecimal(prizeType.payoutRate)) : new PrismaRuntime.Decimal(0);
+          const number = String(Math.floor(random() * 10 ** prizeType.digits)).padStart(prizeType.digits, "0");
           items.push({
             organizationId: org.id, billId, prizeTypeId: prizeType.id,
-            number: String(Math.floor(random() * 10 ** prizeType.digits)).padStart(prizeType.digits, "0"),
+            number, numberKey: normalizedNumber(number, prizeType.matchRule),
             stake: toSatang(stake), payoutRateSnapshot: prizeType.payoutRate, isWinner, payout: toSatang(itemPayout),
           });
           billStake = billStake.plus(stake);

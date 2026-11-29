@@ -193,16 +193,14 @@ export async function reconcileNumberUsage(
 ): Promise<UsageDrift[]> {
   return client.$queryRaw<UsageDrift[]>(Prisma.sql`
     WITH actual AS (
+      -- numberKey normalize ไว้ตอนเขียนด้วยนิยามเดียวกับที่ reserveNumbers ใช้
       SELECT bi."prizeTypeId" AS prize_type_id,
-             CASE WHEN pt."matchRule" = 'PERMUTATION'
-                  THEN array_to_string(ARRAY(SELECT ch FROM unnest(string_to_array(bi."number", NULL)) AS ch ORDER BY ch), '')
-                  ELSE bi."number" END AS num,
+             bi."numberKey" AS num,
              -- bill_items.stake เป็นสตางค์แล้วเหมือนกับ usedStake จึงรวมตรง ๆ
              -- รอยต่อที่เคยต้องคูณร้อยหายไปตอนแปลง bill_items ใน Phase 2c
-             CAST(CAST(SUM(bi."stake") AS BIGINT) AS BIGINT) AS used
+             CAST(SUM(bi."stake") AS BIGINT) AS used
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
-      JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
       WHERE b."drawId" = ${input.drawId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
       GROUP BY 1, 2

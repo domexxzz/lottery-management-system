@@ -89,6 +89,18 @@ function parseItems(items: readonly ItemInput[], rules: ReadonlyMap<string, Priz
   });
 }
 
+/**
+ * numberKey ของรายการในบิลร่าง
+ *
+ * rules มีเฉพาะประเภทรางวัลที่เปิดใช้ ประเภทที่ถูกปิดใช้จึงไม่รู้ matchRule
+ * ตรงนี้ เก็บเลขเดิมไว้ก่อน บิลแบบนี้ยืนยันไม่ได้อยู่แล้ว และตอนยืนยันจะ
+ * เขียนคีย์ทับด้วยกฎจริงก่อนบิลจะถูกนับในยอดรับต่อเลข
+ */
+function draftNumberKey(item: DraftItem, rules: ReadonlyMap<string, PrizeTypeRule>): string {
+  const rule = rules.get(item.prizeTypeId);
+  return rule ? normalizedNumber(item.number, rule.matchRule) : item.number;
+}
+
 function assertDrawStillOpen(draw: { status: string; cutoffAt: Date }): void {
   if (draw.status !== "OPEN" || Date.now() >= draw.cutoffAt.getTime()) {
     throw new ConflictError("แก้ไขหรือลบบิลได้เฉพาะงวดที่ยังเปิดรับ");
@@ -304,6 +316,7 @@ export async function replaceDraftItems(
           billId: bill.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
+          numberKey: draftNumberKey(item, rules),
           stake: toSatang(item.stake),
           packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
@@ -482,6 +495,7 @@ export async function updateBillBeforeCutoff(
           billId: bill.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
+          numberKey: normalizedNumber(item.number, rule.matchRule),
           stake: toSatang(item.stake),
           packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,
@@ -922,7 +936,10 @@ async function confirmInTx(
       : rule.payoutRate;
     await tx.billItem.update({
       where: { id: item.id },
-      data: { payoutRateSnapshot: toRateE4(rate)},
+      /* เขียน numberKey ซ้ำด้วยกฎจริง ณ วินาทีที่ยืนยัน เพราะบิลร่างอาจบันทึกไว้
+         ตอนประเภทรางวัลถูกปิดใช้ (draftNumberKey เก็บเลขเดิมไว้ก่อน) ยอดรับต่อเลข
+         นับเฉพาะบิลที่ยืนยันแล้ว คีย์ของบิลที่มีผลผูกพันจึงมาจากจุดนี้เสมอ */
+      data: { payoutRateSnapshot: toRateE4(rate), numberKey: normalizedNumber(item.number, rule.matchRule) },
     });
   }
 
@@ -1109,6 +1126,7 @@ async function placeSlipOnce(
           billId: created.id,
           prizeTypeId: item.prizeTypeId,
           number: item.number,
+          numberKey: draftNumberKey(item, rules),
           stake: toSatang(item.stake),
           packagePrice: toSatangOrNull(item.packagePrice),
           quantity: item.quantity,

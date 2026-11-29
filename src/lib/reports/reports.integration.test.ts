@@ -323,6 +323,7 @@ describe("Custom Chart Matrix", () => {
         billId: first.id,
         prizeTypeId: f.prizeTypes.threeTop.id,
         number: "123",
+        numberKey: "123",
         stake: toSatang("125"),
         payoutRateSnapshot: toRateE4("650"),
       },

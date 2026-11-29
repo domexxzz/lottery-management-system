@@ -254,6 +254,7 @@ describe("ขอบเขตองค์กรในชั้นคิวรี"
         billId: otherBill.id,
         prizeTypeId: otherPrize.id,
         number: "555",
+        numberKey: "555",
         stake: toSatang("888888"),
         payoutRateSnapshot: toRateE4("900"),
       },

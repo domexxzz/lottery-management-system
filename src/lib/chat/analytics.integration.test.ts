@@ -288,6 +288,7 @@ describe("ขอบเขตองค์กร", () => {
         billId: otherBill.id,
         prizeTypeId: otherPrize.id,
         number: "777",
+        numberKey: "777",
         stake: toSatang("999999"),
         payoutRateSnapshot: toRateE4("900"),
       },

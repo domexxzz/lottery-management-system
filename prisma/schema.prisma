@@ -608,6 +608,9 @@ model BillItem {
 
   /// เลขที่แทง เก็บเป็น string เพื่อรักษาเลขศูนย์นำหน้า
   number       String
+  /// เลขรูปแบบ canonical สำหรับรวมยอดต่อเลข รางวัลโต๊ด (PERMUTATION) เรียงหลักแล้ว
+  /// ประเภทอื่นเท่ากับ number ต้องคำนวณด้วย normalizedNumber() ตอนเขียนเท่านั้น
+  numberKey    String
   /// ยอดเดิมพันรวมของรายการ สำหรับหวยลาวชุด = packagePrice × quantity
   stake BigInt
   /// ราคาต่อชุด 30/60/120 บาท ใช้เฉพาะหวยลาวชุด; หวยประเภทอื่นเป็น null

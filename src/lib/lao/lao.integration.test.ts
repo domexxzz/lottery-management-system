@@ -522,6 +522,7 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
         billId: placed.billId,
         prizeTypeId: pt[206]!,
         number: "94",
+        numberKey: "94",
         stake: toSatang(new Prisma.Decimal(5)),
         payoutRateSnapshot: toRateE4(new Prisma.Decimal(500)),
       },
