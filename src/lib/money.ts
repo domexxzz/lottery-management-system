@@ -88,3 +88,127 @@ export function netOf(input: {
 export function sumMoney(values: readonly Prisma.Decimal[]): Prisma.Decimal {
   return toMoney(values.reduce<Prisma.Decimal>((acc, v) => acc.plus(v), ZERO));
 }
+
+/* ======================================================================
+ * แกนสตางค์ — การคำนวณเงินแบบจำนวนเต็ม
+ *
+ * ทำไมต้องมี
+ *   Cloudflare D1 คือ SQLite ซึ่งไม่มีชนิด decimal จริง คอลัมน์ที่ประกาศว่า
+ *   DECIMAL จะถูกเก็บเป็น float 8 ไบต์ (ตรวจแล้ว: typeof(stake) คืน 'real'
+ *   และ SUM ของ 0.1 กับ 0.2 ได้ 0.30000000000000004) ระบบนี้คำนวณ
+ *   gross แล้วหัก payout แล้วหัก commission สะสมข้ามหลายพันรายการ
+ *   ความคลาดเคลื่อนแบบนั้นจึงกลายเป็นเงินจริงที่หายไปจากบัญชี Agent
+ *
+ *   เก็บเป็นจำนวนเต็ม "สตางค์" แทน ทำให้การบวกลบและ SUM ใน SQL แม่นยำ
+ *   สัมบูรณ์ ซึ่งแม่นกว่า Decimal(18,2) บน Postgres ด้วยซ้ำ
+ *
+ * ทำไมเป็น bigint ไม่ใช่ number
+ *   SQLite INTEGER คือ 64 บิต ตรงกับ bigint พอดี ขณะที่ number ปลอดภัย
+ *   แค่ 2^53 การคูณเงินกับอัตราจ่าย 900 เท่าทะลุเพดานนั้นได้จริง
+ *   (เงิน 1 ล้านบาท = 1e8 สตางค์ คูณอัตรา 9e6 ได้ 9e14 ซึ่งเริ่มเฉียด)
+ *
+ * ทำไมอัตราเป็น RateE4
+ *   ทั้ง payoutRate และ commissionRate เก็บทศนิยม 4 ตำแหน่งในฐานข้อมูล
+ *   จึงแทนด้วยจำนวนเต็มหน่วยหนึ่งในหมื่น อัตรา 37.5 คือ 375000
+ *   ต่างกันแค่สูตร: payout คูณตรง ๆ ส่วน commission ต้องหาร 100 เพราะเป็น %
+ *
+ * ของเดิมที่เป็น Decimal ยังอยู่ครบและยังใช้งานอยู่ สองชุดนี้ต้องให้ผลลัพธ์
+ * ตรงกันทุกกรณี มี money-satang.test.ts ยืนยันด้วยการเทียบผลหลายพันคู่
+ * ====================================================================== */
+
+/** เงินเป็นจำนวนเต็มสตางค์ — ติดแบรนด์ไว้เพื่อไม่ให้เผลอใช้สลับกับบาท */
+export type Satang = bigint & { readonly __brand: "satang" };
+
+/** อัตราเป็นจำนวนเต็มหน่วยหนึ่งในหมื่น — 37.5 คือ 375000 */
+export type RateE4 = bigint & { readonly __brand: "rateE4" };
+
+const SATANG_PER_BAHT = 100n;
+const RATE_SCALE = 10_000n;
+// Prisma.Decimal รับเฉพาะ string, number หรือ Decimal จึงต้องมีคู่แฝดเป็น number
+// ไว้ใช้ตอนแปลงข้ามฝั่ง ค่าต้องตรงกับสองตัวข้างบนเสมอ
+const SATANG_PER_BAHT_DECIMAL = 100;
+const RATE_SCALE_DECIMAL = 10_000;
+/** คอมมิชชันเป็นเปอร์เซ็นต์ จึงต้องหารด้วยสเกลของอัตราคูณร้อย */
+const PERCENT_SCALE = RATE_SCALE * 100n;
+
+export const ZERO_SATANG = 0n as Satang;
+
+/**
+ * หารแล้วปัดครึ่งขึ้นแบบหนีศูนย์ ให้ตรงกับ Prisma.Decimal.ROUND_HALF_UP
+ *
+ * สูตร (2|n| + d) / 2d บน integer division ได้ผลเท่ากับปัดครึ่งขึ้นพอดี
+ * เช่น n=5 d=10 ได้ (10+10)/20 = 1 ส่วน n=4 d=10 ได้ (8+10)/20 = 0
+ * ต้องแยกเครื่องหมายออกมาทำ เพราะ integer division ของ bigint ปัดเข้าหาศูนย์
+ * ถ้าไม่แยก ค่าลบที่ลงท้าย .5 จะปัดผิดทิศ
+ */
+function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  const negative = numerator < 0n;
+  const magnitude = negative ? -numerator : numerator;
+  const rounded = (2n * magnitude + denominator) / (2n * denominator);
+  return negative ? -rounded : rounded;
+}
+
+/**
+ * แปลงเงินจาก Decimal เป็นสตางค์ ด้วยกฎการปัดเดียวกับ toMoney
+ *
+ * ใช้ Decimal ทำการปัดตรงนี้จุดเดียว ไม่แปลงผ่าน Number เพราะ Number
+ * จะทำให้ค่าเพี้ยนก่อนถึงมือเรา ซึ่งเป็นปัญหาที่การย้ายมาสตางค์ต้องการกำจัด
+ */
+export function toSatang(value: Prisma.Decimal): Satang {
+  return BigInt(value.times(SATANG_PER_BAHT_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as Satang;
+}
+
+/** แปลงสตางค์กลับเป็น Decimal บาท สำหรับโค้ดและหน้าจอที่ยังใช้ Decimal */
+export function fromSatang(value: Satang): Prisma.Decimal {
+  return new Prisma.Decimal(value.toString()).dividedBy(SATANG_PER_BAHT_DECIMAL).toDecimalPlaces(MONEY_DECIMALS);
+}
+
+/** แปลงอัตราจาก Decimal เป็น RateE4 ปัดครึ่งขึ้นที่ทศนิยมตำแหน่งที่สี่ */
+export function toRateE4(value: Prisma.Decimal): RateE4 {
+  return BigInt(value.times(RATE_SCALE_DECIMAL).toDecimalPlaces(0, ROUNDING).toFixed(0)) as RateE4;
+}
+
+/** แปลง RateE4 กลับเป็น Decimal สำหรับแสดงผล */
+export function fromRateE4(value: RateE4): Prisma.Decimal {
+  return new Prisma.Decimal(value.toString()).dividedBy(RATE_SCALE_DECIMAL);
+}
+
+/** ยอดจ่ายของหนึ่งรายการ เทียบเท่า itemPayout แบบสตางค์ */
+export function itemPayoutSatang(stake: Satang, payoutRateSnapshot: RateE4): Satang {
+  return divideRoundHalfUp(stake * payoutRateSnapshot, RATE_SCALE) as Satang;
+}
+
+/** อัตราจ่ายเลขอั้น เทียบเท่า reducedPayoutRate แบบ RateE4 */
+export function reducedPayoutRateE4(payoutRate: RateE4, prizeTypeCode?: number): RateE4 {
+  if (prizeTypeCode === 5 || prizeTypeCode === 6 || prizeTypeCode === 103 || prizeTypeCode === 104) {
+    return (38n * RATE_SCALE) as RateE4;
+  }
+  return divideRoundHalfUp(payoutRate, 2n) as RateE4;
+}
+
+/** คอมมิชชันของ Agent เทียบเท่า commissionOf แบบสตางค์ */
+export function commissionOfSatang(input: {
+  gross: Satang;
+  payout: Satang;
+  commissionRatePercent: RateE4;
+}): Satang {
+  const base = COMMISSION_BASE === "GROSS" ? input.gross : ((input.gross - input.payout) as Satang);
+  // ฐานติดลบแปลว่าจ่ายรางวัลมากกว่ายอดขาย ไม่คิดคอมเป็นค่าติดลบ
+  const safeBase = base < 0n ? ZERO_SATANG : base;
+  return divideRoundHalfUp(safeBase * input.commissionRatePercent, PERCENT_SCALE) as Satang;
+}
+
+/**
+ * ผลสุทธิของ Agent เทียบเท่า netOf แบบสตางค์
+ *
+ * ไม่มีการปัดเลย เพราะทุกตัวที่รับเข้ามาเป็นจำนวนเต็มสตางค์อยู่แล้ว
+ * ต่างจากฝั่ง Decimal ที่ต้องเรียก toMoney กันค่าที่หลุดมาเกินสองตำแหน่ง
+ */
+export function netOfSatang(input: { gross: Satang; payout: Satang; commission: Satang }): Satang {
+  return (input.gross - input.payout - input.commission) as Satang;
+}
+
+/** รวมเงินหลายตัว แม่นยำสัมบูรณ์เพราะเป็นการบวกจำนวนเต็ม */
+export function sumSatang(values: readonly Satang[]): Satang {
+  return values.reduce<bigint>((accumulator, value) => accumulator + value, 0n) as Satang;
+}
