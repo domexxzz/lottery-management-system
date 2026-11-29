@@ -368,7 +368,7 @@ describe("updateBillBeforeCutoff บนบิลที่ยืนยันแ�
    * จองยอดชุดใหม่ซ้ำคนละรอบ ยอดติดลบทำให้เพดานเลข 123 รับเกินจริง 200 บาท และเลข 456/789
    * ถูกนับเกินจนอาจปฏิเสธบิลของลูกค้าคนอื่นว่าเลขเต็ม
    */
-  test.fails("[Phase 3 ยังไม่ย้าย] พร้อมกัน 3 ครั้ง: คืนยอดชุดเก่าครั้งเดียว จองชุดใหม่ครั้งเดียว", async () => {
+  test("พร้อมกัน 3 ครั้ง: คืนยอดชุดเก่าครั้งเดียว จองชุดใหม่ครั้งเดียว", async () => {
     const billId = await confirmed("ลูกค้า", [bet("123", "100")]);
 
     const { errors } = settled(await Promise.allSettled(Array.from({ length: 3 }, () => updateBillBeforeCutoff(f.actors.AGENT1, billId, edit()))));

@@ -32,7 +32,7 @@ describe("แก้บิลที่ยืนยันแล้วพร้อ�
     const results = await Promise.allSettled(Array.from({ length: 3 }, () =>
       updateBillBeforeCutoff(f.actors.AGENT1, billId, { title: "แก้ซ้อน", items: [top("123", "30"), top("456", "20")] })));
 
-    expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+    expect(results.filter((result) => result.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason))).toEqual([]);
     const bill = await prisma.bill.findUniqueOrThrow({ where: { id: billId }, include: { items: true } });
     expect(bill.items.map((item) => item.number).sort()).toEqual(["123", "456"]);
     expect(Number(bill.totalStake)).toBe(bill.items.reduce((sum, item) => sum + Number(item.stake), 0));

@@ -391,99 +391,51 @@ export async function updateBillBeforeCutoff(
   if (!title) throw new ValidationError("กรุณากรอกชื่อลูกค้า");
   if (input.items.length === 0) throw new ValidationError("บิลต้องมีอย่างน้อยหนึ่งรายการ");
 
-  await prisma.$transaction(async (tx) => {
-    const bill = await tx.bill.findFirst({
-      where: { id: billId, ...billScope(actor) },
-      include: {
-        draw: {
-          select: {
-            status: true,
-            cutoffAt: true,
-            numberCap: true,
-            lotteryType: true,
-            officialNumber: true,
-            _count: { select: { results: true, settlements: true } },
-          },
-        },
-        agent: { select: { creditLimit: true, perNumberLimit: true } },
-        items: {
-          orderBy: { createdAt: "asc" },
-          include: { prizeType: { select: { name: true, matchRule: true } } },
-        },
-      },
-    });
-    if (!bill) throw new NotFoundError("ไม่พบบิล");
-    const managerOverride = isBillManager(actor);
-    if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
-      throw new ConflictError("บิลนี้แก้ไขไม่ได้แล้ว");
-    }
-    assertBillMutationAllowed(actor, bill.draw);
-
-    // ราคา 30/60/120 คือประเภทย่อยของหวยลาวชุด ไม่ใช่ยอดที่แก้ภายหลังได้
-    // ตรวจซ้ำฝั่ง server เพื่อกันการแก้ hidden field หรือยิง Server Action โดยตรง
-    if (bill.draw.lotteryType === "LAO_SET") {
-      const signature = (prizeTypeId: string, packagePrice: Prisma.Decimal) => `${prizeTypeId}:${packagePrice.toFixed(2)}`;
-      const existingCounts = new Map<string, number>();
-      for (const item of bill.items) {
-        const key = signature(item.prizeTypeId, moneyDecimal(item.packagePrice ?? item.stake));
-        existingCounts.set(key, (existingCounts.get(key) ?? 0) + 1);
-      }
-      const nextCounts = new Map<string, number>();
-      for (const item of input.items) {
-        const key = signature(item.prizeTypeId, toDecimal(item.stake));
-        nextCounts.set(key, (nextCounts.get(key) ?? 0) + 1);
-      }
-      const changedPackage = (!allowItemRemoval && input.items.length !== bill.items.length)
-        || input.items.length > bill.items.length
-        || [...nextCounts].some(([key, count]) => count > (existingCounts.get(key) ?? 0))
-        || (!allowItemRemoval && [...existingCounts].some(([key, count]) => count !== (nextCounts.get(key) ?? 0)));
-      if (changedPackage) throw new ValidationError("หวยลาวชุดแก้ได้เฉพาะตัวเลข ประเภทชุด 30/60/120 บาทและประเภทตรง/โต๊ดแก้ไม่ได้");
-    }
-
-    const rules = await loadPrizeRules(tx, bill.organizationId, bill.draw.lotteryType);
-    const restrictions = await loadRestrictions(tx, bill.drawId);
-    const numberCap = await loadNumberCapInTx(tx, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
-    const parsed = parseItems(input.items, rules);
-    const committed = await tx.bill.aggregate({
-      where: {
-        organizationId: bill.organizationId,
-        agentId: bill.agentId,
-        drawId: bill.drawId,
-        id: { not: bill.id },
-        status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
-      },
-      _sum: { totalStake: true },
-    });
-    const issues = validateBill({
-      items: parsed,
-      rules,
-      agent: agentLimitsOf(bill.agent),
-      draw: bill.draw,
-      existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
-      now: new Date(),
-      ignoreDrawWindow: managerOverride,
-      restrictions,
-      numberCap,
-    });
-    if (issues.length > 0) throw new ValidationError(issues.map((issue) => issue.message).join(" · "));
-
-    const before = {
-      title: bill.title,
-      totalStake: moneyDecimal(bill.totalStake).toFixed(2),
-      items: bill.items.map(itemSnapshot),
+  const plan = await planBillEdit(actor, billId, input, allowItemRemoval);
+  const { bill, rules, numberCap, parsed, before, managerOverride } = plan;
+  const now = new Date();
+  const token = newToken();
+  const total = totalStake(parsed);
+  const countedBeforeEdit = bill.status !== "DRAFT";
+  const reservationsOf = () => parsed.map((item) => {
+    const rule = rules.get(item.prizeTypeId);
+    if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
+    return {
+      prizeTypeId: item.prizeTypeId,
+      number: normalizedNumber(item.number, rule.matchRule),
+      stake: item.stake,
+      itemCount: 1,
+      cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
     };
-    /*
-     * แก้รายการของบิลที่นับยอดอยู่แล้ว ต้องคืนยอดเก่าก่อนจองยอดใหม่
-     *
-     * ถ้าคืนแล้วจองใหม่ไม่ผ่านเพราะเลขเต็ม transaction จะย้อนทั้งก้อน ยอดที่
-     * คืนไปจึงกลับมาเอง ไม่ต้องจองคืนด้วยมือ
-     *
-     * บิลร่างไม่เคยจองยอด จึงไม่มีอะไรให้คืนและไม่ต้องจอง การยืนยันภายหลัง
-     * จะจองให้เอง ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบ
-     */
-    const countedBeforeEdit = bill.status !== "DRAFT";
-    if (countedBeforeEdit) {
-      await releaseNumbers(tx, {
+  });
+  const after = { title, totalStake: total.toFixed(2), items: parsed.map(itemSnapshot) };
+
+  /*
+   * batch เดียว (Phase 3)
+   *
+   * เดิมเป็น interactive transaction ที่อ่านบิลโดยไม่ล็อก แล้วคืนยอดของรายการชุดที่อ่านมา
+   * การแก้พร้อมกันสองคำขอ (หรือแก้พร้อมกับลบ) จึงคืนยอดชุดเดิมซ้ำ ยอดต่อเลขติดลบ และเพดาน
+   * รับยอดเกินจริง ตอนนี้จองบิลด้วยสถานะ + โทเคนที่อ่านมา คำขอที่แพ้ถูกย้อนทั้งก้อน
+   *
+   * แก้รายการของบิลที่นับยอดอยู่แล้ว ต้องคืนยอดเก่าแล้วจองยอดใหม่ในก้อนเดียวกัน ถ้าจองใหม่
+   * เกินเพดาน constraint ปฏิเสธและทั้ง batch ย้อน ยอดที่คืนไปจึงกลับมาเอง บิลร่างไม่เคยจองยอด
+   * จึงไม่คืนและไม่จอง การยืนยันภายหลังจะจองให้เอง
+   */
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${batchTable("bills")} SET
+          "title" = ${title},
+          "totalStake" = CAST(${toSatang(total)} AS BIGINT),
+          "writeToken" = ${token},
+          "updatedAt" = ${now}
+        WHERE "id" = ${bill.id}
+          AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
+          AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
+          AND ${billMutationAllowedSql(actor, bill.drawId, now)}
+          ${countedBeforeEdit ? Prisma.sql`AND ${creditLimitAllowsSql(bill, total)}` : Prisma.empty}`),
+      guardClaimed("bills", bill.id, token),
+      ...(countedBeforeEdit ? releaseNumbersStatements({
         drawId: bill.drawId,
         reservations: bill.items.map((item) => ({
           prizeTypeId: item.prizeTypeId,
@@ -492,73 +444,143 @@ export async function updateBillBeforeCutoff(
           itemCount: 1,
           cap: null,
         })),
-      });
-
-      const overCap = await reserveNumbers(tx, {
+      }, now) : []),
+      ...(countedBeforeEdit ? reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations: reservationsOf() }, now) : []),
+      ...replaceItemsStatements({ id: bill.id, organizationId: bill.organizationId, drawId: bill.drawId }, parsed, rules, now),
+      auditStatement({
         organizationId: bill.organizationId,
-        drawId: bill.drawId,
-        reservations: parsed.map((item) => {
-          const rule = rules.get(item.prizeTypeId);
-          if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
-          return {
-            prizeTypeId: item.prizeTypeId,
-            number: normalizedNumber(item.number, rule.matchRule),
-            stake: item.stake,
-            itemCount: 1,
-            cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
-          };
-        }),
-      });
-      if (overCap.length > 0) {
-        const detail = overCap.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
-        throw new ValidationError(`เลขเต็มแล้วระหว่างแก้บิล: ${detail}`);
-      }
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "UPDATE",
+        entityType: "Bill",
+        entityId: bill.id,
+        before,
+        after,
+        reason: reasonOverride ?? (managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
+          ? "ผู้ดูแลแก้ไขบิลหลังปิดรับก่อนกรอกผล"
+          : "แก้ไขบิลก่อนปิดรับ"),
+      }, now),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) {
+      /*
+       * จองบิลไม่สำเร็จ: อ่านใหม่ ถ้าบิลมีเนื้อหาตรงกับที่ขอแก้อยู่แล้ว คือคำขอซ้ำที่แข่งกัน (กดซ้ำ
+       * เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ใช่ข้อผิดพลาด ถ้าไม่ใช่ ตรวจใหม่ทั้งหมดเพื่อให้ได้เหตุผลจริง
+       * (สถานะเปลี่ยน งวดปิด วงเงินเต็ม) ถ้าผ่าน แปลว่าบิลถูกแก้เป็นอย่างอื่นพร้อมกัน ให้ผู้ใช้ดูรายการ
+       * ล่าสุดก่อน ไม่แก้ทับอัตโนมัติ
+       */
+      const current = await planBillEdit(actor, billId, input, allowItemRemoval);
+      if (sameBillContent(current.before, after)) return;
+      throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาเปิดบิลใหม่แล้วแก้อีกครั้ง");
     }
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
+      const over = await numbersOverCap(prisma, { drawId: bill.drawId, reservations: reservationsOf() });
+      const detail = over.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
+      throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${detail}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
+    }
+    throw error;
+  }
+}
 
-    await tx.billItem.deleteMany({ where: { billId: bill.id } });
-    await tx.billItem.createMany({
-      data: parsed.map((item) => {
-        const rule = rules.get(item.prizeTypeId);
-        if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
-        const restriction = restrictions.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule));
-        return {
-          organizationId: bill.organizationId,
-          billId: bill.id,
-          prizeTypeId: item.prizeTypeId,
-          number: item.number,
-          numberKey: normalizedNumber(item.number, rule.matchRule),
-          stake: toSatang(item.stake),
-          packagePrice: toSatangOrNull(item.packagePrice),
-          quantity: item.quantity,
-          payoutRateSnapshot: toRateE4(restriction?.kind === "REDUCED_RATE" && restriction.payoutRate !== null
-            ? restriction.payoutRate
-            : rule.payoutRate),
-        };
-      }),
-    });
-    const total = totalStake(parsed);
-    // เปลี่ยนโทเคนทุกครั้งที่รายการเปลี่ยน การยืนยันที่อ่านรายการชุดเก่าไว้จะจองบิลไม่สำเร็จ
-    await tx.bill.update({ where: { id: bill.id }, data: { title, totalStake: toSatang(total), writeToken: newToken() } });
-    const after = {
-      title,
-      totalStake: total.toFixed(2),
-      items: parsed.map(itemSnapshot),
-    };
-    await writeAudit(tx, {
-      organizationId: bill.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "UPDATE",
-      entityType: "Bill",
-      entityId: bill.id,
-      before,
-      after,
-      reason: reasonOverride ?? (managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
-        ? "ผู้ดูแลแก้ไขบิลหลังปิดรับก่อนกรอกผล"
-        : "แก้ไขบิลก่อนปิดรับ"),
-    });
+/** ชื่อ ยอดรวม และรายการเหมือนกันทุกช่อง ไม่สนลำดับรายการ */
+function sameBillContent(a: { title: string; totalStake: string; items: unknown[] }, b: { title: string; totalStake: string; items: unknown[] }): boolean {
+  // เทียบเฉพาะเนื้อหาทางธุรกิจ ไม่เทียบ id และชื่อประเภทรางวัล ซึ่งมีแต่ฝั่งที่อ่านจากฐานข้อมูล
+  const items = (list: unknown[]) => list.map((item) => {
+    const { prizeTypeId, number, stake, packagePrice, quantity } = item as Record<string, unknown>;
+    return JSON.stringify([prizeTypeId, number, stake, packagePrice, quantity]);
+  }).sort();
+  return a.title === b.title && a.totalStake === b.totalStake && JSON.stringify(items(a.items)) === JSON.stringify(items(b.items));
+}
+
+/** อ่านและตรวจการแก้บิล ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function planBillEdit(
+  actor: Actor,
+  billId: string,
+  input: { title: string; items: readonly ItemInput[] },
+  allowItemRemoval: boolean,
+) {
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, ...billScope(actor) },
+    include: {
+      draw: {
+        select: {
+          status: true,
+          cutoffAt: true,
+          numberCap: true,
+          lotteryType: true,
+          officialNumber: true,
+          _count: { select: { results: true, settlements: true } },
+        },
+      },
+      agent: { select: { creditLimit: true, perNumberLimit: true } },
+      items: {
+        orderBy: { createdAt: "asc" },
+        include: { prizeType: { select: { name: true, matchRule: true } } },
+      },
+    },
   });
+  if (!bill) throw new NotFoundError("ไม่พบบิล");
+  const managerOverride = isBillManager(actor);
+  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
+    throw new ConflictError("บิลนี้แก้ไขไม่ได้แล้ว");
+  }
+  assertBillMutationAllowed(actor, bill.draw);
+
+  // ราคา 30/60/120 คือประเภทย่อยของหวยลาวชุด ไม่ใช่ยอดที่แก้ภายหลังได้
+  // ตรวจซ้ำฝั่ง server เพื่อกันการแก้ hidden field หรือยิง Server Action โดยตรง
+  if (bill.draw.lotteryType === "LAO_SET") {
+    const signature = (prizeTypeId: string, packagePrice: Prisma.Decimal) => `${prizeTypeId}:${packagePrice.toFixed(2)}`;
+    const existingCounts = new Map<string, number>();
+    for (const item of bill.items) {
+      const key = signature(item.prizeTypeId, moneyDecimal(item.packagePrice ?? item.stake));
+      existingCounts.set(key, (existingCounts.get(key) ?? 0) + 1);
+    }
+    const nextCounts = new Map<string, number>();
+    for (const item of input.items) {
+      const key = signature(item.prizeTypeId, toDecimal(item.stake));
+      nextCounts.set(key, (nextCounts.get(key) ?? 0) + 1);
+    }
+    const changedPackage = (!allowItemRemoval && input.items.length !== bill.items.length)
+      || input.items.length > bill.items.length
+      || [...nextCounts].some(([key, count]) => count > (existingCounts.get(key) ?? 0))
+      || (!allowItemRemoval && [...existingCounts].some(([key, count]) => count !== (nextCounts.get(key) ?? 0)));
+    if (changedPackage) throw new ValidationError("หวยลาวชุดแก้ได้เฉพาะตัวเลข ประเภทชุด 30/60/120 บาทและประเภทตรง/โต๊ดแก้ไม่ได้");
+  }
+
+  const rules = await loadPrizeRules(prisma, bill.organizationId, bill.draw.lotteryType);
+  const restrictions = await loadRestrictions(prisma, bill.drawId);
+  const numberCap = await loadNumberCapInTx(prisma, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
+  const parsed = parseItems(input.items, rules);
+  const committed = await prisma.bill.aggregate({
+    where: {
+      organizationId: bill.organizationId,
+      agentId: bill.agentId,
+      drawId: bill.drawId,
+      id: { not: bill.id },
+      status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
+    },
+    _sum: { totalStake: true },
+  });
+  const issues = validateBill({
+    items: parsed,
+    rules,
+    agent: agentLimitsOf(bill.agent),
+    draw: bill.draw,
+    existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
+    now: new Date(),
+    ignoreDrawWindow: managerOverride,
+    restrictions,
+    numberCap,
+  });
+  if (issues.length > 0) throw new ValidationError(issues.map((issue) => issue.message).join(" · "));
+
+  const before = {
+    title: bill.title,
+    totalStake: moneyDecimal(bill.totalStake).toFixed(2),
+    items: bill.items.map(itemSnapshot),
+  };
+  return { bill, rules, numberCap, parsed, before, managerOverride };
 }
 
 function editableItemInput(item: {
@@ -1154,6 +1176,75 @@ function evidenceReadySql(billId: string): Prisma.Sql {
 }
 
 /**
+ * อัตราจ่ายของทุกรายการในบิล คำนวณใน SQL ณ ตอนเขียน จากเลขอั้น (REDUCED_RATE) และประเภทรางวัล
+ * ไม่ใช่ค่าที่อ่านไว้ก่อน batch เพราะเลขอั้นอาจถูกตั้งระหว่างนั้น ต้องรันหลัง numberKey ถูกเขียนแล้ว
+ */
+function payoutRatesStatement(bill: { id: string; drawId: string }): BatchStatement {
+  return execute(Prisma.sql`
+    UPDATE ${batchTable("bill_items")} AS bi SET "payoutRateSnapshot" = COALESCE(
+      (SELECT r."payoutRate" FROM ${batchTable("restricted_numbers")} r
+        WHERE r."drawId" = ${bill.drawId} AND r."prizeTypeId" = bi."prizeTypeId" AND r."number" = bi."numberKey"
+          AND r."kind" = 'REDUCED_RATE' AND r."payoutRate" IS NOT NULL),
+      (SELECT pt."payoutRate" FROM ${batchTable("prize_types")} pt WHERE pt."id" = bi."prizeTypeId"))
+    WHERE bi."billId" = ${bill.id}`);
+}
+
+/** วงเงินของ Agent ยังพอสำหรับยอดใหม่ของบิลนี้ ตรวจใน SQL ณ ตอนเขียน (ไม่นับบิลนี้เอง) */
+function creditLimitAllowsSql(bill: { id: string; organizationId: string; agentId: string; drawId: string }, total: Prisma.Decimal): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM ${batchTable("agents")} a
+     WHERE a."id" = ${bill.agentId}
+       AND (a."creditLimit" IS NULL OR COALESCE((
+             SELECT SUM(o."totalStake") FROM ${batchTable("bills")} o
+              WHERE o."organizationId" = ${bill.organizationId} AND o."agentId" = ${bill.agentId}
+                AND o."drawId" = ${bill.drawId} AND o."id" <> ${bill.id}
+                AND o."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')), 0) + CAST(${toSatang(total)} AS BIGINT) <= a."creditLimit"))`;
+}
+
+/** พารามิเตอร์ต่อแถวของ insertItemsStatements */
+const ITEM_PARAMS_PER_ROW = 10;
+
+/**
+ * แทนรายการทั้งบิลด้วยชุดใหม่: ลบทั้งหมดแล้วใส่ใหม่ แบ่งคำสั่งตามเพดานพารามิเตอร์
+ *
+ * id สุ่มใน TS เพราะ batch อ่านค่ากลับกลางทางไม่ได้ createdAt เพิ่มทีละมิลลิวินาทีตามลำดับที่
+ * ผู้ใช้กรอก หน้าบิลเรียงรายการตาม createdAt ลำดับจึงคงเดิม อัตราจ่ายเขียนชั่วคราวเป็นของประเภท
+ * รางวัล แล้ว payoutRatesStatement คำนวณจริงอีกครั้งใน SQL
+ */
+function replaceItemsStatements(
+  bill: { id: string; organizationId: string; drawId: string },
+  items: readonly DraftItem[],
+  rules: ReadonlyMap<string, PrizeTypeRule>,
+  now: Date,
+): BatchStatement[] {
+  const rows = items.map((item, index) => {
+    const rule = rules.get(item.prizeTypeId);
+    return {
+      id: newToken(),
+      prizeTypeId: item.prizeTypeId,
+      number: item.number,
+      numberKey: rule ? normalizedNumber(item.number, rule.matchRule) : item.number,
+      stake: toSatang(item.stake),
+      packagePrice: toSatangOrNull(item.packagePrice),
+      quantity: item.quantity,
+      rate: toRateE4(rateDecimal(rule?.payoutRate ?? null)),
+      createdAt: new Date(now.getTime() + index),
+    };
+  });
+  return [
+    execute(Prisma.sql`DELETE FROM ${batchTable("bill_items")} WHERE "billId" = ${bill.id}`),
+    ...chunked(rows, ITEM_PARAMS_PER_ROW, (part) => execute(Prisma.sql`
+      INSERT INTO ${batchTable("bill_items")}
+        ("id", "organizationId", "billId", "prizeTypeId", "number", "numberKey", "stake", "packagePrice", "quantity", "payoutRateSnapshot", "isWinner", "payout", "createdAt")
+      VALUES ${Prisma.join(part.map((row) => Prisma.sql`(
+        ${row.id}, ${bill.organizationId}, ${bill.id}, ${row.prizeTypeId}, ${row.number}, ${row.numberKey},
+        CAST(${row.stake} AS BIGINT), CAST(${row.packagePrice} AS BIGINT), CAST(${row.quantity} AS INTEGER),
+        CAST(${row.rate} AS BIGINT), FALSE, 0, ${row.createdAt})`), ", ")}`), 2),
+    payoutRatesStatement(bill),
+  ];
+}
+
+/**
  * คำสั่งทั้งหมดของการยืนยันบิลหนึ่งใบ เป็น batch เดียว
  *
  * ลำดับมีความหมาย (ดูหัวไฟล์ batch.ts เรื่อง READ COMMITTED):
@@ -1245,13 +1336,7 @@ function confirmStatements(
            WHERE bi."billId" = ${bill.id})
         ${options.requireEvidence ? Prisma.sql`AND ${evidenceReadySql(bill.id)}` : Prisma.empty}`),
     guardClaimed("bills", bill.id, token),
-    execute(Prisma.sql`
-      UPDATE ${batchTable("bill_items")} AS bi SET "payoutRateSnapshot" = COALESCE(
-        (SELECT r."payoutRate" FROM ${batchTable("restricted_numbers")} r
-          WHERE r."drawId" = ${bill.drawId} AND r."prizeTypeId" = bi."prizeTypeId" AND r."number" = bi."numberKey"
-            AND r."kind" = 'REDUCED_RATE' AND r."payoutRate" IS NOT NULL),
-        (SELECT pt."payoutRate" FROM ${batchTable("prize_types")} pt WHERE pt."id" = bi."prizeTypeId"))
-      WHERE bi."billId" = ${bill.id}`),
+    payoutRatesStatement(bill),
     ...reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations }, now),
     auditStatement({
       organizationId: bill.organizationId,
