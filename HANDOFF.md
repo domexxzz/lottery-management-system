@@ -1,6 +1,6 @@
 # HANDOFF — ย้ายระบบไป Cloudflare (Workers + D1 + R2 + KV)
 
-เอกสารส่งงานต่อ เขียนวันที่ 29 พ.ย. 2569
+เอกสารส่งงานต่อ เขียนวันที่ 29 พ.ย. 2569 · ปรับหลังปิด Phase 2d วันเดียวกัน
 
 ---
 
@@ -29,8 +29,17 @@
 ## 1. สถานะปัจจุบัน
 
 **สาขา:** `phase-2c-satang` (ยังไม่ push ยังไม่ merge เข้า main)
+origin/main อยู่ที่ `6ea4db9` ซึ่งเป็นบรรพบุรุษของสาขานี้ (ไม่แยกทาง) ·
+main ในเครื่องอยู่ที่ `51f98fb` มี commit เดียวที่สาขานี้ไม่มี (แก้ `money-columns.ts`
+ซึ่งสาขานี้เขียนทับไปแล้วใน Phase 2c) จึงไม่ต้อง merge กลับ
 
 ```
+9a07cec  fix: Phase 2d ด่าน dialect ตรวจคิวรีดิบใน $transaction ด้วย และพอร์ต number_usage
+55b132f  feat: Phase 2d (จ) พอร์ตคิวรีที่เหลือ และแก้ namedSales เพี้ยนร้อยเท่า
+97eafde  feat: Phase 2d (ค) นับลูกค้าที่ถูกรางวัลด้วยคีย์ข้อความแทน row value
+e4e8cbb  feat: Phase 2d (ข) จัดกลุ่มรายเดือนฝั่ง TS แทน TO_CHAR
+03c1f9b  feat: Phase 2d (ก) เก็บ numberKey ใน bill_items แทนการเรียงหลักใน SQL
+ef34f13  docs: HANDOFF.md เอกสารส่งงานต่อ
 fd064cf  feat: Phase 2d ขั้นแรก ย้ายการแปลงหน่วยเงินออกจาก SQL และทำ raw SQL ให้พอร์ตได้
 9537589  feat: แปลงคอลัมน์เงินทั้งหมดเป็นจำนวนเต็มสตางค์ (Phase 2c เสร็จ)
 392e487  wip: Phase 2c หาร raw SQL กลับเป็นบาท และกวาดจุดที่ _sum อ่านสตางค์
@@ -46,13 +55,20 @@ d96d752  feat: แปลง number_usage เป็นจำนวนเต็ม
 |---|---|
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error (29 warning เดิมเรื่อง unused eslint-disable) |
-| unit (`npm test`) | 559/559 ผ่าน |
-| integration (`npm run test:integration`) | 393/393 ผ่าน |
-| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **74/102 ประโยค** ที่ SQLite รับได้ |
+| unit (`npm test`) | 569/569 ผ่าน |
+| integration (`npm run test:integration`) | 398/398 ผ่าน |
+| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **111/115 ประโยค** รับได้ · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · ข้าม 1 (TRUNCATE ของเทส) |
 
-**Phase ที่เสร็จ:** 1 (audit), 2a (idempotency), 2b (เพดานเลขด้วย conditional SQL), 2c (คอลัมน์เงินเป็นสตางค์)
-**Phase ที่กำลังทำ:** 2d (raw SQL ให้ SQLite อ่านได้) — เสร็จประมาณ 70%
+ตัวหารเปลี่ยนจาก 102 เป็น 115 เพราะตัวดักเดิมมองไม่เห็นคิวรีดิบใน `$transaction`
+(ดู 2.1) ไม่ใช่เพราะมีคิวรีพังเพิ่ม เทียบตัวเลขเก่ากับใหม่ตรง ๆ ไม่ได้
+
+**Phase ที่เสร็จ:** 1 (audit), 2a (idempotency), 2b (เพดานเลขด้วย conditional SQL), 2c (คอลัมน์เงินเป็นสตางค์),
+2d (raw SQL ให้ SQLite อ่านได้ — เหลือเฉพาะ 3 ประโยคเรื่องวันเวลาที่ต้องรอ D1 จริง)
 **ยังไม่เริ่ม:** 3 (transaction → batch), 4 (ชุดทดสอบความถูกต้องทางการเงิน), 5 (ตั้ง D1/R2/KV และขึ้นจริง)
+
+**migration ใหม่ที่ยังไม่ได้รันกับ production:** `20261129180000_bill_items_number_key`
+(เพิ่มคอลัมน์ ไม่แก้ค่าเดิม) ก่อนรันกับข้อมูลจริงให้รัน `npx tsx scripts/verify-number-key.ts`
+ชี้ฐานนั้น (อ่านอย่างเดียว) ต้องได้ "ไม่ตรง 0" — บนฐาน local 96 แถวได้ 0
 
 ---
 
@@ -81,6 +97,14 @@ npx tsx scripts/check-sqlite-dialect.ts "$env:TEMP\sql.jsonl" --show
 ตัวดักแยกชิ้นส่วน `Prisma.raw` ออกจากพารามิเตอร์ให้แล้ว — ถ้าไม่แยก ประโยคที่บันทึกจะกลายเป็น `FROM ?`
 
 ใช้ด่านนี้ทุกครั้งหลังแก้ raw SQL ตัวเลข "รับได้" ต้องเพิ่มขึ้นไม่ลด
+
+**ตัวดักครอบ `$transaction` แล้ว (9a07cec)** — เดิมห่อแค่ client ตัวบนสุด `tx` ที่ Prisma ส่งเข้า
+callback ไม่ผ่าน Proxy คิวรีดิบในธุรกรรมทั้งหมดจึงหลุดด่าน (เจอ 12 ประโยค พัง 8)
+ตัวตรวจลอก primary key/unique index มาด้วยแล้ว เพราะ SQLite ตรวจ `ON CONFLICT (...)` ตอน prepare
+ข้อยกเว้นอยู่ใน `POSTGRES_ONLY` ของสคริปต์ รายงานแยกทุกครั้ง ไม่นับเป็น "รับได้"
+
+**ข้อจำกัดที่ด่านนี้ไม่ตรวจ:** prepare ผ่านไม่ได้แปลว่าผลเท่ากัน (collation, ชนิดที่คืนมา,
+รูปแบบ DateTime) และไม่ตรวจขีดจำกัดของ D1 เช่นจำนวนพารามิเตอร์ต่อคำสั่ง (ดู Phase 3)
 
 ### 2.2 เทียบสูตรเงินสองชุดบนข้อมูลจริง
 
@@ -181,65 +205,41 @@ template literal ยังแทนค่าให้ กลายเป็น�
 
 ## 4. งานที่เหลือ
 
-### Phase 2d — raw SQL ให้ SQLite อ่านได้ (เหลือ 28 จาก 102 ประโยค)
+### Phase 2d — raw SQL ให้ SQLite อ่านได้ (เสร็จ เหลือ 3 ประโยคที่รอ Phase 5)
 
-เรียงตามจำนวนประโยคที่ติด มากไปน้อย
+ผล: 74/102 → **111/115** (ตัวหารเพิ่มเพราะเห็นคิวรีในธุรกรรมแล้ว ดู 2.1)
 
-#### (ก) 13 ประโยค — เรียงหลักเลขสำหรับรางวัลโต๊ด
-
-`src/lib/draws/number-exposure.ts:89` และ `src/lib/draws/number-usage.ts:198`
-
-```sql
-array_to_string(ARRAY(SELECT d FROM unnest(string_to_array(bi.number, NULL)) AS d ORDER BY d), '')
-```
-
-`unnest`/`string_to_array`/`ARRAY(SELECT ...)` ไม่มีใน SQLite
-
-**ทางแก้ที่แนะนำ:** เพิ่มคอลัมน์ `numberKey` ใน `bill_items` เก็บรูปแบบ canonical
-(เรียงหลักแล้วถ้าเป็น `PERMUTATION` ไม่เรียงถ้าไม่ใช่) คำนวณฝั่ง TS ตอนบันทึก
-ให้ตรงกับ `dedupeKey()` ใน [src/lib/bills/validation.ts:100](src/lib/bills/validation.ts#L100)
-แล้ว SQL เหลือแค่ `GROUP BY bi."numberKey"` — พอร์ตได้ **และเร็วกว่าเดิม** เพราะไม่ต้องเรียงทีละแถว
-ต้องมี migration backfill ข้อมูลเก่า
-
-#### (ข) 3 ประโยค — `TO_CHAR(d."cutoffAt", 'YYYY-MM')`
-
-`src/lib/chat/market.ts:176,183,206` · `src/lib/chat/query-tools.ts:375,385`
-
-**ทางแก้ที่แนะนำ:** เลิกจัดกลุ่มรายเดือนใน SQL — คืนแถวรายงวดพร้อม `cutoffAt`
-แล้วจัดกลุ่มเป็นเดือนฝั่ง TS (จำนวนงวดต่อองค์กรน้อย ไม่มีปัญหาเรื่องขนาด)
-ได้ผลเท่ากันและไม่ต้องแตะเรื่องวันเวลาใน SQL เลย
-
-#### (ค) 3 ประโยค — `COUNT(DISTINCT (a, b))`
-
-`src/lib/reports/owner-report.ts:351` — SQLite ฟ้อง `row value misused`
-**ทางแก้:** `COUNT(DISTINCT a || ':' || b)` ใช้ได้ทั้งสองฐาน
-
-#### (ง) 2 ประโยค — `+ INTERVAL '7 hours'` และ `::date`
-
-`src/lib/reports/accounting.ts:176`
-
-```sql
-AND COALESCE(d."drawDate", (d."cutoffAt" + INTERVAL '7 hours')::date) BETWEEN $1::date AND $2::date
-```
-
-**ทางแก้ที่แนะนำ:** คำนวณขอบเขตเวลาเป็น instant UTC ฝั่ง TS แล้วส่งมาเทียบตรง ๆ
-(`d."cutoffAt" >= $from AND d."cutoffAt" < $to`) ไม่ต้องมีฟังก์ชันวันเวลาใน SQL
-
-> **หมายเหตุสำคัญ:** งานที่เกี่ยวกับวันเวลาอื่น ๆ (`EXTRACT(HOUR ... AT TIME ZONE 'Asia/Bangkok')`
-> ที่ `src/lib/analytics/service.ts:180-181`) **ยังไม่แก้โดยเจตนา** เพราะต้องรู้ก่อนว่า Prisma
-> เก็บ `DateTime` บน SQLite เป็นรูปแบบไหน (INTEGER มิลลิวินาที หรือ TEXT ISO) ซึ่งยืนยันได้เฉพาะ
-> เมื่อมี D1 จริงต่ออยู่ **การเดารูปแบบนี้คือการเดาที่เงียบและผิด** ให้ยกไปทำใน Phase 5
-> พร้อมกับการตรวจบน D1 จริง
-
-#### (จ) 1 ประโยคต่ออย่าง
-
-| ของ | ที่ | ทางแก้ |
+| ข้อ | ทำอะไร | commit |
 |---|---|---|
-| `ARRAY_AGG(DISTINCT rate) FILTER (...)` | `agents/organization-map.ts:133-136` | คืนหนึ่งแถวต่อ (agent, ประเภทหวย, เข้าโปรฯ, อัตรา) แล้วรวมเป็นรายการฝั่ง TS |
-| `(ARRAY_AGG(d."name" ORDER BY ...))[1]` | `chat/query-tools.ts:426` | correlated subquery `ORDER BY ... LIMIT 1` พอร์ตได้ |
-| `REGEXP_REPLACE` | `analytics/service.ts:85` | SQLite ไม่มี — ย้ายการ normalize ชื่อลูกค้าไปฝั่ง TS |
-| `ILIKE` ย้อนทาง | `chat/read-only-context.ts:49` | `LOWER(...) LIKE LOWER(...) ESCAPE '\'` (ที่ `bills/service.ts` ทำแล้ว ดูเป็นตัวอย่าง) |
-| `TRUNCATE ... RESTART IDENTITY CASCADE` | `src/test/fixtures.ts:63` | **เป็น test helper ไม่ต้องแก้** เทสรันบน Postgres เท่านั้น ควรใส่ข้อยกเว้นในตัวตรวจแทน |
+| (ก) เรียงหลักเลขโต๊ด | คอลัมน์ `bill_items."numberKey"` NOT NULL คำนวณด้วย `normalizedNumber()` ตอนเขียน · ตอนยืนยันบิลเขียนทับด้วยกฎจริง (บิลร่างอาจบันทึกตอนประเภทรางวัลถูกปิดใช้) · migration backfill ด้วยนิพจน์เดิม `ORDER BY ... COLLATE "C"` · `scripts/verify-number-key.ts` | `03c1f9b` |
+| (ข) `TO_CHAR` รายเดือน | คืนแถวรายงวด แล้วจัดกลุ่มใน [src/lib/utc-month.ts](src/lib/utc-month.ts) **เป็นเดือนแบบ UTC** เพื่อให้ผลเท่าเดิม · ข้อความเวลาที่ไม่มีเขตเวลา throw แทนการเดา | `e4e8cbb` |
+| (ค) `COUNT(DISTINCT (a, b))` | `agentId \|\| ':' \|\| ...` (cuid ไม่มี `:` และทั้งสองคอลัมน์ NOT NULL จึงเท่าเดิม) | `97eafde` |
+| (จ) ที่เหลือ | organization-map: SELECT DISTINCT แทน ARRAY_AGG · churned: subquery LIMIT 1 · ILIKE → LOWER LIKE ESCAPE '!' · REGEXP_REPLACE → `customerNameKey()` · `::text` → CAST · TRUNCATE ของเทสข้ามโดยเจตนา | `55b132f` |
+| ในธุรกรรม | `reserveNumbers`/`releaseNumbers`: `::bigint` → CAST · `AS v(a, b)` → `WITH v(a, b) AS (VALUES ...)` | `9a07cec` |
+
+**ที่เหลือ (ตั้งใจ ยกไป Phase 5 ทำพร้อมตรวจบน D1 จริง)**
+
+- (ง) `src/lib/reports/accounting.ts:176` — `+ INTERVAL '7 hours'` และ `::date` (2 ประโยค)
+  ทางแก้ที่แนะนำเดิม: คำนวณขอบเขตเป็น instant UTC ฝั่ง TS แล้วเทียบ `d."cutoffAt" >= $from AND < $to`
+- `src/lib/analytics/service.ts` — `EXTRACT(HOUR FROM ... AT TIME ZONE 'Asia/Bangkok')` (1 ประโยค)
+
+**บัคที่เจอระหว่างทาง (แก้แล้ว)**
+
+- `analytics namedSales` เพี้ยน **ร้อยเท่า** ตั้งแต่ Phase 2c (`SUM(cb.spend) OVER ()` ไม่ได้ CAST AS BIGINT
+  — กับดัก 3.2 (2) อีกแห่ง) ใช้แค่ตัดสินว่าจะขึ้นข้อเสนอแนะ "ลูกค้า 2 อันดับแรก..." ไหม ไม่กระทบเงินที่เก็บ
+  อยู่เฉพาะสาขานี้ ไม่อยู่บน main · `unknownBills` เป็น 0 เมื่อทุกบิลไม่ระบุชื่อ
+- `read-only-context` escape `%`/`_` ไม่ทำงานจริงมาตลอด: backslash ใน tagged template ถูก JS กิน
+  SQL ที่ส่งจริงคือ `replace(x, '%', '%')` (กวาดแล้ว ไม่มีจุดอื่น — `bills/service.ts` escape ในพารามิเตอร์จึงถูก)
+  **ห้ามเขียน backslash ในข้อความ SQL ของ tagged template** ให้ใช้อักขระ escape อื่น หรือ escape ในพารามิเตอร์
+
+**ความต่างเชิงความหมายที่ด่าน prepare ไม่เห็น ต้องตรวจตอน Phase 5**
+
+- **collation:** Postgres ที่นี่ `en_US.utf8` ส่วน SQLite เป็น BINARY ทุก `ORDER BY`/`MIN` บนข้อความ
+  (ชื่อลูกค้า ชื่องวด) อาจเรียงต่างกันบน D1 ฝั่ง TS ที่เขียนใหม่ (analytics) เทียบแบบ BINARY แล้ว
+- **`\s` ของ Postgres ขึ้นกับ libc** (U+0085, U+1680 ต่างกันระหว่าง musl กับ glibc) — `customerNameKey`
+  ยึดตาม Postgres 17 (musl) ที่ใช้รันเทส
+- **ชนิดที่ raw query คืนบน D1:** boolean เป็น 0/1, DateTime อาจเป็นข้อความหรือตัวเลข ·
+  organization-map ใช้ `CASE ... THEN 1 ELSE 0` แล้ว · `toInstant()` รับ Date/ตัวเลข/ข้อความที่มีเขตเวลา
 
 ### Phase 3 — transaction → batch (43 จุด)
 
@@ -249,6 +249,11 @@ AND COALESCE(d."drawDate", (d."cutoffAt" + INTERVAL '7 hours')::date) BETWEEN $1
   และแบบตัวนับ `agent_bill_counters ... RETURNING "lastSequence"`
 - ดูตัวอย่างที่ทำแล้วใน [src/lib/draws/number-usage.ts](src/lib/draws/number-usage.ts)
   (`INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING`) ซึ่งแทน advisory lock ได้โดยเทส race ยังผ่าน
+- **ความเสี่ยงที่ต้องออกแบบก่อนขึ้น D1: จำนวนพารามิเตอร์ต่อคำสั่ง** — D1 จำกัด bound parameter
+  ต่อคำสั่ง (เอกสาร limits ของ D1 ระบุ 100 — ยืนยันตัวเลขอีกครั้งตอน Phase 5) `reserveNumbers`
+  ใช้ 8 ต่อเลข เทสขึ้นถึง 72 (9 เลข) **บิลจริงที่มีเกิน 12 เลขจะเกินเพดาน** การแบ่งเป็นหลายคำสั่ง
+  ทำให้การจองไม่เป็นอะตอมทั้งบิล (จองได้ครึ่งบิลแล้วชนเพดาน) ต้องออกแบบการคืนยอดหรือส่งรายการ
+  เป็นพารามิเตอร์ JSON เดียว คิวรีอื่นที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาวก็เข้าข่าย
 - **ข้อควรระวัง:** Postgres ไม่ยอมให้ `ON CONFLICT` แตะแถวเดิมสองครั้งในคำสั่งเดียว
   จึงต้องรวมรายการที่คีย์ซ้ำกันก่อน (ดู `groupByKey()` ในไฟล์เดียวกัน)
 
@@ -281,7 +286,7 @@ rollback · การเขียนพร้อมกัน · race · คำ�
   `TELEGRAM_BOT_TOKEN` ถูกวางเป็นข้อความธรรมดาในการสนทนา ควรถือว่ารั่วแล้วและหมุนทิ้ง
 - **ทดสอบอัปโหลดหลักฐานบน production** โดยเฉพาะ Safari/iPhone (ย่อรูปในเบราว์เซอร์ + ลบ EXIF ที่เซิร์ฟเวอร์)
 - **`npm run verify:satang` กับข้อมูล production** — ยังไม่ได้รัน เป็นเงื่อนไขก่อนย้ายข้อมูลจริง
-- **สาขา `phase-2c-satang` ยังไม่ push** — main อยู่ที่ `51f98fb` และยังไม่ถูก push ขึ้น origin ด้วย
+- **สาขา `phase-2c-satang` ยังไม่ push** — origin/main อยู่ที่ `6ea4db9` (บรรพบุรุษของสาขานี้) main ในเครื่องอยู่ที่ `51f98fb`
 
 ---
 
