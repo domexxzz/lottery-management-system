@@ -22,3 +22,8 @@ tmp/
 
 *.tsbuildinfo
 next-env.d.ts
+
+# ไฟล์ dump ฐานข้อมูลจาก production มีชื่อลูกค้าและยอดเงินจริง ห้ามขึ้น git เด็ดขาด
+*.dump
+*.sql.gz
+render-*.dump
