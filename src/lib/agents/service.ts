@@ -1,6 +1,6 @@
 import { AgentStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { auditStatement, BatchGuardError, enumLiteral, execute, guard, newToken, runBatch, table } from "@/lib/batch";
+import { auditStatement, BatchGuardError, enumLiteral, execute, guard, guardClaimed, newToken, runBatch, table } from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { revokeAllSessionsForUser } from "@/lib/auth/session";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -145,18 +145,18 @@ export async function setAgentStatus(
     throw new ConflictError("Agent อยู่ในสถานะนี้อยู่แล้ว");
   }
 
-  // batch เดียว (Phase 3): agents ไม่มี writeToken จึงจองด้วยสถานะที่อ่านมา สถานะเดิมใน audit จึงตรงกับ
-  // ที่ถูกเปลี่ยนจริง guard ตรวจผลด้วยเวลาของการเขียนครั้งนี้ด้วย ไม่ใช่แค่สถานะปลายทาง เพราะคำขอที่ตั้ง
-  // สถานะเดียวกันตัดหน้าก็ทำให้สถานะตรงได้โดยที่คำขอนี้ไม่ได้เปลี่ยนอะไร
+  // batch เดียว (Phase 3): จองด้วยสถานะที่อ่านมา สถานะเดิมใน audit จึงตรงกับที่ถูกเปลี่ยนจริง
+  // guard ตรวจโทเคนของคำขอนี้ ไม่ใช่สถานะปลายทางหรือเวลา เพราะคำขอที่ตั้งสถานะเดียวกันตัดหน้า
+  // (แม้ในมิลลิวินาทีเดียวกัน) ทำให้สองอย่างนั้นตรงได้โดยที่คำขอนี้ไม่ได้เปลี่ยนอะไร
   const now = new Date();
+  const token = newToken();
   const statusSql = enumLiteral(AgentStatus, status);
   try {
     await runBatch([
       execute(Prisma.sql`
-        UPDATE ${table("agents")} SET "status" = ${statusSql}, "updatedAt" = ${now}
+        UPDATE ${table("agents")} SET "status" = ${statusSql}, "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${agent.id} AND "status" = ${enumLiteral(AgentStatus, agent.status)}`),
-      guard("agent-status-changed", Prisma.sql`
-        EXISTS (SELECT 1 FROM ${table("agents")} WHERE "id" = ${agent.id} AND "status" = ${statusSql} AND "updatedAt" = ${now})`),
+      guardClaimed("agents", agent.id, token),
       auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,

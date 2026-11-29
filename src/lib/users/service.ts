@@ -8,6 +8,7 @@ import {
   enumLiteral,
   execute,
   guard,
+  guardClaimed,
   newToken,
   runBatch,
   table,
@@ -497,20 +498,21 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
   /*
    * batch เดียว (Phase 3)
    *
-   * ตาราง users และ agents ไม่มี writeToken จึงจองแถวด้วย "updatedAt" ที่อ่านมา: เขียนได้เฉพาะเมื่อแถวยัง
+   * จองแถวด้วย "updatedAt" ที่อ่านมา: เขียนได้เฉพาะเมื่อแถวยัง
    * เป็นอย่างที่อ่านและบันทึกเป็น before ใน audit เดิมเขียนทับโดยไม่ตรวจ ถ้าระหว่างนั้นบัญชีถูกลบ (ซ่อน)
    * การแก้ไขจะเปิดบัญชีที่ถูกซ่อนกลับเป็น ACTIVE ได้ จองแถวผู้ใช้เป็นคำสั่งแรกเพื่อให้คำขอที่แข่งกันรอกัน
-   * guard ตรวจผลของการจอง (แถวมี updatedAt ของเรา) ถ้าจองไม่ได้ทั้งก้อนย้อน
+   * guard ตรวจว่าแถวมีโทเคนของคำขอนี้ (เวลาตรวจแทนไม่ได้: คำขอในมิลลิวินาทีเดียวกันได้เวลาเท่ากัน)
    */
   const now = new Date();
+  const token = newToken();
   const users = table("users");
   const agents = table("agents");
   const statements: BatchStatement[] = [
     execute(Prisma.sql`
       UPDATE ${users} SET "displayName" = ${displayName}, "role" = ${enumLiteral(Role, input.role)}, "status" = ${enumLiteral(UserStatus, input.status)},
-             ${passwordHash ? Prisma.sql`"passwordHash" = ${passwordHash},` : Prisma.empty} "updatedAt" = ${now}
+             ${passwordHash ? Prisma.sql`"passwordHash" = ${passwordHash},` : Prisma.empty} "writeToken" = ${token}, "updatedAt" = ${now}
        WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`),
-    guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "updatedAt" = ${now} AND "deletedAt" IS NULL)`),
+    guardClaimed("users", user.id, token),
   ];
 
   let agentAfter: Record<string, unknown> | null = null;
@@ -526,9 +528,9 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
                "commissionPromotionThaiRate" = ${nullableBigInt(agentValues.commissionPromotionThaiRate)},
                "commissionPromotionLaoRate" = ${nullableBigInt(agentValues.commissionPromotionLaoRate)},
                "creditLimit" = ${nullableBigInt(agentValues.creditLimit)}, "perNumberLimit" = ${nullableBigInt(agentValues.perNumberLimit)},
-               "status" = ${agentStatusLiteral(agentValues.status)}, "userId" = ${user.id}, "updatedAt" = ${now}
+               "status" = ${agentStatusLiteral(agentValues.status)}, "userId" = ${user.id}, "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${user.agent.id} AND "updatedAt" = ${user.agent.updatedAt}`),
-      guard("claimed:agents", Prisma.sql`EXISTS (SELECT 1 FROM ${agents} WHERE "id" = ${user.agent.id} AND "updatedAt" = ${now} AND "userId" = ${user.id})`),
+      guardClaimed("agents", user.agent.id, token),
     );
     agentAfter = agentAuditValue(user.agent.id, agentValues);
   } else if (agentValues) {
@@ -540,9 +542,9 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
     // Agent -> Admin: ปิด Agent เดิมไว้เพื่อรักษาบิลและรายงานย้อนหลัง
     statements.push(
       execute(Prisma.sql`
-        UPDATE ${agents} SET "userId" = NULL, "status" = 'CLOSED', "updatedAt" = ${now}
+        UPDATE ${agents} SET "userId" = NULL, "status" = 'CLOSED', "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${user.agent.id} AND "updatedAt" = ${user.agent.updatedAt}`),
-      guard("claimed:agents", Prisma.sql`EXISTS (SELECT 1 FROM ${agents} WHERE "id" = ${user.agent.id} AND "updatedAt" = ${now} AND "status" = 'CLOSED')`),
+      guardClaimed("agents", user.agent.id, token),
     );
     agentAfter = { id: user.agent.id, code: user.agent.code, name: user.agent.name, status: "CLOSED" };
   }
@@ -717,15 +719,16 @@ export async function deleteManagedUser(actor: Actor, userId: string): Promise<{
    * คำขอลบพร้อมกันคำขอถัดไปจะรอ แล้วพบว่าบัญชีถูกลบหรือซ่อนไปแล้ว การจองไม่สำเร็จและ batch ย้อน
    * ไม่มี audit การลบซ้ำ เงื่อนไข "updatedAt" ที่อ่านมาทำให้ before ใน audit ตรงกับแถวที่ลบจริง
    */
-  const claim = (now: Date) => execute(Prisma.sql`
-    UPDATE ${users} SET "updatedAt" = ${now}
+  const claim = (now: Date, token: string) => execute(Prisma.sql`
+    UPDATE ${users} SET "writeToken" = ${token}, "updatedAt" = ${now}
      WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`);
 
   const eraseAt = new Date();
+  const eraseToken = newToken();
   try {
     await runBatch([
-      claim(eraseAt),
-      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "updatedAt" = ${eraseAt} AND "deletedAt" IS NULL)`),
+      claim(eraseAt, eraseToken),
+      guardClaimed("users", user.id, eraseToken),
       ...(user.agent ? [execute(Prisma.sql`DELETE FROM ${agents} WHERE "id" = ${user.agent.id} AND "userId" = ${user.id}`)] : []),
       execute(Prisma.sql`DELETE FROM ${users} WHERE "id" = ${user.id}`),
       auditStatement({
@@ -748,12 +751,13 @@ export async function deleteManagedUser(actor: Actor, userId: string): Promise<{
   }
 
   const hideAt = new Date();
+  const hideToken = newToken();
   try {
     await runBatch([
       execute(Prisma.sql`
-        UPDATE ${users} SET "status" = 'SUSPENDED', "deletedAt" = ${hideAt}, "updatedAt" = ${hideAt}
+        UPDATE ${users} SET "status" = 'SUSPENDED', "deletedAt" = ${hideAt}, "writeToken" = ${hideToken}, "updatedAt" = ${hideAt}
          WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL AND "updatedAt" = ${user.updatedAt}`),
-      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "deletedAt" = ${hideAt})`),
+      guardClaimed("users", user.id, hideToken),
       ...(user.agent ? [execute(Prisma.sql`
         UPDATE ${agents} SET "status" = 'CLOSED', "updatedAt" = ${hideAt} WHERE "id" = ${user.agent.id}`)] : []),
       auditStatement({
@@ -793,6 +797,7 @@ export async function setManagedUserStatus(actor: Actor, userId: string, status:
   if (user.status === status) throw new ConflictError("บัญชีอยู่ในสถานะนี้แล้ว");
 
   const now = new Date();
+  const token = newToken();
   const users = table("users");
   /*
    * batch เดียว (Phase 3): จองแถวด้วยสถานะที่อ่านมา เปลี่ยนสถานะได้ครั้งเดียวต่อการเปลี่ยนจริง
@@ -801,10 +806,10 @@ export async function setManagedUserStatus(actor: Actor, userId: string, status:
   try {
     await runBatch([
       execute(Prisma.sql`
-        UPDATE ${users} SET "status" = ${enumLiteral(UserStatus, status)}, "updatedAt" = ${now}
+        UPDATE ${users} SET "status" = ${enumLiteral(UserStatus, status)}, "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${user.id} AND "organizationId" = ${actor.organizationId} AND "deletedAt" IS NULL
            AND "status" = ${enumLiteral(UserStatus, user.status)} AND "role" <> 'OWNER'`),
-      guard("claimed:users", Prisma.sql`EXISTS (SELECT 1 FROM ${users} WHERE "id" = ${user.id} AND "status" = ${enumLiteral(UserStatus, status)} AND "updatedAt" = ${now})`),
+      guardClaimed("users", user.id, token),
       ...(user.agent ? [execute(Prisma.sql`
         UPDATE ${table("agents")} SET "status" = ${agentStatusLiteral(status === "ACTIVE" ? "ACTIVE" : "SUSPENDED")}, "updatedAt" = ${now}
          WHERE "id" = ${user.agent.id} AND "userId" = ${user.id}`)] : []),
@@ -962,11 +967,12 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
    * การตั้งแคมเปญที่สำเร็จครึ่งเดียวแย่กว่าไม่สำเร็จเลย เพราะ Agent บางคน
    * ได้เรตพิเศษและบางคนไม่ได้ โดยไม่มีใครรู้ว่าใครอยู่ฝั่งไหน
    *
-   * agents ไม่มี writeToken จึงจองแต่ละแถวด้วย "updatedAt" ที่อ่านมาและสถานะที่ยังไม่ปิด
+   * จองแต่ละแถวด้วย "updatedAt" ที่อ่านมาและสถานะที่ยังไม่ปิด แล้วเขียนโทเคนของคำขอนี้
    * (เดิมเขียนทับทุก id โดยไม่ตรวจซ้ำ Agent ที่ถูกปิดระหว่างนั้นยังได้โปรฯ และ before ใน audit อาจไม่ตรง)
    * guard นับว่าทุกแถวที่อ่านมาถูกจองครบ ขาดแม้แถวเดียวทั้งก้อนย้อน คำสั่งจองมาก่อนเพื่อล็อกแถวที่แข่งกัน
    */
   const now = new Date();
+  const token = newToken();
   const agents = table("agents");
   const db = promotionFieldsForDb(fields);
   const claims = chunked(targets, 2, (rows) => execute(Prisma.sql`
@@ -975,11 +981,11 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
            "commissionPromotionThaiMinGross" = ${nullableBigInt(db.commissionPromotionThaiMinGross)},
            "commissionPromotionLaoMinGross" = ${nullableBigInt(db.commissionPromotionLaoMinGross)},
            "commissionPromotionThaiRate" = ${nullableBigInt(db.commissionPromotionThaiRate)},
-           "commissionPromotionLaoRate" = ${nullableBigInt(db.commissionPromotionLaoRate)}, "updatedAt" = ${now}
+           "commissionPromotionLaoRate" = ${nullableBigInt(db.commissionPromotionLaoRate)}, "writeToken" = ${token}, "updatedAt" = ${now}
      WHERE "organizationId" = ${actor.organizationId} AND "status" <> 'CLOSED'
        AND (${Prisma.join(rows.map((row) => Prisma.sql`("id" = ${row.id} AND "updatedAt" = ${row.updatedAt})`), " OR ")})`), 8);
   const guards = chunked(targets, 1, (rows) => guard("claimed:agents", Prisma.sql`
-    (SELECT COUNT(*) FROM ${agents} WHERE "id" IN (${Prisma.join(rows.map((row) => row.id))}) AND "updatedAt" = ${now})
+    (SELECT COUNT(*) FROM ${agents} WHERE "id" IN (${Prisma.join(rows.map((row) => row.id))}) AND "writeToken" = ${token})
       = CAST(${rows.length} AS INTEGER)`), 2);
   const audits = targets.map((target) => auditStatement({
     organizationId: actor.organizationId,

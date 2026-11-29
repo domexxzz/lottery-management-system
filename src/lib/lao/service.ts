@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { LotteryType, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { auditStatement, BatchGuardError, enumLiteral, execute, guard, newToken, runBatch, table, type BatchStatement } from "@/lib/batch";
+import { auditStatement, BatchGuardError, enumLiteral, execute, guard, guardClaimed, newToken, runBatch, table, type BatchStatement } from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizedNumber } from "@/lib/bills/betting";
@@ -271,24 +271,23 @@ export async function setCapOverride(
 
   // batch เดียว (Phase 3): ค่าเดิมใน audit ต้องเป็นค่าก่อนเปลี่ยนจริง แก้แถวเดิมจึงมีเงื่อนไขว่า updatedAt
   // ยังเป็นค่าที่อ่านมา ส่วนสร้างใหม่ใช้ DO NOTHING ถ้ามีคนสร้างเลขเดียวกันตัดหน้า guard ท้ายตรวจผลว่า
-  // แถวนั้นเป็นของการเขียนครั้งนี้ (id, cap, เวลา) ไม่งั้น audit จะชี้แถวหรือค่าเดิมผิด
+  // แถวนั้นมีโทเคนของการเขียนครั้งนี้ ไม่งั้น audit จะชี้แถวหรือค่าเดิมผิด
   const now = new Date();
+  const token = newToken();
   const id = existing?.id ?? newToken();
   const write = existing
     ? execute(Prisma.sql`
-        UPDATE ${table("number_cap_overrides")} SET "cap" = CAST(${capSatang} AS BIGINT), "updatedAt" = ${now}
+        UPDATE ${table("number_cap_overrides")} SET "cap" = CAST(${capSatang} AS BIGINT), "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${existing.id} AND "updatedAt" = ${existing.updatedAt}`)
     : execute(Prisma.sql`
-        INSERT INTO ${table("number_cap_overrides")} ("id", "organizationId", "drawId", "prizeTypeId", "number", "cap", "createdById", "createdAt", "updatedAt")
-        VALUES (${id}, ${actor.organizationId}, ${draw.id}, ${prizeType.id}, ${normalized}, CAST(${capSatang} AS BIGINT), ${actor.userId}, ${now}, ${now})
+        INSERT INTO ${table("number_cap_overrides")} ("id", "organizationId", "drawId", "prizeTypeId", "number", "cap", "createdById", "writeToken", "createdAt", "updatedAt")
+        VALUES (${id}, ${actor.organizationId}, ${draw.id}, ${prizeType.id}, ${normalized}, CAST(${capSatang} AS BIGINT), ${actor.userId}, ${token}, ${now}, ${now})
         ON CONFLICT ("drawId", "prizeTypeId", "number") DO NOTHING`);
   try {
     await runBatch([
       ...openDrawStatements(draw.id),
       write,
-      guard("cap-override-written", Prisma.sql`
-        EXISTS (SELECT 1 FROM ${table("number_cap_overrides")}
-                 WHERE "id" = ${id} AND "cap" = CAST(${capSatang} AS BIGINT) AND "updatedAt" = ${now})`),
+      guardClaimed("number_cap_overrides", id, token),
       auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,

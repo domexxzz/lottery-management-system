@@ -1,6 +1,6 @@
 import { MatchRule, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { auditStatement, BatchGuardError, enumLiteral, execute, guard, runBatch, table } from "@/lib/batch";
+import { auditStatement, BatchGuardError, enumLiteral, execute, guardClaimed, newToken, runBatch, table } from "@/lib/batch";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { validatePrizeShape } from "@/lib/results/matching";
@@ -152,9 +152,10 @@ export async function updatePrizeType(
     throw new ValidationError("หวยลาวชุดเปิดรับเป็นเลขชุด 4 หลักเพียงประเภทเดียว ระบบลุ้น 8 รางวัลให้อัตโนมัติ");
   }
 
-  // batch เดียว (Phase 3): prize_types ไม่มี writeToken จึงจองด้วย updatedAt ที่อ่านมา ค่าเดิมใน audit
+  // batch เดียว (Phase 3): จองด้วย updatedAt ที่อ่านมาแล้วเขียนโทเคนของคำขอนี้ ค่าเดิมใน audit
   // จึงเป็นค่าก่อนแก้จริง ถ้ามีคนแก้ตัดหน้า แถวไม่ถูกเขียนและ guard ย้อนทั้ง batch (ไม่มี audit ที่ before ผิด)
   const now = new Date();
+  const token = newToken();
   const payoutRateE4 = toRateE4(payoutRate);
   const maxStakeSatang = toSatangOrNull(maxStakePerItem);
   try {
@@ -163,10 +164,9 @@ export async function updatePrizeType(
         UPDATE ${table("prize_types")}
            SET "name" = ${name}, "digits" = CAST(${digits} AS INTEGER), "resultDigits" = CAST(${resultDigits} AS INTEGER),
                "matchRule" = ${enumLiteral(MatchRule, input.matchRule)}, "payoutRate" = CAST(${payoutRateE4} AS BIGINT),
-               "maxStakePerItem" = CAST(${maxStakeSatang} AS BIGINT), "isActive" = ${input.isActive}, "updatedAt" = ${now}
+               "maxStakePerItem" = CAST(${maxStakeSatang} AS BIGINT), "isActive" = ${input.isActive}, "writeToken" = ${token}, "updatedAt" = ${now}
          WHERE "id" = ${existing.id} AND "updatedAt" = ${existing.updatedAt}`),
-      guard("prize-type-updated", Prisma.sql`
-        EXISTS (SELECT 1 FROM ${table("prize_types")} WHERE "id" = ${existing.id} AND "updatedAt" = ${now} AND "payoutRate" = CAST(${payoutRateE4} AS BIGINT))`),
+      guardClaimed("prize_types", existing.id, token),
       auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,

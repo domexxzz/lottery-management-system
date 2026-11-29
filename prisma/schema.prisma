@@ -212,6 +212,8 @@ model User {
   deletedAt DateTime?
 
   createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   updatedAt DateTime @updatedAt
 
   /// ผูกกับ Agent ได้หนึ่งรายตามนโยบาย บัญชี Owner/Admin จะถูกผูกอัตโนมัติเมื่อรับบิลครั้งแรก
@@ -293,6 +295,8 @@ model Agent {
   user   User?   @relation("AgentUser", fields: [userId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   updatedAt DateTime @updatedAt
 
   bills              Bill[]
@@ -341,6 +345,8 @@ model PrizeType {
 
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   updatedAt DateTime @updatedAt
 
   billItems         BillItem[]
@@ -469,6 +475,8 @@ model NumberCapOverride {
 
   createdById String
   createdAt   DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   updatedAt   DateTime @updatedAt
 
   @@unique([drawId, prizeTypeId, number])
