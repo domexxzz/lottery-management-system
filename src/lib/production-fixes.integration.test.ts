@@ -63,6 +63,25 @@ describe("การ์ดค่าคอมและสุทธิของห�
     expect(summary.commission).toBe(321.14);
     expect(summary.net.toFixed(2)).toBe(moneyDecimal(settled._sum.net).toFixed(2));
   });
+
+  /*
+   * กล่อง "สุทธิที่กิจการได้รับ" แยกบิลถูก/ไม่ถูกรางวัล เดิมปัดแต่ละกลุ่มจากผลรวม float
+   * ผลรวมสองกลุ่มจึงต่างจาก Settlement หนึ่งสตางค์ (321.13) ต้องรวมได้ 321.14 พอดี
+   */
+  test("กล่องบิลถูก/ไม่ถูกรางวัลรวมกันได้ค่าคอมเท่ากับ Settlement ทุกสตางค์", async () => {
+    await billsOfTwoAgents();
+    await lockDrawManually(f.actors.ADMIN, f.draw.id);
+    // ทั้งสองบิลไม่ถูกรางวัล ค่าคอม .xx5 สองรายการจึงอยู่ในกลุ่มเดียวกัน ซึ่งเป็นกรณีที่การปัดครั้งเดียวผิด
+    await enterResult(f.actors.OWNER, { drawId: f.draw.id, prizeTypeId: f.prizeTypes.threeTop.id, value: "999" });
+    await calculateSettlement(f.actors.ADMIN, f.draw.id);
+    const settled = await prisma.settlement.aggregate({ where: { drawId: f.draw.id }, _sum: { commission: true, net: true } });
+
+    const { businessBreakdown } = await loadManagementDashboard(f.actors.OWNER, {});
+
+    expect(businessBreakdown.settled.commission.toFixed(2)).toBe(moneyDecimal(settled._sum.commission).toFixed(2));
+    expect(businessBreakdown.settled.net.toFixed(2)).toBe(moneyDecimal(settled._sum.net).toFixed(2));
+    expect((businessBreakdown.winning.commission + businessBreakdown.losing.commission).toFixed(2)).toBe("321.14");
+  });
 });
 
 describe("บันทึกรายการบิลร่างพร้อมกัน", () => {
