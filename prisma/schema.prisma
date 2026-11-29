@@ -863,6 +863,8 @@ model AgentCommissionPayment {
   /// การยกเลิกเครื่องหมายไม่ลบข้อมูลเดิม เพื่อรักษาประวัติ Audit
   voidedAt   DateTime?
   voidedById String?
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   voidedBy   User?     @relation("CommissionPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
