@@ -453,7 +453,8 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
       promotionApplied: round.promotionApplied,
       estimated: !round.commissionFinal,
     })));
-  const history = await listBetBills(actor, { tab: billStatus, drawWhere: { id: { in: drawIds } }, page: requestedPage, pageSize: 20 });
+  // ส่ง id ของงวดไปตรง ๆ เพราะหามาก่อนหน้านี้แล้ว ไม่ต้องให้ listBetBills ถามซ้ำ
+  const history = await listBetBills(actor, { tab: billStatus, drawIds, page: requestedPage, pageSize: 20 });
 
   return { agent, rounds, winners, drawOptions, drawScope, promotion, promotionProgress, commissionRates, selectedDrawId: drawScope.selectedDraw?.id ?? "", totals, billHistory: {
     rows: history.bills,

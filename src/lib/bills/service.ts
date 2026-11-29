@@ -3,7 +3,9 @@ import type { BillStatus, LotteryType } from "@prisma/client";
 import { betStatusOf, type BetTab } from "./betting";
 import { prisma } from "@/lib/db";
 import { writeAudit } from "@/lib/audit";
-import { billScope, requirePermission, type Actor } from "@/lib/auth/context";
+import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
+import { NO_AGENT_SENTINEL } from "@/lib/auth/scope";
+import { databaseSchema } from "@/lib/db";
 import { BillItemsRejectedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canTransition, transitionError } from "./lifecycle";
 import {
@@ -1071,6 +1073,11 @@ export type BetBillFilter = {
   drawId?: string;
   /** เงื่อนไขงวดของขอบเขตงวดปัจจุบัน/ย้อนหลัง */
   drawWhere?: Prisma.DrawWhereInput;
+  /**
+   * รายการงวดที่รู้ id อยู่แล้ว ใช้แทน drawWhere เมื่อผู้เรียกหางวดมาก่อนแล้ว
+   * ประหยัดการถามฐานข้อมูลอีกหนึ่งรอบ ซึ่งบน Hyperdrive คือค่าหน่วงหนึ่งรอบเต็ม
+   */
+  drawIds?: string[];
   /** ใช้ได้เฉพาะผู้ที่เห็นทุก Agent — Agent ถูก billScope บังคับอยู่แล้ว */
   agentId?: string;
   sort?: "newest" | "oldest" | "stake_desc" | "payout_desc";
@@ -1146,59 +1153,193 @@ function betBaseWhere(actor: Actor, filter: BetBillFilter): Prisma.BillWhereInpu
   };
 }
 
+/*
+ * $queryRaw ไม่ได้ schema จาก Prisma adapter ติดไปด้วย ถ้าปล่อยชื่อตารางเปล่า ๆ
+ * Postgres จะหาใน search_path ซึ่งคือ public ทำให้ integration test ที่รันใน
+ * schema แยกไปอ่านฐาน development แทนโดยไม่มี error
+ * ชื่อ schema มาจาก DATABASE_URL ไม่ได้มาจากผู้ใช้ และกรองอักขระก่อนใส่
+ */
+function table(name: string): Prisma.Sql {
+  return Prisma.raw(`"${databaseSchema().replace(/[^A-Za-z0-9_]/g, "")}"."${name}"`);
+}
+
 /** ประวัติที่นับบิลหลายประเภทเป็นหนึ่งใบก่อนแบ่งหน้าและนับจำนวนในแต่ละแท็บ */
 export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?: number; pageSize?: number }) {
   requirePermission(actor, "bill.viewOwn");
 
-  const base = betBaseWhere(actor, filter);
   const pageSize = filter.pageSize ?? BET_PAGE_SIZE;
-  // ค้นหาเฉพาะ id ก่อน เพื่อให้ตัวกรองประเภท/งวดเลือกบิลทั้งใบได้แม้ตรงเงื่อนไขเพียงส่วนเดียว
-  const matched = await prisma.bill.findMany({
-    where: { ...base, status: { not: "DRAFT" } },
-    select: { id: true, slipId: true },
-  });
-  const slipIds = [...new Set(matched.map((part) => part.slipId ?? part.id))];
-  const partWhere: Prisma.BillWhereInput = {
-    ...billScope(actor),
-    ...(filter.agentId && actor.role !== "AGENT" && { agentId: filter.agentId }),
-    status: { not: "DRAFT" },
-    OR: [{ id: { in: slipIds } }, { slipId: { in: slipIds } }],
+  const scope = billScope(actor);
+  const agentFilter = actor.role === "AGENT" ? actor.agentId ?? NO_AGENT_SENTINEL : filter.agentId;
+
+  /*
+   * แปลตัวกรองงวดเป็นรายการ id ก่อน
+   *
+   * drawWhere ที่ผู้เรียกส่งมาเป็น Prisma where ที่ซ้อน AND/OR/NOT และเทียบวันที่
+   * (ดู drawWhereOf ใน draw-scope.ts) การแปลเป็น SQL ด้วยมือคือจุดที่เงื่อนไข
+   * สองฝั่งจะเพี้ยนจากกันเงียบ ๆ จึงให้ Prisma หาเป็น id มาให้ก่อน ตาราง draws
+   * มีราว 24 แถวต่อปี คิวรีนี้จึงเล็กมากและไม่โตตามจำนวนบิล
+   */
+  const needsDrawLookup = filter.drawIds === undefined && (
+    filter.drawId !== undefined
+    || filter.drawWhere !== undefined
+    || filter.lotteryType !== undefined
+    || filter.lotteryTypes !== undefined
+  );
+  const drawIds = filter.drawIds !== undefined
+    ? filter.drawIds
+    : needsDrawLookup
+    ? (await prisma.draw.findMany({
+        where: {
+          ...orgScope(actor),
+          ...filter.drawWhere,
+          ...(filter.drawId !== undefined && { id: filter.drawId }),
+          ...(filter.lotteryType !== undefined && { lotteryType: filter.lotteryType }),
+          ...(filter.lotteryTypes !== undefined && { lotteryType: { in: filter.lotteryTypes } }),
+        },
+        select: { id: true },
+      })).map((draw) => draw.id)
+    : null;
+
+  const query = filter.query?.trim();
+  // ILIKE ของ Postgres ไม่สนตัวพิมพ์ แต่ % กับ _ เป็นอักขระแทนตัวอื่น ต้อง escape
+  const likePattern = query ? `%${query.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%` : null;
+
+  /*
+   * นับ จัดกลุ่ม เรียง และแบ่งหน้าในฐานข้อมูลด้วยคิวรีเดียว
+   *
+   * ของเดิมดึงบิลทุกใบที่เข้าตัวกรองขึ้นมาสองรอบ (รอบแรกเอา id รอบสองเอารายละเอียด)
+   * แล้วนับแท็บ รวมยอด เรียง และตัดหน้าในหน่วยความจำ ซึ่งไม่มีเพดาน Agent ที่ใช้
+   * ระบบมาหลายปีจะดึงบิลทั้งหมดที่เคยทำมาทุกครั้งที่เปิดหน้าประวัติ
+   *
+   * ย้ายมาทำใน SQL ทั้งหมด สิ่งที่ส่งกลับมาจึงมีแค่ยอดนับและ id ของหน้าที่แสดง
+   * ตรรกะการจำแนกสถานะต้องตรงกับ slipFacts กับ betStatusOf เป๊ะ ๆ มี
+   * bet-history.integration.test.ts ล็อกไว้ทุกกรณี
+   */
+  const tabColumn = Prisma.sql`CASE
+    WHEN NOT has_active THEN 'CANCELLED'
+    WHEN has_won THEN 'WON'
+    WHEN has_pending THEN 'PENDING'
+    ELSE 'LOST'
+  END`;
+  const tabFilter = filter.tab === "ALL"
+    ? Prisma.sql`has_active`
+    : Prisma.sql`tab = ${filter.tab}`;
+  const order = {
+    oldest: Prisma.sql`created_at ASC, slip_id ASC`,
+    stake_desc: Prisma.sql`total_stake DESC, created_at DESC, slip_id DESC`,
+    payout_desc: Prisma.sql`total_payout DESC, created_at DESC, slip_id DESC`,
+    newest: Prisma.sql`created_at DESC, slip_id DESC`,
+  }[filter.sort ?? "newest"];
+
+  const [summary] = await prisma.$queryRaw<{
+    payload: {
+      tally: Partial<Record<BetTab, number>>;
+      activeStake: string;
+      activePayout: string;
+      highestSequence: number | null;
+      total: number;
+      page: number;
+      pageCount: number;
+      pageIds: string[];
+    };
+  }[]>(Prisma.sql`
+    WITH matched AS (
+      SELECT DISTINCT COALESCE(b."slipId", b."id") AS slip_id
+      FROM ${table("bills")} b
+      WHERE b."organizationId" = ${actor.organizationId}
+        AND b."status" <> 'DRAFT'
+        ${agentFilter ? Prisma.sql`AND b."agentId" = ${agentFilter}` : Prisma.empty}
+        ${drawIds === null
+          ? Prisma.empty
+          : drawIds.length === 0
+            ? Prisma.sql`AND FALSE`
+            : Prisma.sql`AND b."drawId" IN (${Prisma.join(drawIds)})`}
+        ${likePattern === null
+          ? Prisma.empty
+          : Prisma.sql`AND (b."billNumber" ILIKE ${likePattern} OR b."title" ILIKE ${likePattern})`}
+        ${filter.dateFrom ? Prisma.sql`AND b."createdAt" >= ${filter.dateFrom}` : Prisma.empty}
+        ${filter.dateTo ? Prisma.sql`AND b."createdAt" <= ${filter.dateTo}` : Prisma.empty}
+    ),
+    /*
+     * ดึงบิลย่อยทุกใบของโพยที่เข้าตัวกรอง แม้ใบนั้นจะไม่ตรงเงื่อนไขเอง
+     * เพราะตัวกรองประเภทหวยหรืองวดอาจตรงแค่บิลย่อยใบหนึ่ง แต่โพยต้องมาทั้งใบ
+     * เงื่อนไขที่นี่จึงมีแค่ขอบเขตผู้ใช้ ตรงกับของเดิม
+     */
+    parts AS (
+      SELECT COALESCE(b."slipId", b."id") AS slip_id,
+             b."id", b."status", b."totalStake", b."totalPayout", b."createdAt", b."drawSequence"
+      FROM ${table("bills")} b
+      JOIN matched m ON m.slip_id = COALESCE(b."slipId", b."id")
+      WHERE b."organizationId" = ${actor.organizationId}
+        AND b."status" <> 'DRAFT'
+        ${agentFilter ? Prisma.sql`AND b."agentId" = ${agentFilter}` : Prisma.empty}
+    ),
+    slips AS (
+      SELECT slip_id,
+             bool_or("status" <> 'CANCELLED') AS has_active,
+             bool_or("status" = 'SETTLED' AND "totalPayout" > 0) AS has_won,
+             bool_or("status" IN ('CONFIRMED', 'LOCKED')) AS has_pending,
+             -- ยอดเงินนับจากบิลย่อยที่ยังไม่ถูกยกเลิก ถ้าถูกยกเลิกหมดจึงนับทั้งหมด
+             COALESCE(SUM("totalStake") FILTER (WHERE "status" <> 'CANCELLED'), SUM("totalStake")) AS total_stake,
+             COALESCE(SUM("totalPayout") FILTER (WHERE "status" <> 'CANCELLED'), SUM("totalPayout")) AS total_payout,
+             -- วันที่ของโพยคือวันที่ของบิลใบหลัก ซึ่งเป็นใบที่ id ตรงกับ slip_id
+             COALESCE(MAX("createdAt") FILTER (WHERE "id" = slip_id), MIN("createdAt")) AS created_at,
+             MAX("drawSequence") AS highest_sequence
+      FROM parts
+      GROUP BY slip_id
+    ),
+    classified AS (SELECT *, ${tabColumn} AS tab FROM slips),
+    chosen AS (SELECT * FROM classified WHERE ${tabFilter}),
+    paging AS (
+      SELECT COUNT(*)::int AS total,
+             GREATEST(1, CEIL(COUNT(*)::numeric / ${pageSize})::int) AS page_count
+      FROM chosen
+    )
+    SELECT json_build_object(
+      'tally', (SELECT COALESCE(json_object_agg(tab, n), '{}'::json)
+                FROM (SELECT tab, COUNT(*)::int AS n FROM classified GROUP BY tab) counted),
+      'activeStake', (SELECT COALESCE(SUM(total_stake), 0)::text FROM classified WHERE has_active),
+      'activePayout', (SELECT COALESCE(SUM(total_payout), 0)::text FROM classified WHERE has_active),
+      'highestSequence', (SELECT MAX(highest_sequence) FROM classified),
+      'total', (SELECT total FROM paging),
+      'pageCount', (SELECT page_count FROM paging),
+      -- หน้าที่ขอเกินจำนวนที่มีให้ถอยมาหน้าสุดท้าย ไม่ใช่คืนหน้าว่าง
+      'page', (SELECT LEAST(GREATEST(${Math.max(1, Math.floor(filter.page ?? 1))}, 1), page_count) FROM paging),
+      'pageIds', (SELECT COALESCE(json_agg(slip_id ORDER BY ord), '[]'::json) FROM (
+         SELECT slip_id, ROW_NUMBER() OVER (ORDER BY ${order}) AS ord
+         FROM chosen
+         ORDER BY ${order}
+         LIMIT ${pageSize}
+         OFFSET (SELECT (LEAST(GREATEST(${Math.max(1, Math.floor(filter.page ?? 1))}, 1), page_count) - 1) * ${pageSize} FROM paging)
+       ) picked)
+    ) AS payload
+  `);
+
+  const payload = summary?.payload ?? {
+    tally: {}, activeStake: "0", activePayout: "0", highestSequence: null,
+    total: 0, page: 1, pageCount: 1, pageIds: [],
   };
-  const parts = slipIds.length === 0 ? [] : await prisma.bill.findMany({
-    where: partWhere,
-    select: BET_HISTORY_CORE_SELECT,
-  });
-  const bySlip = new Map<string, BetHistoryCore[]>();
-  for (const part of parts) {
-    const id = part.slipId ?? part.id;
-    bySlip.set(id, [...(bySlip.get(id) ?? []), part]);
-  }
-  const slips = slipIds.flatMap((id) => {
-    const group = bySlip.get(id);
-    return group?.length ? [slipFacts(id, group)] : [];
-  });
-  const active = slips.filter((slip) => slip.status !== "CANCELLED");
+  const pageIds: string[] = payload.pageIds ?? [];
+
   const counts: Record<BetTab, number> = {
-    ALL: active.length,
-    PENDING: active.filter((slip) => betStatusOf(slip) === "PENDING").length,
-    WON: active.filter((slip) => betStatusOf(slip) === "WON").length,
-    LOST: active.filter((slip) => betStatusOf(slip) === "LOST").length,
-    CANCELLED: slips.length - active.length,
+    ALL: (payload.tally.PENDING ?? 0) + (payload.tally.WON ?? 0) + (payload.tally.LOST ?? 0),
+    PENDING: payload.tally.PENDING ?? 0,
+    WON: payload.tally.WON ?? 0,
+    LOST: payload.tally.LOST ?? 0,
+    CANCELLED: payload.tally.CANCELLED ?? 0,
   };
 
-  const total = counts[filter.tab];
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(Math.max(1, Math.floor(filter.page ?? 1)), pageCount);
-  const selected = filter.tab === "ALL" ? active : slips.filter((slip) => betStatusOf(slip) === filter.tab);
-  selected.sort((left, right) => {
-    const sign = filter.sort === "oldest" ? 1 : -1;
-    if (filter.sort === "stake_desc") return Number(right.totalStake.minus(left.totalStake)) || right.createdAt.getTime() - left.createdAt.getTime();
-    if (filter.sort === "payout_desc") return Number(right.totalPayout.minus(left.totalPayout)) || right.createdAt.getTime() - left.createdAt.getTime();
-    return sign * (left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
-  });
-  const selectedIds = selected.slice((page - 1) * pageSize, page * pageSize).map((slip) => slip.id);
-  const displayedParts = selectedIds.length === 0 ? [] : await prisma.bill.findMany({
-    where: { ...partWhere, OR: [{ id: { in: selectedIds } }, { slipId: { in: selectedIds } }] },
+  /*
+   * ดึงรายละเอียดเฉพาะโพยของหน้าที่แสดง จำนวนแถวจึงถูกคุมด้วย pageSize เสมอ
+   * ไม่ว่า Agent จะมีประวัติยาวแค่ไหน
+   */
+  const displayedParts = pageIds.length === 0 ? [] : await prisma.bill.findMany({
+    where: {
+      ...scope,
+      ...(filter.agentId && actor.role !== "AGENT" && { agentId: filter.agentId }),
+      status: { not: "DRAFT" },
+      OR: [{ id: { in: pageIds } }, { slipId: { in: pageIds } }],
+    },
     select: BET_HISTORY_SELECT,
   });
   const displayedBySlip = new Map<string, BetHistoryPart[]>();
@@ -1206,7 +1347,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     const id = part.slipId ?? part.id;
     displayedBySlip.set(id, [...(displayedBySlip.get(id) ?? []), part]);
   }
-  const bills = selectedIds.flatMap((id) => {
+  const bills = pageIds.flatMap((id) => {
     const group = displayedBySlip.get(id);
     return group?.length ? [groupBetSlip(id, group)] : [];
   });
@@ -1214,16 +1355,16 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
   return {
     bills,
     counts,
-    page,
-    pageCount,
+    page: payload.page ?? 1,
+    pageCount: payload.pageCount ?? 1,
     pageSize,
-    total,
+    total: payload.total ?? 0,
     totals: {
-      stake: active.reduce((sum, slip) => sum.plus(slip.totalStake), new Prisma.Decimal(0)),
-      payout: active.reduce((sum, slip) => sum.plus(slip.totalPayout), new Prisma.Decimal(0)),
+      stake: new Prisma.Decimal(payload.activeStake ?? "0"),
+      payout: new Prisma.Decimal(payload.activePayout ?? "0"),
     },
     sequence: {
-      highest: parts.reduce<number | null>((highest, part) => part.drawSequence === null ? highest : Math.max(highest ?? 0, part.drawSequence), null),
+      highest: payload.highestSequence ?? null,
     },
   };
 }
