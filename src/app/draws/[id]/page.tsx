@@ -69,9 +69,9 @@ function WinList({ items }: { items: WinItem[] }) {
           <span className="settlement-win-prize"><small>ประเภทรางวัลที่ถูก</small>{item.prizeType.name}</span>
           <strong className="settlement-win-number"><small>เลขที่กรอก</small>{item.number}</strong>
           <span className="settlement-win-calc">
-            ลง {MONEY.format(Number(item.stake))} × {compactRate(item.payoutRateSnapshot)}
+            ลง {MONEY.format(moneyDecimal(item.stake).toNumber())} × {compactRate(item.payoutRateSnapshot)}
             {" = "}
-            <b>{MONEY.format(Number(item.payout))}</b>
+            <b>{MONEY.format(moneyDecimal(item.payout).toNumber())}</b>
           </span>
           <Link className="settlement-win-bill" href={`/bills/${item.bill.id}`}>
             {visibleBillNumber(item.bill.drawSequence)}
@@ -419,7 +419,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
               prizeTypeName: row.prizeType.name,
               normalRate: compactRate(row.prizeType.payoutRate),
             }))}
-            numberCap={capDraw?.numberCap ? String(Number(capDraw.numberCap)) : ""}
+            numberCap={capDraw?.numberCap ? String(moneyDecimal(capDraw.numberCap).toNumber()) : ""}
             capLabel={capLabel(capDraw?.numberCap ?? null)}
             fullNumbers={fullNumberRows.map((row) => ({
               key: `${row.prizeTypeId}:${row.number}`,
@@ -435,7 +435,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
             editable={canOverrideCap && draw.status === "OPEN"}
             capLabel={`${capLabel(capDraw?.numberCap ?? null)}${capDraw?.numberCap ? " บาท" : ""}`}
             prizeTypes={restrictionPrizeTypes.map((prizeType) => ({ id: prizeType.id, code: prizeType.code, name: prizeType.name, digits: prizeType.digits }))}
-            rows={capOverrideRows.map((row) => ({ id: row.id, number: row.number, cap: MONEY.format(Number(row.cap)), prizeTypeName: row.prizeType.name }))}
+            rows={capOverrideRows.map((row) => ({ id: row.id, number: row.number, cap: MONEY.format(moneyDecimal(row.cap).toNumber()), prizeTypeName: row.prizeType.name }))}
           />
         )}
       </section>

@@ -1,5 +1,6 @@
 "use client";
 
+import { rateDecimal } from "@/lib/money";
 import { useRef } from "react";
 import {
   compactRate,

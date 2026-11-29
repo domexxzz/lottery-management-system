@@ -1,5 +1,6 @@
 "use client";
 
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
 import { useEffect } from "react";
 import { clearDraft } from "../new/slip-safety";

@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { NextResponse } from "next/server";
 import { getActor } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors";
@@ -39,7 +40,7 @@ export async function GET(request: Request) {
         title: `รายงานประเภทรางวัล ${report.agent.code} · ${report.agent.name}`,
         sheetName: "ประเภทรางวัล",
         columns: [{ header: "รหัสรางวัล", type: "text" }, { header: "ประเภทรางวัล", type: "text", width: 25 }, { header: "จำนวนรายการเลข (รายการ)", type: "integer", width: 23 }, { header: "ถูกรางวัล (รายการ)", type: "integer", width: 20 }, { header: "ยอดขาย (บาท)", type: "money" }, { header: "จ่ายรางวัล (บาท)", type: "money" }],
-        rows: report.prizes.map((row) => [String(row.code), row.name, row.count, row.winners, Number(row.gross), Number(row.payout)]),
+        rows: report.prizes.map((row) => [String(row.code), row.name, row.count, row.winners, moneyDecimal(row.gross).toNumber(), moneyDecimal(row.payout).toNumber()]),
       };
     } else if (report.selectedView === "bills" || report.selectedView === "winners") {
       name = `${report.selectedView === "winners" ? "agent-winning-bills" : "agent-bills"}_${report.agent.code}`;
@@ -47,7 +48,7 @@ export async function GET(request: Request) {
         title: `${report.selectedView === "winners" ? "บิลถูกรางวัล" : "รายการบิล"} ${report.agent.code} · ${report.agent.name}`,
         sheetName: report.selectedView === "winners" ? "บิลถูกรางวัล" : "รายการบิล",
         columns: [{ header: "เลขบิล", type: "text" }, { header: "ชื่อลูกค้า", type: "text", width: 25 }, { header: "งวด", type: "text", width: 28 }, { header: "จำนวนรายการเลข (รายการ)", type: "integer", width: 23 }, { header: "ยอดขาย (บาท)", type: "money" }, { header: "จ่ายรางวัล (บาท)", type: "money" }, { header: "วันที่สร้างบิล", type: "datetime", width: 20 }, { header: "สถานะ", type: "text", width: 16 }],
-        rows: report.bills.map((bill) => [visibleBillNumber(bill.drawSequence), bill.title, bill.draw.name, bill._count.items, Number(bill.totalStake), Number(bill.totalPayout), bill.createdAt, BILL_STATUS[bill.status] ?? bill.status]),
+        rows: report.bills.map((bill) => [visibleBillNumber(bill.drawSequence), bill.title, bill.draw.name, bill._count.items, moneyDecimal(bill.totalStake).toNumber(), moneyDecimal(bill.totalPayout).toNumber(), bill.createdAt, BILL_STATUS[bill.status] ?? bill.status]),
       };
     } else if (report.selectedView === "settlements") {
       name = `agent-settlements_${report.agent.code}`;
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
         title: `สรุปยอด ${report.agent.code} · ${report.agent.name}`,
         sheetName: "สรุปยอด",
         columns: [{ header: "งวด", type: "text", width: 28 }, { header: "วันที่ปิดรับ", type: "datetime", width: 20 }, { header: "ยอดขาย (บาท)", type: "money" }, { header: "จ่ายรางวัล (บาท)", type: "money" }, { header: "ค่าคอม (บาท)", type: "money" }, { header: "สุทธิ (บาท)", type: "money" }, { header: "สถานะ", type: "text", width: 18 }],
-        rows: report.settlements.map((row) => [row.drawName, row.cutoffAt, Number(row.gross), Number(row.payout), row.commission === null ? null : Number(row.commission), row.net === null ? null : Number(row.net), STATUS[row.settlementStatus] ?? row.settlementStatus]),
+        rows: report.settlements.map((row) => [row.drawName, row.cutoffAt, moneyDecimal(row.gross).toNumber(), moneyDecimal(row.payout).toNumber(), row.commission === null ? null : moneyDecimal(row.commission).toNumber(), row.net === null ? null : moneyDecimal(row.net).toNumber(), STATUS[row.settlementStatus] ?? row.settlementStatus]),
       };
     } else {
       name = `agent-rounds_${report.agent.code}`;
@@ -63,7 +64,7 @@ export async function GET(request: Request) {
         title: `รายงานรายงวด ${report.agent.code} · ${report.agent.name}`,
         sheetName: "รายงานรายงวด",
         columns: [{ header: "งวด", type: "text", width: 28 }, { header: "วันที่ปิดรับ", type: "datetime", width: 20 }, { header: "จำนวนบิล (บิล)", type: "integer" }, { header: "จำนวนรายการเลข (รายการ)", type: "integer", width: 23 }, { header: "ยอดขาย (บาท)", type: "money" }, { header: "จ่ายรางวัล (บาท)", type: "money" }, { header: "ค่าคอม (บาท)", type: "money" }, { header: "สุทธิ (บาท)", type: "money" }, { header: "สถานะ", type: "text", width: 18 }],
-        rows: report.rows.map((row) => [row.drawName, row.cutoffAt, row.billCount, row.itemCount, Number(row.gross), Number(row.payout), row.commission === null ? null : Number(row.commission), row.net === null ? null : Number(row.net), STATUS[row.settlementStatus] ?? row.settlementStatus]),
+        rows: report.rows.map((row) => [row.drawName, row.cutoffAt, row.billCount, row.itemCount, moneyDecimal(row.gross).toNumber(), moneyDecimal(row.payout).toNumber(), row.commission === null ? null : moneyDecimal(row.commission).toNumber(), row.net === null ? null : moneyDecimal(row.net).toNumber(), STATUS[row.settlementStatus] ?? row.settlementStatus]),
       };
     }
 
@@ -80,10 +81,10 @@ export async function GET(request: Request) {
       summary: [
         { label: "จำนวนบิล", value: report.totals.billCount, type: "integer", unit: "บิล" },
         { label: "จำนวนรายการเลข", value: report.totals.itemCount, type: "integer", unit: "รายการ" },
-        { label: "ยอดขายรวม", value: Number(report.totals.gross), type: "money", unit: "บาท" },
-        { label: "ค่าคอมมิชชัน", value: Number(report.totals.commission), type: "money", unit: "บาท" },
-        { label: "ยอดสุทธิ", value: Number(report.totals.net), type: "money", unit: "บาท" },
-        { label: "จ่ายรางวัล", value: Number(report.totals.payout), type: "money", unit: "บาท" },
+        { label: "ยอดขายรวม", value: moneyDecimal(report.totals.gross).toNumber(), type: "money", unit: "บาท" },
+        { label: "ค่าคอมมิชชัน", value: moneyDecimal(report.totals.commission).toNumber(), type: "money", unit: "บาท" },
+        { label: "ยอดสุทธิ", value: moneyDecimal(report.totals.net).toNumber(), type: "money", unit: "บาท" },
+        { label: "จ่ายรางวัล", value: moneyDecimal(report.totals.payout).toNumber(), type: "money", unit: "บาท" },
       ],
     };
     const output = createReportDownload(exportInput, params.get("format") === "xlsx" ? "xlsx" : "csv");

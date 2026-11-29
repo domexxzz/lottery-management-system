@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import type { SettlementStatus } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { prisma } from "@/lib/db";
@@ -83,7 +83,7 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
   const ratesByAgent = new Map<string, { baseRates: Set<number>; promotionRates: Set<number> }>();
   for (const row of rateGroups) {
     const entry = ratesByAgent.get(row.agentId) ?? { baseRates: new Set<number>(), promotionRates: new Set<number>() };
-    (row.commissionPromotionApplied ? entry.promotionRates : entry.baseRates).add(Number(row.commissionRateSnapshot));
+    (row.commissionPromotionApplied ? entry.promotionRates : entry.baseRates).add(rateDecimal(row.commissionRateSnapshot).toNumber());
     ratesByAgent.set(row.agentId, entry);
   }
   const sortedRates = (values: Set<number> | undefined) => [...(values ?? [])].sort((a, b) => a - b);
@@ -114,8 +114,8 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
       agentId: row.agentId,
       code: agent?.code ?? "-",
       name: agent?.name ?? "ไม่พบข้อมูล Agent",
-      thaiRate: number(agent?.commissionRate),
-      laoRate: number(agent?.laoCommissionRate),
+      thaiRate: number(rateDecimal(agent?.commissionRate)),
+      laoRate: number(rateDecimal(agent?.laoCommissionRate)),
       drawCount: row._count._all,
       promotionDrawCount: promotionByAgent.get(row.agentId) ?? 0,
       baseRates: sortedRates(ratesByAgent.get(row.agentId)?.baseRates),
@@ -157,7 +157,7 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
   const paymentByAgent = new Map(payments.map((payment) => [payment.agentId, payment]));
   const rows = baseRows.map((row) => {
     const payment = paymentByAgent.get(row.agentId);
-    const snapshotTotal = number(payment?.totalCommissionSnapshot);
+    const snapshotTotal = number(moneyDecimal(payment?.totalCommissionSnapshot));
     return {
       ...row,
       payment: payment ? {
@@ -165,8 +165,8 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
         paidAt: payment.paidAt,
         paidByName: payment.paidBy?.displayName ?? "ผู้ใช้เดิม",
         note: payment.note,
-        thaiCommission: number(payment.thaiCommissionSnapshot),
-        laoCommission: number(payment.laoCommissionSnapshot),
+        thaiCommission: number(moneyDecimal(payment.thaiCommissionSnapshot)),
+        laoCommission: number(moneyDecimal(payment.laoCommissionSnapshot)),
         snapshotTotal,
         settlementCount: payment.settlementCountSnapshot,
         difference: Math.round((row.commission - snapshotTotal) * 100) / 100,

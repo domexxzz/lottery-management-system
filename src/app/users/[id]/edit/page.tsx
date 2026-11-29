@@ -1,3 +1,4 @@
+import { rateDecimal } from "@/lib/money";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
@@ -35,8 +36,8 @@ export default async function EditUserPage({ params }: { params: Promise<{ id: s
     agent: managedUser.agent ? {
       code: managedUser.agent.code,
       name: managedUser.agent.name,
-      commissionRate: managedUser.agent.commissionRate.toString(),
-      laoCommissionRate: managedUser.agent.laoCommissionRate.toString(),
+      commissionRate: rateDecimal(managedUser.agent.commissionRate).toString(),
+      laoCommissionRate: rateDecimal(managedUser.agent.laoCommissionRate).toString(),
       commissionPromotionStartsOn: managedUser.agent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? "",
       commissionPromotionEndsOn: managedUser.agent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? "",
       commissionPromotionThaiMinGross: managedUser.agent.commissionPromotionThaiMinGross?.toString() ?? "",

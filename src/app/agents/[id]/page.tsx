@@ -99,8 +99,8 @@ export default async function AgentProfilePage({
   const billCount = billTotals._count._all;
   const itemCount = itemTotals._count._all;
   const winnerCount = new Set(winningCustomers.map((bill) => bill.title.trim().toLocaleLowerCase("th-TH"))).size;
-  const commissionRate = Number(agent.commissionRate);
-  const laoCommissionRate = Number(agent.laoCommissionRate);
+  const commissionRate = rateDecimal(agent.commissionRate).toNumber();
+  const laoCommissionRate = rateDecimal(agent.laoCommissionRate).toNumber();
   const averageBill = billCount > 0 ? gross / billCount : 0;
   const winnerRate = billCount > 0 ? winnerCount / billCount * 100 : 0;
   const drawById = new Map(draws.map((draw) => [draw.id, draw]));
@@ -122,7 +122,7 @@ export default async function AgentProfilePage({
       payout: new Prisma.Decimal(drawPayout),
       settlement: settlementFactsOf(settlement),
     });
-    const amount = Number(basis.commission);
+    const amount = moneyDecimal(basis.commission).toNumber();
     const drawNet = drawGross - amount;
     return { commission: amount, basis, estimated: basis.estimated, net: drawNet, payout: drawPayout, profit: drawNet - drawPayout };
   };
@@ -179,7 +179,7 @@ export default async function AgentProfilePage({
     </header>
 
     <p className="agent-profile-accounting"><Link href={`/reports/accounting?period=month&agentId=${agent.id}`}>ดูสรุปบัญชีของ Agent นี้ รายงวด / รายเดือน / รายปี →</Link></p>
-    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(Number(agent.creditLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(Number(agent.perNumberLimit))} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
+    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(moneyDecimal(agent.creditLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(moneyDecimal(agent.perNumberLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
 
     <section className="agent-profile-kpis" aria-label={`ตัวเลขสรุป ${selectedLabel}`}>
       <article><span><Icon name="bill" /></span><div><small>{selectedDraw ? "ยอดขายงวดนี้" : "ยอดขายรวม"}</small><strong>{MONEY.format(gross)}</strong><em>เงินที่ลูกค้าแทงทั้งหมด · {billCount} บิล · เฉลี่ย {MONEY.format(averageBill)} บาท/บิล</em></div></article>
@@ -205,7 +205,7 @@ export default async function AgentProfilePage({
         <ol className="agent-bill-cards">
           {recentBills.map((bill, index) => {
             const betStatus = betStatusOf(bill);
-            const payout = Number(bill.totalPayout);
+            const payout = moneyDecimal(bill.totalPayout).toNumber();
             const position = (billPage - 1) * billPageSize + index + 1;
             return <li key={bill.id} className="agent-bill-card">
               <header>
@@ -218,7 +218,7 @@ export default async function AgentProfilePage({
               </div>
               <div className="agent-bill-numbers">
                 <div><small>🇹🇭 งวด</small><strong>{bill.draw.name}</strong></div>
-                <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(Number(bill.totalStake))} บาท</strong></div>
+                <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(moneyDecimal(bill.totalStake).toNumber())} บาท</strong></div>
                 <div><small>จำนวนเลข</small><strong>{bill._count.items.toLocaleString("th-TH")} รายการ</strong></div>
                 <div><small>เงินรางวัล</small><strong className={payout > 0 ? "is-won" : undefined}>{payout > 0 ? `${MONEY.format(payout)} บาท` : "—"}</strong></div>
               </div>

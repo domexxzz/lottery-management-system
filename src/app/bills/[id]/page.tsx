@@ -96,7 +96,7 @@ export default async function BillDetailPage({
     return (partBeforeCutoff || partManagerWindow) && partEditableStatus && can(actor.role, "bill.editBeforeCutoff");
   }).map((part) => part.id);
   const activeParts = slipParts.filter((part) => part.status !== "CANCELLED");
-  const slipTotal = activeParts.reduce((sum, part) => sum + Number(part.totalStake), 0);
+  const slipTotal = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalStake).toNumber(), 0);
   const slipItemCount = activeParts.reduce((sum, part) => sum + part._count.items, 0);
   // หลักฐานของบิลหลายประเภทหวยแนบที่ใบหลักใบเดียว
   const isSecondaryPart = bill.slipId !== null;
@@ -180,7 +180,7 @@ export default async function BillDetailPage({
                   <LotteryFlag lotteryType={part.draw.lotteryType} />
                   <span>
                     <strong>{lotteryLabel(part.draw.lotteryType)}</strong>
-                    <small>งวด {drawDateLabel(part.draw)} · {part._count.items} รายการ · {Number(part.totalStake).toLocaleString("th-TH")} บาท{part.status === "CANCELLED" ? " · ลบแล้ว" : ""}</small>
+                    <small>งวด {drawDateLabel(part.draw)} · {part._count.items} รายการ · {moneyDecimal(part.totalStake).toNumber().toLocaleString("th-TH")} บาท{part.status === "CANCELLED" ? " · ลบแล้ว" : ""}</small>
                   </span>
                 </Link>
               ))}

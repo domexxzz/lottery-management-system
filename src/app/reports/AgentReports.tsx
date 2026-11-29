@@ -1,3 +1,4 @@
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import Link from "next/link";
 import "./reports.css";
 import type { Actor } from "@/lib/auth/context";
@@ -61,7 +62,7 @@ export async function AgentReports({ actor, selectedDrawId, billStatus = "ALL", 
         </span>}
       </header>
       <div className="agent-promotion-targets">{report.promotionProgress.map((target) => {
-        const gross = Number(target.gross);
+        const gross = moneyDecimal(target.gross).toNumber();
         const minGross = Number(target.minGross);
         const percent = minGross > 0 ? Math.min(gross / minGross * 100, 100) : 0;
         return <article key={target.drawId} className={target.reached ? "is-reached" : undefined}>
@@ -86,9 +87,9 @@ export async function AgentReports({ actor, selectedDrawId, billStatus = "ALL", 
     {report.drawOptions.length > 0 ? <>
       <section className="agent-bill-overview" aria-label="ยอดรวมตามตัวกรอง">
         <div className="agent-bill-overview-heading"><span>ข้อมูลที่กำลังดู</span><h2>{scopeLabel}</h2><p>{report.rounds.length.toLocaleString("th-TH")} งวด · เฉพาะบิลที่ยืนยันแล้ว</p></div>
-        <div><span>ยอดขาย</span><strong>{MONEY.format(Number(report.totals.gross))}</strong><small>บาท</small></div>
-        <div><span>จ่ายรางวัล</span><strong>{MONEY.format(Number(report.totals.payout))}</strong><small>บาท · งวดที่ออกผลแล้ว</small></div>
-        <div><span>ค่าคอมของฉัน</span><strong>{MONEY.format(Number(report.totals.commission))}</strong><small>บาท · {report.totals.commissionFinal ? "คำนวณแล้ว" : "รวมยอดประมาณการของงวดที่รอผล"}</small><CommissionRateNote baseRates={report.commissionRates.baseRates} promotionRates={report.commissionRates.promotionRates} promotionDraws={report.commissionRates.promotionDraws} fallbackRate={Number(report.agent.commissionRate)} estimated={report.commissionRates.estimated} /></div>
+        <div><span>ยอดขาย</span><strong>{MONEY.format(moneyDecimal(report.totals.gross).toNumber())}</strong><small>บาท</small></div>
+        <div><span>จ่ายรางวัล</span><strong>{MONEY.format(moneyDecimal(report.totals.payout).toNumber())}</strong><small>บาท · งวดที่ออกผลแล้ว</small></div>
+        <div><span>ค่าคอมของฉัน</span><strong>{MONEY.format(moneyDecimal(report.totals.commission).toNumber())}</strong><small>บาท · {report.totals.commissionFinal ? "คำนวณแล้ว" : "รวมยอดประมาณการของงวดที่รอผล"}</small><CommissionRateNote baseRates={report.commissionRates.baseRates} promotionRates={report.commissionRates.promotionRates} promotionDraws={report.commissionRates.promotionDraws} fallbackRate={rateDecimal(report.agent.commissionRate).toNumber()} estimated={report.commissionRates.estimated} /></div>
       </section>
       <section className="agent-bill-history" aria-labelledby="agent-bill-history-heading">
         <header><div><h2 id="agent-bill-history-heading">รายการบิลตามตัวกรอง</h2><p>เลือกสถานะ แล้วกด “ดูบิล” เพื่อดูเลขและรายการแทง · บิลหลายประเภทแสดงรวมทั้งใบ</p></div><Link href={selectedDraw ? `/bills?draw=${encodeURIComponent(selectedDraw.id)}&scope=all&all=1` : "/bills?scope=all&all=1"}>ไปหน้ารายการบิลทั้งหมด →</Link></header>
@@ -99,7 +100,7 @@ export async function AgentReports({ actor, selectedDrawId, billStatus = "ALL", 
           return <article key={bill.id} className={`agent-bill-row is-${status.toLowerCase()}`}>
             <div className="agent-bill-main"><small>{visibleBillNumber(bill.drawSequence)} · รหัส {publicSlipCode(bill.drawSequence, bill.parts) ?? "—"} · {DATE_TIME.format(bill.createdAt)}</small><strong>{bill.title || "ไม่ระบุชื่อลูกค้า"}</strong><small>{bill.parts.map((part) => `${lotteryLabel(part.draw.lotteryType)} · ${dashboardDrawLabel(part.draw)}`).join(" / ")}</small></div>
             <span className="agent-bill-result">{label}</span>
-            <div className="agent-bill-money"><span>ยอดเดิมพัน{bill.parts.length > 1 ? "รวมทั้งบิล" : ""} <b>{MONEY.format(Number(bill.totalStake))} บาท</b></span>{status === "WON" && <span>เงินรางวัล <b>{MONEY.format(Number(bill.totalPayout))} บาท</b></span>}</div>
+            <div className="agent-bill-money"><span>ยอดเดิมพัน{bill.parts.length > 1 ? "รวมทั้งบิล" : ""} <b>{MONEY.format(moneyDecimal(bill.totalStake).toNumber())} บาท</b></span>{status === "WON" && <span>เงินรางวัล <b>{MONEY.format(moneyDecimal(bill.totalPayout).toNumber())} บาท</b></span>}</div>
             <Link className="agent-simple-detail" href={`/bills/${bill.id}`}>ดูบิล →</Link>
           </article>;
         })}</div>}

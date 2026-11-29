@@ -5,7 +5,7 @@ import { getOrganizationMapData } from "@/lib/agents/organization-map";
 import { confirmBill, createDraftBill, replaceDraftItems, softDeleteBillBeforeCutoff } from "@/lib/bills/service";
 import { lockDrawManually } from "@/lib/draws/service";
 import { approveResult, enterResult, proposeResultCorrection } from "@/lib/results/service";
-import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
+import { moneyDecimal, rateDecimal, toRateE4, toSatang } from "@/lib/money";
 import {
   approveSettlement,
   calculateSettlement,
@@ -75,17 +75,17 @@ describe("เส้นทางเงินเต็มเส้น", () => {
 
     const [preview] = await calculateSettlement(f.actors.ADMIN, f.draw.id);
     expect(preview?.gross.toFixed(2)).toBe("1000.00");
-    expect(preview?.commissionRateSnapshot.toString()).toBe("35");
+    expect(rateDecimal(preview?.commissionRateSnapshot).toString()).toBe("35");
     expect(preview?.commission.toFixed(2)).toBe("350.00");
 
     const settlement = await prisma.settlement.findUniqueOrThrow({
       where: { drawId_agentId: { drawId: f.draw.id, agentId: f.agents.agent1.id } },
     });
-    expect(settlement.commissionRateSnapshot.toString()).toBe("35");
+    expect(rateDecimal(settlement.commissionRateSnapshot).toString()).toBe("35");
     expect(moneyDecimal(settlement.commission).toFixed(2)).toBe("350.00");
     // เก็บเหตุผลไว้ด้วย เพื่อให้ตอบได้ว่าทำไมงวดนี้ได้ 35% ไม่ใช่ 25% ตามเรตปกติของ Agent รายนี้
     expect(settlement.commissionPromotionApplied).toBe(true);
-    expect(settlement.commissionBaseRateSnapshot?.toString()).toBe("25");
+    expect(rateDecimal(settlement.commissionBaseRateSnapshot).toString()).toBe("25");
 
     /*
      * ภาพรวม Agent ต้องบอกได้ว่ามีงวดที่เข้าเกณฑ์กี่งวด และอัตราที่ได้จริงเท่าไหร่

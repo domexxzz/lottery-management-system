@@ -1,7 +1,14 @@
+/**
+ * ฟังก์ชันนี้รับยอดในหน่วยบาทเท่านั้น
+ *
+ * เดิมประกาศเป็น { toString(): string } ซึ่งรับคอลัมน์สตางค์จากฐานข้อมูลได้
+ * โดยคอมไพเลอร์ไม่ฟ้อง ถ้ามีใครส่งแถวจาก Prisma เข้ามาตรง ๆ ยอดจะใหญ่เกิน
+ * จริงร้อยเท่า จึงบีบชนิดให้เป็น number ให้ผู้เรียกแปลงด้วย moneyDecimal เอง
+ */
 export type CustomerBillInput = {
   title: string;
-  totalStake: { toString(): string } | number;
-  totalPayout: { toString(): string } | number;
+  totalStake: number;
+  totalPayout: number;
   createdAt: Date;
 };
 
@@ -30,8 +37,8 @@ export function aggregateAgentCustomers(bills: readonly CustomerBillInput[]): Ag
       lastBillAt: bill.createdAt,
     };
     current.billCount += 1;
-    current.gross += Number(bill.totalStake);
-    current.payout += Number(bill.totalPayout);
+    current.gross += bill.totalStake;
+    current.payout += bill.totalPayout;
     if (bill.createdAt > current.lastBillAt) current.lastBillAt = bill.createdAt;
     customers.set(key, current);
   }

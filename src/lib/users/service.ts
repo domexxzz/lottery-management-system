@@ -339,8 +339,8 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
       code: user.agent.code,
       name: user.agent.name,
       status: user.agent.status,
-      commissionRate: user.agent.commissionRate.toString(),
-      laoCommissionRate: user.agent.laoCommissionRate.toString(),
+      commissionRate: rateDecimal(user.agent.commissionRate).toString(),
+      laoCommissionRate: rateDecimal(user.agent.laoCommissionRate).toString(),
       commissionPromotionStartsOn: user.agent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null,
       commissionPromotionEndsOn: user.agent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null,
       commissionPromotionThaiMinGross: user.agent.commissionPromotionThaiMinGross?.toString() ?? null,
@@ -624,8 +624,8 @@ export async function listAgentPromotions(actor: Actor, today = todayInBangkok()
     code: agent.code,
     name: agent.name,
     status: agent.status,
-    commissionRate: agent.commissionRate.toString(),
-    laoCommissionRate: agent.laoCommissionRate.toString(),
+    commissionRate: rateDecimal(agent.commissionRate).toString(),
+    laoCommissionRate: rateDecimal(agent.laoCommissionRate).toString(),
     promotion: promotionStatus(agentPromotionOf(agent), today),
   }));
 }

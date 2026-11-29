@@ -173,13 +173,13 @@ function minutesBetween(from: Date, to: Date): number {
 }
 
 function summarizeHighDemandNumbers(
-  items: { number: string; stake: { toString(): string } }[],
+  items: { number: string; stake: bigint | Prisma.Decimal }[],
 ): NonNullable<OwnerSnapshot["currentDraw"]>["highDemandNumbers"] {
   const demand = new Map<string, { itemCount: number; stake: number }>();
   for (const item of items) {
     const current = demand.get(item.number) ?? { itemCount: 0, stake: 0 };
     current.itemCount += 1;
-    current.stake += Number(item.stake);
+    current.stake += moneyDecimal(item.stake).toNumber();
     demand.set(item.number, current);
   }
 
@@ -200,14 +200,14 @@ function summarizeHighDemandNumbers(
 }
 
 function summarizePrizeTypeDemand(
-  items: { stake: { toString(): string }; prizeType: { name: string } }[],
+  items: { stake: bigint | Prisma.Decimal; prizeType: { name: string } }[],
 ): NonNullable<OwnerSnapshot["currentDraw"]>["prizeTypeDemand"] {
   const demand = new Map<string, { itemCount: number; stake: number }>();
   for (const item of items) {
     const name = sanitizeLabel(item.prizeType.name);
     const current = demand.get(name) ?? { itemCount: 0, stake: 0 };
     current.itemCount += 1;
-    current.stake += Number(item.stake);
+    current.stake += moneyDecimal(item.stake).toNumber();
     demand.set(name, current);
   }
 

@@ -1,3 +1,4 @@
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import type { Prisma } from "@prisma/client";
 import { BET_STATUS_LABEL, compactRate, drawDateLabel, itemBetStatus, lotteryLabel, type BetStatus } from "@/lib/bills/betting";
 import { LotteryFlag } from "../ThaiFlag";
@@ -40,8 +41,8 @@ export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPa
     const winningPrizes = item.winningPrizes.map((prize) => ({
       id: prize.id,
       label: prize.prizeLabelSnapshot,
-      rate: Number(prize.payoutRateSnapshot),
-      payout: Number(prize.payout),
+      rate: rateDecimal(prize.payoutRateSnapshot).toNumber(),
+      payout: moneyDecimal(prize.payout).toNumber(),
       isPaid: prize.isPaid,
     }));
     return {
@@ -57,7 +58,7 @@ export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPa
       unitStake: Number(item.packagePrice ?? item.stake),
       digits: item.prizeType.digits,
       canManage: manageableBillIds.includes(part.id),
-      stake: Number(item.stake),
+      stake: moneyDecimal(item.stake).toNumber(),
       rate: part.status === "DRAFT" ? null : compactRate(item.payoutRateSnapshot),
       rateText: part.draw.lotteryType === "LAO_SET"
         ? winningPrizes.length > 0
@@ -67,12 +68,12 @@ export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPa
       status,
       statusLabel: BET_STATUS_LABEL[status],
       winningPrizes,
-      prize: status === "WON" ? Number(item.payout) : status === "LOST" || status === "CANCELLED" ? 0 : null,
+      prize: status === "WON" ? moneyDecimal(item.payout).toNumber() : status === "LOST" || status === "CANCELLED" ? 0 : null,
     };
   }));
   const activeParts = parts.filter((part) => part.status !== "CANCELLED");
-  const totalStake = activeParts.reduce((sum, part) => sum + Number(part.totalStake), 0);
-  const totalPayout = activeParts.reduce((sum, part) => sum + Number(part.totalPayout), 0);
+  const totalStake = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalStake).toNumber(), 0);
+  const totalPayout = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalPayout).toNumber(), 0);
   const waiting = rows.some((row) => row.status === "DRAFT" || row.status === "PENDING");
   const prizeTotal = waiting ? null : rows.reduce((sum, row) => sum + (row.prize ?? 0), 0);
   const statusSummary = (statuses: BetStatus[]) => {

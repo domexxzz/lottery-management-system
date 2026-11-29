@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import type { Actor } from "@/lib/auth/context";
 import { writeAudit } from "@/lib/audit";
 import { buildOwnerAnalytics } from "@/lib/chat/analytics";
@@ -87,12 +88,12 @@ function formatSummary(input: {
   if (input.draw) {
     const d = input.draw;
     lines.push(`รอบล่าสุด: ${d.drawName} (${d.drawStatus})`);
-    lines.push(`  ยอดขาย ${money(d.gross)} บาท · ${d.billCount} บิล · ${d.itemCount} รายการ`);
+    lines.push(`  ยอดขาย ${money(moneyDecimal(d.gross))} บาท · ${d.billCount} บิล · ${d.itemCount} รายการ`);
     if (d.pendingSettlement) {
       lines.push("  ยังไม่ได้คำนวณ Settlement ยอดจ่ายและสุทธิจึงยังไม่สมบูรณ์");
     } else {
       lines.push(
-        `  จ่ายรางวัล ${money(d.payout)} · คอม ${money(d.commission)} · สุทธิ ${money(d.net)} บาท`,
+        `  จ่ายรางวัล ${money(moneyDecimal(d.payout))} · คอม ${money(moneyDecimal(d.commission))} · สุทธิ ${money(moneyDecimal(d.net))} บาท`,
       );
     }
   } else {

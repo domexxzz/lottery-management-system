@@ -1,3 +1,4 @@
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import Link from "next/link";
 import type { Prisma } from "@prisma/client";
 import type { ReactNode } from "react";
@@ -64,8 +65,8 @@ function signed(value: number): string {
 
 /** ผลได้เสียของลูกค้าต่อรายการ: ถูกได้ยอดจ่ายเต็ม (เดิมพัน × อัตราจ่าย) ไม่ถูกเสียเงินแทง */
 function profitOf(status: BetStatus, item: SlipItem): number | null {
-  if (status === "WON") return Number(item.payout);
-  if (status === "LOST") return -Number(item.stake);
+  if (status === "WON") return moneyDecimal(item.payout).toNumber();
+  if (status === "LOST") return -moneyDecimal(item.stake).toNumber();
   if (status === "CANCELLED") return 0;
   return null;
 }
@@ -76,8 +77,8 @@ export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = fal
     const winningPrizes = item.winningPrizes.map((prize) => ({
       id: prize.id,
       label: prize.prizeLabelSnapshot,
-      rate: Number(prize.payoutRateSnapshot),
-      payout: Number(prize.payout),
+      rate: rateDecimal(prize.payoutRateSnapshot).toNumber(),
+      payout: moneyDecimal(prize.payout).toNumber(),
       isPaid: prize.isPaid,
     }));
     return {
@@ -93,7 +94,7 @@ export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = fal
       unitStake: Number(item.packagePrice ?? item.stake),
       digits: item.prizeType.digits,
       canManage: canManageItems,
-      stake: Number(item.stake),
+      stake: moneyDecimal(item.stake).toNumber(),
       rate: bill.status === "DRAFT" ? null : compactRate(item.payoutRateSnapshot),
       rateText: bill.draw.lotteryType === "LAO_SET"
         ? winningPrizes.length > 0
@@ -103,7 +104,7 @@ export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = fal
       status,
       statusLabel: BET_STATUS_LABEL[status],
       winningPrizes,
-      prize: status === "WON" ? Number(item.payout) : status === "LOST" || status === "CANCELLED" ? 0 : null,
+      prize: status === "WON" ? moneyDecimal(item.payout).toNumber() : status === "LOST" || status === "CANCELLED" ? 0 : null,
     };
   });
 
@@ -118,13 +119,13 @@ export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = fal
     return { count, amount };
   };
   const pending = sum(["PENDING", "DRAFT"], (row) => row.stake);
-  const won = sum(["WON"], (_row, item) => Number(item.payout));
+  const won = sum(["WON"], (_row, item) => moneyDecimal(item.payout).toNumber());
   const lost = sum(["LOST"], (row) => row.stake);
   const cancelled = sum(["CANCELLED"], (row) => row.stake);
 
   const billStatus = betStatusOf(bill);
-  const stakeTotal = Number(bill.totalStake);
-  const payoutTotal = Number(bill.totalPayout);
+  const stakeTotal = moneyDecimal(bill.totalStake).toNumber();
+  const payoutTotal = moneyDecimal(bill.totalPayout).toNumber();
   // ผลสุทธิ (สรุปด้านข้าง) = ถูก + ยอดจ่ายเต็ม, ไม่ถูก − เงินแทง
   const net = billStatus === "WON" || billStatus === "LOST" || billStatus === "CANCELLED"
     ? rows.reduce((total, row, index) => total + (profitOf(row.status, bill.items[index] as SlipItem) ?? 0), 0)

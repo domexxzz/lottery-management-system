@@ -1,3 +1,4 @@
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import { prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { NotFoundError } from "@/lib/errors";
@@ -99,14 +100,14 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
       const isLaoSetEntry = draw.lotteryType === "LAO_SET" && item.prizeType.code === 201;
       const paidPrizeText = item.winningPrizes
         .filter((prize) => prize.isPaid)
-        .map((prize) => `${prize.prizeLabelSnapshot} (${Number(prize.payout).toLocaleString("th-TH")} บาท)`)
+        .map((prize) => `${prize.prizeLabelSnapshot} (${moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท)`)
         .join("; ");
       const suppressedPrizeText = item.winningPrizes
         .filter((prize) => !prize.isPaid)
-        .map((prize) => `${prize.prizeLabelSnapshot} (${Number(prize.payout).toLocaleString("th-TH")} บาท)`)
+        .map((prize) => `${prize.prizeLabelSnapshot} (${moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท)`)
         .join("; ");
       const winningRateText = item.winningPrizes
-        .map((prize) => `${prize.prizeLabelSnapshot} × ${Number(prize.payoutRateSnapshot).toLocaleString("th-TH", { maximumFractionDigits: 4 })}`)
+        .map((prize) => `${prize.prizeLabelSnapshot} × ${rateDecimal(prize.payoutRateSnapshot).toNumber().toLocaleString("th-TH", { maximumFractionDigits: 4 })}`)
         .join("; ");
       rows.push([
           lotteryLabel(draw.lotteryType),
@@ -119,19 +120,19 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
           item.prizeType.name,
           isLaoSetEntry ? "ตรวจ 8 รางวัล เลือกจ่ายรางวัลสูงสุด 1 รางวัลต่อรายการ" : MATCH_RULE_LABEL[item.prizeType.matchRule] ?? item.prizeType.matchRule,
           item.number,
-          item.packagePrice === null ? 0 : Number(item.packagePrice),
+          item.packagePrice === null ? 0 : moneyDecimal(item.packagePrice).toNumber(),
           item.quantity,
-          Number(item.stake),
+          moneyDecimal(item.stake).toNumber(),
           isLaoSetEntry
             ? winningRateText
               ? winningRateText
               : `ตามตาราง ${laoSetPackageLabel(item.packagePrice ?? item.stake) ?? ""} × ${item.quantity} ชุด`.trim()
-            : Number(item.payoutRateSnapshot),
+            : rateDecimal(item.payoutRateSnapshot).toNumber(),
           resultValue ?? "ยังไม่มีผล",
           resultValue === undefined ? "รอผล" : item.isWinner ? "ถูก" : "ไม่ถูก",
           paidPrizeText || "-",
           suppressedPrizeText || "-",
-          Number(item.payout),
+          moneyDecimal(item.payout).toNumber(),
         ]);
     }
   }

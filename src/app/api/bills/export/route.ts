@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { NextResponse } from "next/server";
 import { getActor } from "@/lib/auth/context";
 import { exportBetBills } from "@/lib/bills/service";
@@ -33,8 +34,8 @@ export async function GET(request: Request) {
       sort: filter.sort,
     });
     const period = filter.from || filter.to ? `${filter.from || "เริ่มต้น"}_ถึง_${filter.to || "ปัจจุบัน"}` : "ตามตัวกรอง";
-    const totalStake = bills.reduce((sum, bill) => sum + Number(bill.totalStake), 0);
-    const totalPayout = bills.reduce((sum, bill) => sum + Number(bill.totalPayout), 0);
+    const totalStake = bills.reduce((sum, bill) => sum + moneyDecimal(bill.totalStake).toNumber(), 0);
+    const totalPayout = bills.reduce((sum, bill) => sum + moneyDecimal(bill.totalPayout).toNumber(), 0);
     const exportInput: ReportExportInput = {
       filename: `bill-history_${filter.from || "all"}_${filter.to || filter.from || "all"}`,
       title: "ประวัติบิล",
@@ -62,7 +63,7 @@ export async function GET(request: Request) {
         visibleBillNumber(bill.drawSequence), publicSlipCode(bill.drawSequence, bill.parts) ?? "", bill.title, bill.agent.code, bill.agent.name,
         bill.parts.map((part) => lotteryLabel(part.draw.lotteryType)).join(" / "),
         bill.parts.map((part) => drawDateLabel(part.draw)).join(" / "),
-        bill.createdAt, bill._count.items, Number(bill.totalStake), Number(bill.totalPayout), BET_STATUS_LABEL[betStatusOf(bill)],
+        bill.createdAt, bill._count.items, moneyDecimal(bill.totalStake).toNumber(), moneyDecimal(bill.totalPayout).toNumber(), BET_STATUS_LABEL[betStatusOf(bill)],
       ]),
     };
     const output = createReportDownload(exportInput, params.get("format") === "xlsx" ? "xlsx" : "csv");

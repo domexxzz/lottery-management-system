@@ -6,7 +6,7 @@ import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/l
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
 import { drawDay } from "@/lib/draws/range";
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 /**
  * ข้อมูลหน้าภาพรวมของ Owner/Admin
@@ -205,7 +205,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     winnerCount: winnerKeys.size + unnamedWinners,
   };
 
-  const settledRateByAgentDraw = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, Number(row.commissionRateSnapshot)]));
+  const settledRateByAgentDraw = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, rateDecimal(row.commissionRateSnapshot).toNumber()]));
   const outcome = (rows: typeof winningGroups) => {
     let billCount = 0;
     let outcomeGross = 0;
@@ -263,7 +263,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const billsByDay = new Map<string, number>();
   for (const bill of windowBills) {
     const { key } = bangkokDay(bill.createdAt);
-    salesByDay.set(key, (salesByDay.get(key) ?? 0) + Number(bill.totalStake));
+    salesByDay.set(key, (salesByDay.get(key) ?? 0) + moneyDecimal(bill.totalStake).toNumber());
     billsByDay.set(key, (billsByDay.get(key) ?? 0) + 1);
   }
   const salesTrend = Array.from({ length: 7 }, (_, index) => {

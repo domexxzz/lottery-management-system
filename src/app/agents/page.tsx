@@ -1,3 +1,4 @@
+import { rateDecimal } from "@/lib/money";
 import { redirect } from "next/navigation";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
@@ -72,8 +73,8 @@ export default async function AgentsPage({ searchParams }: { searchParams: Promi
         code: agent.code,
         name: agent.name,
         status: agent.status,
-        commissionRate: Number(agent.commissionRate),
-        laoCommissionRate: Number(agent.laoCommissionRate),
+        commissionRate: rateDecimal(agent.commissionRate).toNumber(),
+        laoCommissionRate: rateDecimal(agent.laoCommissionRate).toNumber(),
         commissionRateUpdatedAt: agent.commissionRateUpdatedAt.toISOString(),
         promotion: {
           state: promotion.state,

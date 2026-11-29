@@ -153,6 +153,10 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
     const commission = number(commissionOf({ gross: moneyDecimal(bill.totalStake), payout: moneyDecimal(bill.totalPayout), commissionRatePercent: rateDecimal(rate) }));
     return {
       ...bill,
+      // ...bill พาคอลัมน์เงินดิบซึ่งเป็นสตางค์มาด้วย ต้องทับเป็นบาทที่นี่
+      // ไม่งั้นหน้าจอจะโชว์ยอดใหญ่เกินจริงร้อยเท่าโดยคอมไพเลอร์ไม่ฟ้อง
+      totalStake: number(moneyDecimal(bill.totalStake)),
+      totalPayout: number(moneyDecimal(bill.totalPayout)),
       commissionRate: number(rateDecimal(rate)),
       commission,
       prizes: bill.items.flatMap((item) => item.winningPrizes.length > 0

@@ -4,7 +4,7 @@ import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { verifyPassword } from "@/lib/auth/password";
 import { confirmBill, createDraftBill, replaceDraftItems } from "@/lib/bills/service";
 import { getOrganizationMapData } from "@/lib/agents/organization-map";
-import { toRateE4 } from "@/lib/money";
+import { moneyDecimal, rateDecimal, toRateE4 } from "@/lib/money";
 import {
   applyCommissionPromotion,
   clearCommissionPromotion,
@@ -44,8 +44,8 @@ describe("Owner จัดการบัญชี", () => {
     expect(user.mustChangePassword).toBe(false);
     expect(await verifyPassword(user.passwordHash, "ab")).toBe(true);
     const agent = await prisma.agent.findUniqueOrThrow({ where: { userId: user.id } });
-    expect(agent.commissionRate.toString()).toBe("30");
-    expect(agent.laoCommissionRate.toString()).toBe("28");
+    expect(rateDecimal(agent.commissionRate).toString()).toBe("30");
+    expect(rateDecimal(agent.laoCommissionRate).toString()).toBe("28");
   });
 
   test("Owner ตั้งรหัสผ่านใหม่ให้บัญชีอื่นได้ และใช้รหัสใหม่ได้ทันที", async () => {
@@ -93,16 +93,16 @@ describe("Owner จัดการบัญชี", () => {
     expect(updated.mustChangePassword).toBe(false);
     expect(await verifyPassword(updated.passwordHash, "new-password")).toBe(true);
     expect(updated.agent).toMatchObject({ code: "ZX9", name: "สาขาใหม่", status: "SUSPENDED" });
-    expect(updated.agent?.commissionRate.toString()).toBe("25.5");
-    expect(updated.agent?.laoCommissionRate.toString()).toBe("27.25");
+    expect(rateDecimal(updated.agent?.commissionRate).toString()).toBe("25.5");
+    expect(rateDecimal(updated.agent?.laoCommissionRate).toString()).toBe("27.25");
     expect(updated.agent?.commissionPromotionStartsOn?.toISOString().slice(0, 10)).toBe("2026-11-01");
     expect(updated.agent?.commissionPromotionEndsOn?.toISOString().slice(0, 10)).toBe("2026-12-01");
-    expect(updated.agent?.commissionPromotionThaiMinGross?.toString()).toBe("20000");
-    expect(updated.agent?.commissionPromotionLaoMinGross?.toString()).toBe("15000");
-    expect(updated.agent?.commissionPromotionThaiRate?.toString()).toBe("35");
-    expect(updated.agent?.commissionPromotionLaoRate?.toString()).toBe("30");
-    expect(updated.agent?.creditLimit?.toString()).toBe("5000");
-    expect(updated.agent?.perNumberLimit?.toString()).toBe("250");
+    expect(moneyDecimal(updated.agent?.commissionPromotionThaiMinGross).toString()).toBe("20000");
+    expect(moneyDecimal(updated.agent?.commissionPromotionLaoMinGross).toString()).toBe("15000");
+    expect(rateDecimal(updated.agent?.commissionPromotionThaiRate).toString()).toBe("35");
+    expect(rateDecimal(updated.agent?.commissionPromotionLaoRate).toString()).toBe("30");
+    expect(moneyDecimal(updated.agent?.creditLimit).toString()).toBe("5000");
+    expect(moneyDecimal(updated.agent?.perNumberLimit).toString()).toBe("250");
 
     const audit = await prisma.auditEvent.findFirstOrThrow({
       where: { organizationId: f.org.id, entityType: "User", entityId: user.id, action: "UPDATE" },
@@ -143,7 +143,7 @@ describe("Owner จัดการบัญชี", () => {
       commissionPromotionThaiRate: "35",
     });
     const thaiOnly = await prisma.agent.findUniqueOrThrow({ where: { userId: user.id } });
-    expect(thaiOnly.commissionPromotionThaiMinGross?.toString()).toBe("20000");
+    expect(moneyDecimal(thaiOnly.commissionPromotionThaiMinGross).toString()).toBe("20000");
     expect(thaiOnly.commissionPromotionLaoMinGross).toBeNull();
 
     await updateManagedUser(f.actors.OWNER, user.id, {

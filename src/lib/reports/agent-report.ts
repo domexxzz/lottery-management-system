@@ -3,7 +3,7 @@ import type { Actor } from "@/lib/auth/context";
 import { orgScope, requirePermission } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { ForbiddenError } from "@/lib/errors";
-import { ZERO, moneyDecimal, sumMoney } from "@/lib/money";
+import { ZERO, moneyDecimal, rateDecimal, sumMoney } from "@/lib/money";
 import { agentPromotionOf, promotionGroupOf, promotionStatus, promotionTargetFor } from "@/lib/agents/commission";
 import { drawCommission, settlementFactsOf, summarizeCommissionRates } from "@/lib/agents/commission-basis";
 import { listBetBills } from "@/lib/bills/service";
@@ -65,14 +65,16 @@ export type AgentPromotionProgress = {
   drawId: string;
   drawName: string;
   cutoffAt: Date;
-  /** รับทั้งค่าจากฐานข้อมูล (สตางค์) และค่าในหน่วยบาท */
-  gross: bigint | Prisma.Decimal;
+  /* DTO นี้เป็นหน่วยบาทล้วน แปลงที่จุดสร้างแล้ว
+     เคยประกาศเป็น bigint | Decimal ซึ่งผลักภาระแปลงไปให้ผู้เรียก
+     แล้ว baseRate หลุดเป็นสตางค์ออกหน้าจอโดยคอมไพเลอร์ไม่ฟ้อง */
+  gross: Prisma.Decimal;
   minGross: Prisma.Decimal;
   /** ยอดที่ยังขาดอีกถึงจะได้เรตโปรโมชั่น 0 = ถึงเป้าแล้ว */
   remaining: Prisma.Decimal;
   reached: boolean;
-  promotionRate: bigint | Prisma.Decimal;
-  baseRate: bigint | Prisma.Decimal;
+  promotionRate: Prisma.Decimal;
+  baseRate: Prisma.Decimal;
 };
 
 function parseStart(value?: string) {
@@ -432,8 +434,8 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
           minGross: target.minGross,
           remaining: remaining.isNegative() ? ZERO : remaining,
           reached: !moneyDecimal(gross).lessThan(target.minGross),
-          promotionRate: target.rate,
-          baseRate: draw.lotteryType === "THAI_GOVERNMENT" ? agent.commissionRate : agent.laoCommissionRate,
+          promotionRate: rateDecimal(target.rate),
+          baseRate: rateDecimal(draw.lotteryType === "THAI_GOVERNMENT" ? agent.commissionRate : agent.laoCommissionRate),
         }];
       }).sort((a, b) => a.cutoffAt.getTime() - b.cutoffAt.getTime())
     : [];

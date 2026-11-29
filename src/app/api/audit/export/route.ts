@@ -1,3 +1,4 @@
+import { moneyDecimal, rateDecimal } from "@/lib/money";
 import { NextResponse } from "next/server";
 import type { Prisma, ResultStatus } from "@prisma/client";
 import { getActor, orgScope, requirePermission } from "@/lib/auth/context";
@@ -113,7 +114,7 @@ export async function GET(request: Request) {
       summary: [
         { label: "จำนวนบิล", value: bills.length, type: "integer", unit: "บิล" },
         { label: "จำนวนรายการเลข", value: bills.reduce((sum, bill) => sum + bill.items.length, 0), type: "integer", unit: "รายการ" },
-        { label: "ยอดเดิมพันรวม", value: bills.reduce((sum, bill) => sum + Number(bill.totalStake), 0), type: "money", unit: "บาท" },
+        { label: "ยอดเดิมพันรวม", value: bills.reduce((sum, bill) => sum + moneyDecimal(bill.totalStake).toNumber(), 0), type: "money", unit: "บาท" },
       ],
       columns: [
         { header: "เลขบิล", width: 16 }, { header: "ลูกค้า", width: 24 }, { header: "งวด", width: 28 }, { header: "Agent", width: 12 },
@@ -124,7 +125,7 @@ export async function GET(request: Request) {
       rows: bills.flatMap((bill) => bill.items.map((item) => [
         visibleBillNumber(bill.drawSequence), bill.title, bill.draw.name, bill.agent.code, bill.createdBy.displayName,
         bill.createdAt, statusLabel(bill.status), item.prizeType.code, item.prizeType.name, item.number,
-        item.prizeType.digits, Number(item.stake), bill.status === "DRAFT" ? null : Number(item.payoutRateSnapshot),
+        item.prizeType.digits, moneyDecimal(item.stake).toNumber(), bill.status === "DRAFT" ? null : rateDecimal(item.payoutRateSnapshot).toNumber(),
       ])),
     };
     const output = createReportDownload(report, "xlsx");

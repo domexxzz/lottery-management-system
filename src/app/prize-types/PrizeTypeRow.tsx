@@ -1,5 +1,6 @@
 "use client";
 
+import { rateDecimal } from "@/lib/money";
 import { useActionState } from "react";
 import { AppDropdown } from "../AppDropdown";
 import { updatePrizeTypeAction, type ActionState } from "./actions";

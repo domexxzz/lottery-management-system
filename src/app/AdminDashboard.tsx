@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { DashboardHeading } from "./DashboardHeading";
@@ -87,7 +88,7 @@ export async function AdminDashboard({ actor, filters }: { actor: Actor; filters
     return { label, bills: 0, sales: 0, reviewed: 0 };
   });
   const dailyByLabel = new Map(daily.map((row) => [row.label, row]));
-  for (const bill of trendBills) { const row = dailyByLabel.get(dayFormat.format(bill.createdAt)); if (row) { row.bills += 1; row.sales += Number(bill.totalStake); } }
+  for (const bill of trendBills) { const row = dailyByLabel.get(dayFormat.format(bill.createdAt)); if (row) { row.bills += 1; row.sales += moneyDecimal(bill.totalStake).toNumber(); } }
   for (const review of trendReviews) { if (!review.verifiedAt) continue; const row = dailyByLabel.get(dayFormat.format(review.verifiedAt)); if (row) row.reviewed += 1; }
   const stepIndex = currentDraw ? DRAW_STEPS.indexOf(currentDraw.status as (typeof DRAW_STEPS)[number]) : -1;
   const drawAction = !currentDraw ? { label: "ดูรายการงวด", href: "/draws" }

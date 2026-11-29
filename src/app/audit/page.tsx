@@ -134,7 +134,7 @@ export default async function InspectionHistoryPage({
       if (!/^\d+$/.test(item.number) || item.number.length !== item.prizeType.digits) {
         problems.push(`${item.prizeType.name}: เลข ${item.number} ไม่ครบ ${item.prizeType.digits} หลัก`);
       }
-      if (Number(item.stake) <= 0) problems.push(`${item.prizeType.name}: ยอดเดิมพันไม่ถูกต้อง`);
+      if (moneyDecimal(item.stake).toNumber() <= 0) problems.push(`${item.prizeType.name}: ยอดเดิมพันไม่ถูกต้อง`);
       const key = `${item.prizeTypeId}:${item.number}`;
       if (seen.has(key)) problems.push(`${item.prizeType.name}: เลข ${item.number} ซ้ำในบิล`);
       seen.add(key);

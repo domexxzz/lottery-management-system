@@ -1,4 +1,4 @@
-import { moneyDecimal } from "@/lib/money";
+import { moneyDecimal, moneyText, toSatang } from "@/lib/money";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/db";
@@ -17,9 +17,11 @@ function auditValue(payment: {
   id: string;
   agentId: string;
   periodMonth: Date;
-  thaiCommissionSnapshot: unknown;
-  laoCommissionSnapshot: unknown;
-  totalCommissionSnapshot: unknown;
+  /* สามคอลัมน์นี้เป็นจำนวนเต็มสตางค์ ประกาศชนิดให้ชัดเพื่อให้คอมไพเลอร์
+     จับได้ถ้ามีใครอ่านตรง ๆ แทนที่จะผ่าน moneyText */
+  thaiCommissionSnapshot: bigint;
+  laoCommissionSnapshot: bigint;
+  totalCommissionSnapshot: bigint;
   settlementCountSnapshot: number;
   paidAt: Date;
   paidById: string | null;
@@ -31,9 +33,9 @@ function auditValue(payment: {
     id: payment.id,
     agentId: payment.agentId,
     month: payment.periodMonth.toISOString().slice(0, 7),
-    thaiCommission: number(payment.thaiCommissionSnapshot).toFixed(2),
-    laoCommission: number(payment.laoCommissionSnapshot).toFixed(2),
-    totalCommission: number(payment.totalCommissionSnapshot).toFixed(2),
+    thaiCommission: moneyText(payment.thaiCommissionSnapshot),
+    laoCommission: moneyText(payment.laoCommissionSnapshot),
+    totalCommission: moneyText(payment.totalCommissionSnapshot),
     settlementCount: payment.settlementCountSnapshot,
     paidAt: payment.paidAt.toISOString(),
     paidById: payment.paidById,
@@ -76,7 +78,8 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         ? tx.settlement.aggregate({ where: { organizationId: actor.organizationId, agentId: agent.id, drawId: { in: laoIds } }, _sum: { commission: true } })
         : Promise.resolve({ _sum: { commission: null } }),
     ]);
-    const totalCommission = Math.round(number(moneyDecimal(overall._sum.commission)) * 100) / 100;
+    // ปัดสองตำแหน่งแล้วเก็บเป็นสตางค์ คอลัมน์ปลายทางเป็นจำนวนเต็ม
+    const totalCommission = toSatang(moneyDecimal(overall._sum.commission).toDecimalPlaces(2));
     if (overall._count._all === 0) throw new ValidationError("Agent คนนี้ยังไม่มี Settlement ที่คำนวณแล้วในเดือนที่เลือก");
 
     const key = { organizationId_agentId_periodMonth: { organizationId: actor.organizationId, agentId: agent.id, periodMonth } };
@@ -88,8 +91,8 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         organizationId: actor.organizationId,
         agentId: agent.id,
         periodMonth,
-        thaiCommissionSnapshot: number(moneyDecimal(thai._sum.commission)),
-        laoCommissionSnapshot: number(moneyDecimal(lao._sum.commission)),
+        thaiCommissionSnapshot: toSatang(moneyDecimal(thai._sum.commission)),
+        laoCommissionSnapshot: toSatang(moneyDecimal(lao._sum.commission)),
         totalCommissionSnapshot: totalCommission,
         settlementCountSnapshot: overall._count._all,
         paidAt: now,
@@ -97,8 +100,8 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
         note,
       },
       update: {
-        thaiCommissionSnapshot: number(moneyDecimal(thai._sum.commission)),
-        laoCommissionSnapshot: number(moneyDecimal(lao._sum.commission)),
+        thaiCommissionSnapshot: toSatang(moneyDecimal(thai._sum.commission)),
+        laoCommissionSnapshot: toSatang(moneyDecimal(lao._sum.commission)),
         totalCommissionSnapshot: totalCommission,
         settlementCountSnapshot: overall._count._all,
         paidAt: now,

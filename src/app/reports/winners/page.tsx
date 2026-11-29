@@ -86,8 +86,8 @@ export default async function WinningBillsPage({ searchParams }: { searchParams:
               </header>
               <div className="winner-draw-line"><span>{bill.draw.name} · งวด {drawDateLabel(bill.draw)}</span><time>{DATE_TIME.format(bill.createdAt)}</time></div>
               <div className="winner-finance-row">
-                <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(Number(bill.totalStake))}</strong></div>
-                <div><small>จ่ายรางวัล</small><strong className="is-payout">{MONEY.format(Number(bill.totalPayout))}</strong></div>
+                <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(bill.totalStake)}</strong></div>
+                <div><small>จ่ายรางวัล</small><strong className="is-payout">{MONEY.format(bill.totalPayout)}</strong></div>
                 <div><small>ค่าคอม ({bill.commissionRate.toLocaleString("th-TH", { maximumFractionDigits: 4 })}%)</small><strong>{MONEY.format(bill.commission)}</strong></div>
               </div>
               <section className="winner-prize-list" aria-label="เลขและประเภทรางวัลที่ถูก">

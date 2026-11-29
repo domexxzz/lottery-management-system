@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
 import {
   BET_STATUS_LABEL,
@@ -132,8 +133,8 @@ export async function AgentBillBoard({
   });
   const { bills, counts, page, pageCount, pageSize, total, totals, sequence } = result;
 
-  const stake = Number(totals.stake);
-  const payout = Number(totals.payout);
+  const stake = moneyDecimal(totals.stake).toNumber();
+  const payout = moneyDecimal(totals.payout).toNumber();
   const decided = counts.ALL + counts.CANCELLED;
   const share = (value: number) => (decided > 0 ? (value / decided) * 100 : 0);
   const wonShare = share(counts.WON);
@@ -353,7 +354,7 @@ export async function AgentBillBoard({
                 const statusLabel = bill.cancelReason === "ลบบิลก่อนปิดรับ" && betStatus === "CANCELLED"
                   ? "ลบแล้ว"
                   : betStatus === "WON" && hasPendingPart ? "ถูกรางวัล · บางประเภทยังรอผล" : BET_STATUS_LABEL[betStatus];
-                const payout = Number(bill.totalPayout);
+                const payout = moneyDecimal(bill.totalPayout).toNumber();
                 return (
                   <li key={bill.id} className="slip-history-card">
                     <header className="slip-card-head">
@@ -378,7 +379,7 @@ export async function AgentBillBoard({
                       ) : (
                         <div className="slip-card-draw"><LotteryFlag lotteryType={bill.draw.lotteryType} /><span><small>{bill.draw.lotteryType === "THAI_GOVERNMENT" ? "งวด" : lotteryLabel(bill.draw.lotteryType)}</small><strong>{drawDateLabel(bill.draw)}</strong></span></div>
                       )}
-                      <div><small>ยอดเดิมพัน</small><strong>{baht(Number(bill.totalStake))} บาท</strong></div>
+                      <div><small>ยอดเดิมพัน</small><strong>{baht(moneyDecimal(bill.totalStake).toNumber())} บาท</strong></div>
                       <div><small>จำนวนเลข</small><strong>{bill._count.items.toLocaleString("th-TH")} รายการ</strong></div>
                       <div><small>เงินรางวัล</small><strong className={payout > 0 ? "is-won" : undefined}>{payout > 0 ? `${baht(payout)} บาท` : "—"}</strong></div>
                     </div>

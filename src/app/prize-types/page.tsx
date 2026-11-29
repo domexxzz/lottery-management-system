@@ -118,8 +118,8 @@ export default async function PrizeTypesPage({
                     digits: p.digits,
                     resultDigits: p.resultDigits?.toString() ?? "",
                     matchRule: p.matchRule,
-                    payoutRate: compactRate(p.payoutRate),
-                    maxStakePerItem: p.maxStakePerItem ? compactRate(p.maxStakePerItem) : "",
+                    payoutRate: compactRate(rateDecimal(p.payoutRate)),
+                    maxStakePerItem: p.maxStakePerItem ? compactRate(moneyDecimal(p.maxStakePerItem)) : "",
                     isActive: p.isActive,
                     usedInItems: p._count.billItems,
                   }}
@@ -174,17 +174,17 @@ export default async function PrizeTypesPage({
                 code: prizeType.code,
                 name: prizeType.name,
                 digits: prizeType.digits,
-                payoutRate: compactRate(prizeType.payoutRate),
+                payoutRate: compactRate(rateDecimal(prizeType.payoutRate)),
               }))}
               rows={restrictionRows.map((row) => ({
                 id: row.id,
                 number: row.number,
                 kind: row.kind,
-                payoutRate: row.payoutRate ? compactRate(row.payoutRate) : null,
+                payoutRate: row.payoutRate ? compactRate(rateDecimal(row.payoutRate)) : null,
                 prizeTypeName: row.prizeType.name,
-                normalRate: compactRate(row.prizeType.payoutRate),
+                normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
               }))}
-              numberCap={selectedDraw.numberCap ? String(Number(selectedDraw.numberCap)) : ""}
+              numberCap={selectedDraw.numberCap ? String(moneyDecimal(selectedDraw.numberCap).toNumber()) : ""}
               capLabel={capLabel(moneyDecimalOrNull(selectedDraw.numberCap))}
               fullNumbers={fullNumberRows.map((row) => ({
                 key: `${row.prizeTypeId}:${row.number}`,

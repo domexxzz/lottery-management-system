@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -190,7 +191,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     LIMIT ${TOP_LIMIT + 1}
   `;
 
-  const totalStake = Number(totals[0]?.stake ?? 0);
+  const totalStake = Number(totals[0]?.stake);
 
   const topRow = rows[0];
   return {

@@ -1,3 +1,4 @@
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { Prisma } from "@prisma/client";
@@ -71,7 +72,7 @@ function NetChart({ trend, selectedId }: { trend: DrawMoney[]; selectedId: strin
   const height = mixed ? 244 : 230;
   const top = 26;
   const bottom = mixed ? 48 : 34;
-  const values = trend.map((row) => (row.settled ? Number(row.net) : 0));
+  const values = trend.map((row) => (row.settled ? moneyDecimal(row.net).toNumber() : 0));
   const max = Math.max(...values.map((value) => Math.abs(value)), 1);
   const hasNegative = values.some((value) => value < 0);
   const hasPositive = values.some((value) => value > 0) || !hasNegative;
@@ -121,7 +122,7 @@ const PROGRESS_INDEX: Record<string, number> = { OPEN: 0, LOCKED: 1, RESULT_PEND
  */
 function TrendList({ trend, selectedId, mode }: { trend: DrawMoney[]; selectedId: string; mode: "net" | "sales" }) {
   const rows = [...trend].reverse().slice(0, 6);
-  const value = (row: DrawMoney) => (mode === "net" ? (row.settled ? Number(row.net) : null) : Number(row.gross));
+  const value = (row: DrawMoney) => (mode === "net" ? (row.settled ? moneyDecimal(row.net).toNumber() : null) : moneyDecimal(row.gross).toNumber());
   const max = Math.max(...rows.map((row) => Math.abs(value(row) ?? 0)), 1);
   return (
     <ol className="or-trend-list" aria-label={mode === "net" ? "กำไร/ขาดทุน 6 งวดล่าสุด" : "ยอดขาย 6 งวดล่าสุด"}>
@@ -165,7 +166,7 @@ function SalesChart({ trend, selectedId }: { trend: DrawMoney[]; selectedId: str
   const top = 26;
   const bottom = mixed ? 48 : 34;
   const plot = height - top - bottom;
-  const max = Math.max(...trend.map((row) => Number(row.gross)), 1);
+  const max = Math.max(...trend.map((row) => moneyDecimal(row.gross).toNumber()), 1);
   // งวดน้อยแท่งจะไม่กว้างเต็มการ์ด จำกัดความกว้างช่องไว้ให้ดูเป็นกราฟ
   const slot = Math.min(width / Math.max(trend.length, 1), 120);
   const offset = (width - slot * trend.length) / 2;
@@ -174,7 +175,7 @@ function SalesChart({ trend, selectedId }: { trend: DrawMoney[]; selectedId: str
     <svg className="or-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="กราฟยอดขายรายงวดที่ยังรอผล">
       <line x1="0" x2={width} y1={top + plot} y2={top + plot} className="or-chart-zero" />
       {trend.map((row, index) => {
-        const value = Number(row.gross);
+        const value = moneyDecimal(row.gross).toNumber();
         const barHeight = Math.max(value / max * plot, value > 0 ? 3 : 0);
         const x = offset + slot * index + (slot - barWidth) / 2;
         const y = top + plot - barHeight;
@@ -370,9 +371,9 @@ function AllDrawsResult({ all }: { all: AllDrawsMoney }) {
           </p>
           <ProfitReceipt
             gross={Number(all.settledGross)}
-            payout={Number(all.payout)}
-            commission={Number(all.commission)}
-            profit={Number(all.net)}
+            payout={moneyDecimal(all.payout).toNumber()}
+            commission={moneyDecimal(all.commission).toNumber()}
+            profit={moneyDecimal(all.net).toNumber()}
             grossLabel="ยอดขาย (คำนวณแล้ว)"
             grossTerm="settledGross"
           />

@@ -1,5 +1,6 @@
 "use client";
 
+import { rateDecimal } from "@/lib/money";
 import { useActionState, useMemo, useState } from "react";
 import { DatePicker } from "@/components/calendar";
 import { PROMOTION_STATE_LABEL, type PromotionState } from "@/lib/agents/commission";

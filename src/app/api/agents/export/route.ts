@@ -1,3 +1,4 @@
+import { rateDecimal } from "@/lib/money";
 import { NextResponse } from "next/server";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { requirePermission } from "@/lib/auth/context";
@@ -94,7 +95,7 @@ export async function GET(request: Request) {
         { label: "ยอดสุทธิรวม", value: rows.reduce((sum, row) => sum + row.net, 0), type: "money", unit: "บาท" },
       ],
       columns: AGENT_OVERVIEW_EXPORT_COLUMNS,
-      rows: rows.map((row) => [row.code, row.name, row.status, Number(row.commissionRate) / 100, Number(row.laoCommissionRate) / 100, row.customerCount, row.billCount, row.sales, row.payout, row.thaiCommission, row.laoCommission, row.commission, row.net, row.promotionDraws, row.promotionRates]),
+      rows: rows.map((row) => [row.code, row.name, row.status, rateDecimal(row.commissionRate).toNumber() / 100, rateDecimal(row.laoCommissionRate).toNumber() / 100, row.customerCount, row.billCount, row.sales, row.payout, row.thaiCommission, row.laoCommission, row.commission, row.net, row.promotionDraws, row.promotionRates]),
     };
     const output = createReportDownload(report, params.get("format") === "xlsx" ? "xlsx" : "csv");
     return new NextResponse(output.body, { headers: output.headers });

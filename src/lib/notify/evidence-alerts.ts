@@ -1,3 +1,4 @@
+import { moneyText } from "@/lib/money";
 import type { AttachmentType } from "@prisma/client";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { writeAudit } from "@/lib/audit";
@@ -72,7 +73,8 @@ type PendingRow = {
   bill: {
     id: string;
     drawSequence: number | null;
-    totalStake: unknown;
+    /** จำนวนเต็มสตางค์ ประกาศชนิดให้ชัดเพื่อให้คอมไพเลอร์จับการอ่านตรง ๆ ได้ */
+    totalStake: bigint;
     agent: { code: string };
     draw: { name: string };
   };
@@ -143,7 +145,7 @@ function buildCaption(
   photoReadable: boolean,
 ): string {
   const first = rows[0]!;
-  const stake = Number(first.bill.totalStake ?? 0).toFixed(2);
+  const stake = moneyText(first.bill.totalStake);
   const hidden = rows.filter((row) => row !== shown);
 
   const lines = [

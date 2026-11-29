@@ -1,5 +1,6 @@
 "use client";
 
+import { moneyDecimal } from "@/lib/money";
 /* eslint-disable @next/next/no-img-element -- private signed previews require the authenticated redirect route */
 
 import { useMemo, useState } from "react";
