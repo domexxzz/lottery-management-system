@@ -223,48 +223,66 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     winnerCount: winnerKeys.size + unnamedWinners,
   };
 
-  const settledRateByAgentDraw = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, Number(row.commissionRateSnapshot)]));
-  const outcome = (rows: typeof winningGroups) => {
-    let billCount = 0;
-    let outcomeGross = 0;
-    let outcomePayout = 0;
-    let outcomeCommission = 0;
+  /*
+   * แยกยอดของบิลที่ปิดบัญชีแล้วเป็นบิลถูกรางวัลกับไม่ถูก
+   *
+   * ค่าคอมของแต่ละ Agent × งวดคือยอดที่ Settlement บันทึก (งวดที่ยังไม่คำนวณใช้ค่าประมาณที่
+   * ปัดครั้งเดียว) ส่วนของบิลถูกรางวัลปัดของตัวเอง ส่วนของบิลไม่ถูกได้ส่วนที่เหลือ สองส่วนรวมกัน
+   * จึงเท่ากับ Settlement ทุกสตางค์ เดิมรวมทศนิยมแบบ float แยกสองกลุ่มแล้วปัดแต่ละกลุ่ม ผลรวม
+   * จึงต่างจาก Settlement ได้หนึ่งสตางค์
+   *
+   * เรตของงวดที่ยังไม่ปิดคิดเกณฑ์โปรโมชั่นจากยอดรวมของ Agent ในงวดนั้น ไม่ใช่ยอดของแค่บิล
+   * ถูกรางวัลหรือแค่บิลไม่ถูก เพราะโปรโมชั่นตัดสินจากยอดขายทั้งงวด
+   */
+  const settledRate = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, row.commissionRateSnapshot]));
+  type OutcomePart = { billCount: number; gross: Prisma.Decimal; payout: Prisma.Decimal; commission: Prisma.Decimal };
+  const emptyPart = (): OutcomePart => ({ billCount: 0, gross: new Prisma.Decimal(0), payout: new Prisma.Decimal(0), commission: new Prisma.Decimal(0) });
+  const pairs = new Map<string, { agentId: string; drawId: string; win: OutcomePart; lose: OutcomePart }>();
+  const collect = (rows: typeof winningGroups, side: "win" | "lose") => {
     for (const row of rows) {
-      const rowGross = num(row._sum.totalStake);
-      /*
-       * งวดที่ปิดบัญชีแล้วใช้เรตที่บันทึกไว้ งวดที่ยังไม่ปิดคิดโปรโมชั่นให้ด้วย
-       *
-       * เดิมงวดที่ยังไม่ปิดใช้เรตปกติเสมอ ภาพรวมหน้าแรกจึงต่ำกว่าที่ต้องจ่ายจริง
-       * ทุกครั้งที่มี Agent ทำยอดถึงเกณฑ์ในงวดที่ยังไม่ออกผล
-       */
-      const rate = settledRateByAgentDraw.get(`${row.agentId}:${row.drawId}`)
-        ?? rateOf(row.agentId, row.drawId, rowGross);
-      billCount += row._count._all;
-      outcomeGross += rowGross;
-      outcomePayout += num(row._sum.totalPayout);
-      outcomeCommission += rowGross * rate / 100;
+      const key = `${row.agentId}:${row.drawId}`;
+      const pair = pairs.get(key) ?? { agentId: row.agentId, drawId: row.drawId, win: emptyPart(), lose: emptyPart() };
+      pair[side].billCount += row._count._all;
+      pair[side].gross = pair[side].gross.plus(row._sum.totalStake ?? 0);
+      pair[side].payout = pair[side].payout.plus(row._sum.totalPayout ?? 0);
+      pairs.set(key, pair);
     }
-    const roundedCommission = Math.round(outcomeCommission * 100) / 100;
-    return {
-      billCount,
-      gross: outcomeGross,
-      payout: outcomePayout,
-      commission: roundedCommission,
-      net: outcomeGross - outcomePayout - roundedCommission,
-    };
   };
-  const winning = outcome(winningGroups);
-  const losing = outcome(losingGroups);
+  collect(winningGroups, "win");
+  collect(losingGroups, "lose");
+  const winningPart = emptyPart();
+  const losingPart = emptyPart();
+  for (const [key, pair] of pairs) {
+    const totalGross = pair.win.gross.plus(pair.lose.gross);
+    const rate = settledRate.get(key) ?? new Prisma.Decimal(rateOf(pair.agentId, pair.drawId, totalGross.toNumber()));
+    const commissionFor = (gross: Prisma.Decimal, payout: Prisma.Decimal) => commissionOf({ gross, payout, commissionRatePercent: rate });
+    const total = settledCommission.get(key) ?? commissionFor(totalGross, pair.win.payout.plus(pair.lose.payout));
+    const winCommission = commissionFor(pair.win.gross, pair.win.payout);
+    for (const [target, part, commission] of [[winningPart, pair.win, winCommission], [losingPart, pair.lose, total.minus(winCommission)]] as const) {
+      target.billCount += part.billCount;
+      target.gross = target.gross.plus(part.gross);
+      target.payout = target.payout.plus(part.payout);
+      target.commission = target.commission.plus(commission);
+    }
+  }
+  const shown = (part: OutcomePart) => ({
+    billCount: part.billCount,
+    gross: num(part.gross),
+    payout: num(part.payout),
+    commission: num(part.commission),
+    net: num(part.gross.minus(part.payout).minus(part.commission)),
+  });
+  const winning = shown(winningPart);
+  const losing = shown(losingPart);
   const businessBreakdown = {
     winning,
     losing,
-    settled: {
-      billCount: winning.billCount + losing.billCount,
-      gross: winning.gross + losing.gross,
-      payout: winning.payout + losing.payout,
-      commission: winning.commission + losing.commission,
-      net: winning.net + losing.net,
-    },
+    settled: shown({
+      billCount: winningPart.billCount + losingPart.billCount,
+      gross: winningPart.gross.plus(losingPart.gross),
+      payout: winningPart.payout.plus(losingPart.payout),
+      commission: winningPart.commission.plus(losingPart.commission),
+    }),
     pendingBillCount: Math.max(0, summary.billCount - winning.billCount - losing.billCount),
   };
 
