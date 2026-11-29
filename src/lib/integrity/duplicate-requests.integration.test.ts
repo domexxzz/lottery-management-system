@@ -629,7 +629,8 @@ describe("calculateSettlement", () => {
       ignoreColumns: {
         settlements: ["calculatedAt"],
         bills: ["updatedAt"],
-        draws: ["updatedAt"],
+        // writeToken ของงวดเปลี่ยนทุกครั้งที่จองงวดใน batch (Phase 3) เป็นกลไก ไม่ใช่ข้อมูลที่เปลี่ยน
+        draws: ["updatedAt", "writeToken"],
         bill_item_winning_prizes: ["id", "createdAt", "updatedAt"],
       },
     };

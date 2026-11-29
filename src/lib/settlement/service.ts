@@ -1,5 +1,17 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import {
+  auditStatement,
+  BatchGuardError,
+  chunked,
+  execute,
+  guard,
+  guardClaimed,
+  newToken,
+  runBatch,
+  table,
+  type BatchStatement,
+} from "@/lib/batch";
 import { writeAudit, type TxClient } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError } from "@/lib/errors";
@@ -35,6 +47,7 @@ async function approvedResults(tx: TxClient, drawId: string) {
     where: { drawId, status: "APPROVED" },
     orderBy: { version: "desc" },
     select: {
+      id: true,
       prizeTypeId: true,
       value: true,
       values: true,
@@ -50,7 +63,8 @@ async function approvedResults(tx: TxClient, drawId: string) {
     if (!byPrizeType.has(row.prizeTypeId)) byPrizeType.set(row.prizeTypeId, values);
     if (!byPrizeCode.has(row.prizeType.code)) byPrizeCode.set(row.prizeType.code, values);
   }
-  return { byPrizeType, byPrizeCode };
+  // id ของผลที่อนุมัติทั้งหมดที่ใช้คำนวณ batch ตรวจว่ายังเป็นชุดเดิม ณ ตอนเขียน
+  return { byPrizeType, byPrizeCode, ids: rows.map((row) => row.id) };
 }
 
 export type SettlementPreview = {
@@ -355,102 +369,93 @@ function groupByAmount<T>(rows: T[], idOf: (row: T) => string, amountOf: (row: T
  * รันซ้ำได้ — ใช้ upsert และเขียนทับผลเดิม ตัวเลขที่ได้จะเท่าเดิมเสมอ
  * ตราบใดที่บิลและผลรางวัลไม่เปลี่ยน
  */
-async function calculateSettlementInTx(
-  tx: Prisma.TransactionClient,
-  actor: Actor,
-  drawId: string,
-): Promise<SettlementPreview[]> {
-  {
-    const draw = await tx.draw.findFirst({
-      where: { id: drawId, ...orgScope(actor) },
-      select: { id: true, organizationId: true, lotteryType: true, status: true, name: true, drawDate: true, cutoffAt: true },
-    });
-    if (!draw) throw new NotFoundError("ไม่พบรอบ");
-    if (draw.status === "CLOSED") {
-      throw new ConflictError("รอบนี้ปิดบัญชีแล้ว คำนวณใหม่ไม่ได้");
-    }
-    if (draw.status === "OPEN") {
-      throw new ConflictError("ต้องปิดรับรอบก่อนจึงจะคำนวณได้");
-    }
+/** อ่านและคำนวณ Settlement ของงวดหนึ่ง ยังไม่เขียนอะไร */
+async function planSettlement(actor: Actor, drawId: string) {
+  const draw = await prisma.draw.findFirst({
+    where: { id: drawId, ...orgScope(actor) },
+    select: { id: true, organizationId: true, lotteryType: true, status: true, name: true, drawDate: true, cutoffAt: true, writeToken: true },
+  });
+  if (!draw) throw new NotFoundError("ไม่พบรอบ");
+  if (draw.status === "CLOSED") {
+    throw new ConflictError("รอบนี้ปิดบัญชีแล้ว คำนวณใหม่ไม่ได้");
+  }
+  if (draw.status === "OPEN") {
+    throw new ConflictError("ต้องปิดรับรอบก่อนจึงจะคำนวณได้");
+  }
 
-    const results = await approvedResults(tx, draw.id);
-    if (results.byPrizeType.size === 0) {
-      throw new ConflictError("ยังไม่มีผลรางวัลที่อนุมัติแล้วในรอบนี้");
-    }
+  const results = await approvedResults(prisma, draw.id);
+  if (results.byPrizeType.size === 0) {
+    throw new ConflictError("ยังไม่มีผลรางวัลที่อนุมัติแล้วในรอบนี้");
+  }
 
-    // โหลดบิลครั้งเดียว ตัดสินผลครั้งเดียว แล้วเขียนแบบเป็นชุด
-    // เดิมโหลดบิลสองรอบ และ UPDATE ทีละรายการทีละบิลภายใน transaction
-    // ซึ่งเป็นหลักร้อยถึงหลักพันคำสั่งต่องวด และเสี่ยงชน timeout ของ transaction เมื่อข้อมูลโต
-    const bills = await loadSettlementBills(tx, draw.id);
-    const laoSetRules = draw.lotteryType === "LAO_SET" ? await loadLaoSetPayoutRules(tx, draw.organizationId) : null;
-    const { previews, winningItems, winningPrizeRows, billPayouts } = evaluateSettlement(
-      bills,
-      results,
-      laoSetRules,
-      draw.lotteryType,
-      resolveDrawDay(draw),
-    );
-    const billIds = bills.map((bill) => bill.id);
+  // โหลดบิลครั้งเดียว ตัดสินผลครั้งเดียว แล้วเขียนแบบเป็นชุด
+  const bills = await loadSettlementBills(prisma, draw.id);
+  const laoSetRules = draw.lotteryType === "LAO_SET" ? await loadLaoSetPayoutRules(prisma, draw.organizationId) : null;
+  const evaluated = evaluateSettlement(bills, results, laoSetRules, draw.lotteryType, resolveDrawDay(draw));
+  return { draw, resultIds: results.ids, billCount: bills.length, ...evaluated };
+}
 
-    if (billIds.length > 0) {
-      // ล้างผลเดิมของทุกรายการก่อน แล้วค่อยเขียนเฉพาะรายการที่ถูกรางวัล
-      await tx.billItem.updateMany({ where: { billId: { in: billIds } }, data: { isWinner: false, payout: toSatang(ZERO)} });
-      // ล้างและสร้าง payout ledger ของงวดใหม่ภายใน transaction เดียวกัน
-      // unique(billItemId, prizeKey) ป้องกันรายการซ้ำ และการคำนวณซ้ำให้ผลชุดเดิมเสมอ
-      await tx.billItemWinningPrize.deleteMany({ where: { billItem: { billId: { in: billIds } } } });
-      if (winningPrizeRows.length > 0) await tx.billItemWinningPrize.createMany({
-        // ledger เก็บเป็นหน่วยฐานข้อมูล แปลงที่จุดเขียนจุดเดียว
-        data: winningPrizeRows.map((row) => ({
-          ...row,
-          payoutRateSnapshot: toRateE4(row.payoutRateSnapshot),
-          payout: toSatang(row.payout),
-        })),
-      });
-      for (const group of groupByAmount(winningItems, (row) => row.itemId, (row) => row.payout)) {
-        await tx.billItem.updateMany({ where: { id: { in: group.ids } }, data: { isWinner: true, payout: toSatang(group.amount)} });
-      }
-
-      await tx.bill.updateMany({ where: { id: { in: billIds } }, data: { status: "SETTLED", totalPayout: toSatang(ZERO)} });
-      for (const group of groupByAmount([...billPayouts.entries()], ([billId]) => billId, ([, amount]) => amount)) {
-        await tx.bill.updateMany({ where: { id: { in: group.ids } }, data: { totalPayout: toSatang(group.amount)} });
-      }
-    }
-
-    for (const preview of previews) {
-      await tx.settlement.upsert({
-        where: { drawId_agentId: { drawId: draw.id, agentId: preview.agentId } },
-        create: {
-          organizationId: actor.organizationId,
-          drawId: draw.id,
-          agentId: preview.agentId,
-          gross: toSatang(preview.gross),
-          payout: toSatang(preview.payout),
-          commission: toSatang(preview.commission),
-          net: toSatang(preview.net),
-          commissionRateSnapshot: toRateE4(preview.commissionRateSnapshot),
-          commissionBaseRateSnapshot: toRateE4(preview.commissionBaseRateSnapshot),
-          commissionPromotionApplied: preview.commissionPromotionApplied,
-          status: "DRAFT",
-        },
-        update: {
-          gross: toSatang(preview.gross),
-          payout: toSatang(preview.payout),
-          commission: toSatang(preview.commission),
-          net: toSatang(preview.net),
-          commissionRateSnapshot: toRateE4(preview.commissionRateSnapshot),
-          commissionBaseRateSnapshot: toRateE4(preview.commissionBaseRateSnapshot),
-          commissionPromotionApplied: preview.commissionPromotionApplied,
-          status: "DRAFT",
-          calculatedAt: new Date(),
-          reconciledById: null,
-          reconciledAt: null,
-        },
-      });
-    }
-
-    await tx.draw.update({ where: { id: draw.id }, data: { status: "SETTLED" } });
-
-    await writeAudit(tx, {
+/**
+ * คำสั่งเขียน Settlement ของงวดหนึ่ง ทุกคำสั่งอยู่ใน batch เดียวกับงวดอื่นในคู่ (ถ้ามี)
+ *
+ * จองงวดด้วยสถานะ + โทเคนที่อ่านมา และตรวจว่าผลที่อนุมัติและชุดบิลยังเป็นชุดที่ใช้คำนวณ ถ้ามีการแก้ผล
+ * คำนวณซ้ำ หรือปิดบัญชีพร้อมกัน การจองไม่สำเร็จ ทั้ง batch ย้อน ไม่มีงวดที่คำนวณด้วยผลเก่าค้างไว้
+ * บิลแก้ไม่ได้อยู่แล้วเมื่องวดมีผลรางวัล (assertBillMutationAllowed) จำนวนบิลจึงพอเป็นตัวตรวจ
+ */
+function settlementStatements(actor: Actor, plan: Awaited<ReturnType<typeof planSettlement>>, now: Date): BatchStatement[] {
+  const { draw, previews, winningItems, winningPrizeRows, billPayouts, resultIds } = plan;
+  const token = newToken();
+  const countedBills = Prisma.sql`SELECT b."id" FROM ${table("bills")} b WHERE b."drawId" = ${draw.id} AND b."status" IN ('LOCKED', 'SETTLED')`;
+  return [
+    execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "status" = 'SETTLED', "writeToken" = ${token}, "updatedAt" = ${now}
+       WHERE "id" = ${draw.id}
+         AND "status" = ${Prisma.raw(`'${draw.status}'`)}
+         AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}
+         AND (SELECT COUNT(*) FROM ${table("results")} r WHERE r."drawId" = ${draw.id} AND r."status" = 'APPROVED') = ${resultIds.length}
+         AND NOT EXISTS (SELECT 1 FROM ${table("results")} r WHERE r."drawId" = ${draw.id} AND r."status" = 'APPROVED'
+                          AND r."id" NOT IN (${Prisma.join(resultIds)}))
+         AND (SELECT COUNT(*) FROM ${table("bills")} b WHERE b."drawId" = ${draw.id} AND b."status" IN ('LOCKED', 'SETTLED')) = ${plan.billCount}`),
+    guardClaimed("draws", draw.id, token),
+    // ล้างผลเดิมของทุกรายการก่อน แล้วค่อยเขียนเฉพาะรายการที่ถูกรางวัล
+    execute(Prisma.sql`UPDATE ${table("bill_items")} SET "isWinner" = FALSE, "payout" = 0 WHERE "billId" IN (${countedBills})`),
+    // ledger ของงวดเขียนใหม่ทั้งชุด unique(billItemId, prizeKey) กันรายการซ้ำ คำนวณซ้ำได้ผลชุดเดิม
+    execute(Prisma.sql`
+      DELETE FROM ${table("bill_item_winning_prizes")}
+       WHERE "billItemId" IN (SELECT i."id" FROM ${table("bill_items")} i WHERE i."billId" IN (${countedBills}))`),
+    ...chunked(winningPrizeRows, 12, (rows) => execute(Prisma.sql`
+      INSERT INTO ${table("bill_item_winning_prizes")}
+        ("id", "organizationId", "billItemId", "prizeTypeId", "prizeKey", "prizeLabelSnapshot", "payoutRateSnapshot", "payout", "resultValue", "isPaid", "createdAt", "updatedAt")
+      VALUES ${Prisma.join(rows.map((row) => Prisma.sql`(
+        ${newToken()}, ${row.organizationId}, ${row.billItemId}, ${row.prizeTypeId}, ${row.prizeKey}, ${row.prizeLabelSnapshot},
+        CAST(${toRateE4(row.payoutRateSnapshot)} AS BIGINT), CAST(${toSatang(row.payout)} AS BIGINT), ${row.resultValue}, ${row.isPaid}, ${now}, ${now})`), ", ")}`)),
+    ...chunked(winningItems, 2, (rows) => execute(Prisma.sql`
+      WITH v (id, payout) AS (VALUES ${Prisma.join(rows.map((row) => Prisma.sql`(${row.itemId}, CAST(${toSatang(row.payout)} AS BIGINT))`), ", ")})
+      UPDATE ${table("bill_items")} AS bi SET "isWinner" = TRUE, "payout" = v.payout FROM v WHERE bi."id" = v.id`)),
+    execute(Prisma.sql`
+      UPDATE ${table("bills")} SET "status" = 'SETTLED', "totalPayout" = 0, "updatedAt" = ${now}
+       WHERE "drawId" = ${draw.id} AND "status" IN ('LOCKED', 'SETTLED')`),
+    ...chunked([...billPayouts.entries()], 2, (rows) => execute(Prisma.sql`
+      WITH v (id, total) AS (VALUES ${Prisma.join(rows.map(([billId, amount]) => Prisma.sql`(${billId}, CAST(${toSatang(amount)} AS BIGINT))`), ", ")})
+      UPDATE ${table("bills")} AS b SET "totalPayout" = v.total FROM v WHERE b."id" = v.id`)),
+    ...chunked(previews, 12, (rows) => execute(Prisma.sql`
+      INSERT INTO ${table("settlements")}
+        ("id", "organizationId", "drawId", "agentId", "gross", "payout", "commission", "net",
+         "commissionRateSnapshot", "commissionBaseRateSnapshot", "commissionPromotionApplied", "status", "calculatedAt")
+      VALUES ${Prisma.join(rows.map((preview) => Prisma.sql`(
+        ${newToken()}, ${actor.organizationId}, ${draw.id}, ${preview.agentId},
+        CAST(${toSatang(preview.gross)} AS BIGINT), CAST(${toSatang(preview.payout)} AS BIGINT),
+        CAST(${toSatang(preview.commission)} AS BIGINT), CAST(${toSatang(preview.net)} AS BIGINT),
+        CAST(${toRateE4(preview.commissionRateSnapshot)} AS BIGINT),
+        CAST(${preview.commissionBaseRateSnapshot === null ? null : toRateE4(preview.commissionBaseRateSnapshot)} AS BIGINT),
+        ${preview.commissionPromotionApplied}, 'DRAFT', ${now})`), ", ")}
+      ON CONFLICT ("drawId", "agentId") DO UPDATE SET
+        "gross" = excluded."gross", "payout" = excluded."payout", "commission" = excluded."commission", "net" = excluded."net",
+        "commissionRateSnapshot" = excluded."commissionRateSnapshot",
+        "commissionBaseRateSnapshot" = excluded."commissionBaseRateSnapshot",
+        "commissionPromotionApplied" = excluded."commissionPromotionApplied",
+        "status" = 'DRAFT', "calculatedAt" = excluded."calculatedAt", "reconciledById" = NULL, "reconciledAt" = NULL`)),
+    auditStatement({
       organizationId: actor.organizationId,
       actorId: actor.userId,
       requestId: actor.requestId,
@@ -459,16 +464,10 @@ async function calculateSettlementInTx(
       entityType: "Draw",
       entityId: draw.id,
       before: { status: draw.status },
-      after: {
-        status: "SETTLED",
-        agents: previews.length,
-        totalNet: sumMoney(previews.map((p) => p.net)).toFixed(2),
-      },
+      after: { status: "SETTLED", agents: previews.length, totalNet: sumMoney(previews.map((preview) => preview.net)).toFixed(2) },
       reason: "คำนวณ Settlement",
-    });
-
-    return previews;
-  }
+    }, now),
+  ];
 }
 
 /**
@@ -497,8 +496,6 @@ async function drawFamily(actor: Actor, drawId: string): Promise<string[]> {
   return [selected.id, ...siblings.map((draw) => draw.id)];
 }
 
-/** เวลาต่องวดของ transaction คำนวณ Settlement คู่งวดลาวได้เวลาสองเท่า */
-const SETTLEMENT_TIMEOUT_PER_DRAW_MS = 60_000;
 
 /**
  * คำนวณงวดที่เลือก และถ้าเป็นคู่งวดลาวให้คำนวณอีกฝั่งด้วย
@@ -508,116 +505,103 @@ export async function calculateSettlement(actor: Actor, drawId: string): Promise
   requirePermission(actor, "settlement.calculate");
   const ids = await drawFamily(actor, drawId);
   /*
-   * คู่งวดลาวคำนวณใน transaction เดียวกัน
-   *
-   * เดิมวนคำนวณทีละงวดคนละ transaction ถ้างวดที่สองล้ม งวดแรกค้างเป็น SETTLED พร้อม
-   * Settlement และยอดจ่ายในบิล ขณะที่อีกงวดยังไม่คำนวณ รายงานจึงเห็นคู่งวดครึ่งเดียว
-   * ตอนนี้ล้มฝั่งไหนก็ย้อนทั้งคู่
+   * ทุกงวดของคู่งวดลาวคำนวณใน batch เดียว (Phase 3) ล้มฝั่งไหนก็ย้อนทั้งคู่
+   * (hotfix e9d5e65 แก้เรื่องเดียวกันบน production ด้วย transaction เดียว)
    */
-  return prisma.$transaction(async (tx) => {
-    const previews: SettlementPreview[] = [];
-    for (const id of ids) previews.push(...await calculateSettlementInTx(tx, actor, id));
-    return previews;
-  }, { timeout: SETTLEMENT_TIMEOUT_PER_DRAW_MS * ids.length, maxWait: 10_000 });
+  const plans: Awaited<ReturnType<typeof planSettlement>>[] = [];
+  for (const id of ids) plans.push(await planSettlement(actor, id));
+  const now = new Date();
+  try {
+    await runBatch(plans.flatMap((plan) => settlementStatements(actor, plan, now)));
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    /*
+     * ตรวจใหม่เพื่อให้ได้เหตุผลจริง (งวดปิดบัญชีแล้ว เป็นต้น) ถ้าทุกงวดคำนวณแล้วด้วยผลและบิลชุดเดียวกับที่
+     * เราอ่าน คือคำขอคำนวณซ้ำที่แข่งกัน (กดซ้ำ เน็ตส่งซ้ำ) ผลที่บันทึกไว้เท่ากับที่เราคำนวณทุกสตางค์
+     * เพราะข้อมูลเข้าชุดเดียวกัน จึงคืนผลเดียวกันแทนการตอบ error
+     */
+    const replans: Awaited<ReturnType<typeof planSettlement>>[] = [];
+    for (const id of ids) replans.push(await planSettlement(actor, id));
+    const sameInputs = replans.every((replan, index) => {
+      const original = plans[index]!;
+      return replan.draw.status === "SETTLED"
+        && replan.billCount === original.billCount
+        && [...replan.resultIds].sort().join() === [...original.resultIds].sort().join();
+    });
+    if (sameInputs) return replans.flatMap((plan) => plan.previews);
+    throw new ConflictError("ผลรางวัลหรือสถานะงวดเปลี่ยนระหว่างคำนวณ กรุณาคำนวณอีกครั้ง");
+  }
+  return plans.flatMap((plan) => plan.previews);
 }
 
 export async function reconcileSettlement(actor: Actor, settlementId: string): Promise<void> {
   requirePermission(actor, "settlement.reconcile");
 
-  await prisma.$transaction(async (tx) => {
-    const settlement = await tx.settlement.findFirst({
-      where: { id: settlementId, ...orgScope(actor) },
-      select: { id: true, status: true },
-    });
-    if (!settlement) throw new NotFoundError("ไม่พบรายการสรุป");
-    // ตรวจซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่เขียนเวลาตรวจทับและไม่เขียน audit ซ้ำ
-    if (settlement.status === "RECONCILED") return;
-    if (settlement.status !== "DRAFT") throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
-
-    /*
-     * จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เดิมตรวจ DRAFT จากการอ่านแล้วเขียนทับ คำขอพร้อมกัน
-     * จึงเขียนทับเวลาตรวจกันเองและได้ audit หลายรายการ
-     */
-    const claimed = await tx.settlement.updateMany({
-      where: { id: settlement.id, status: "DRAFT" },
-      data: { status: "RECONCILED", reconciledById: actor.userId, reconciledAt: new Date() },
-    });
-    if (claimed.count === 0) {
-      const now = await tx.settlement.findUniqueOrThrow({ where: { id: settlement.id }, select: { status: true } });
-      if (now.status === "RECONCILED") return;
-      throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
-    }
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "UPDATE",
-      entityType: "Settlement",
-      entityId: settlement.id,
-      before: { status: "DRAFT" },
-      after: { status: "RECONCILED" },
-      reason: "ตรวจสอบยอดแล้ว",
-    });
+  const settlement = await prisma.settlement.findFirst({
+    where: { id: settlementId, ...orgScope(actor) },
+    select: { id: true, status: true },
   });
+  if (!settlement) throw new NotFoundError("ไม่พบรายการสรุป");
+  // ตรวจซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่เขียนเวลาตรวจทับและไม่เขียน audit ซ้ำ
+  if (settlement.status === "RECONCILED") return;
+  if (settlement.status !== "DRAFT") throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
+
+  // batch เดียว: จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข คำขอพร้อมกันเปลี่ยนได้ครั้งเดียว
+  const now = new Date();
+  const token = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${table("settlements")} SET "status" = 'RECONCILED', "reconciledById" = ${actor.userId}, "reconciledAt" = ${now}, "writeToken" = ${token}
+         WHERE "id" = ${settlement.id} AND "status" = 'DRAFT'`),
+      guardClaimed("settlements", settlement.id, token),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "UPDATE",
+        entityType: "Settlement",
+        entityId: settlement.id,
+        before: { status: "DRAFT" },
+        after: { status: "RECONCILED" },
+        reason: "ตรวจสอบยอดแล้ว",
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.settlement.findUniqueOrThrow({ where: { id: settlement.id }, select: { status: true } });
+    if (current.status === "RECONCILED") return;
+    throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
+  }
 }
 
 /**
- * Owner อนุมัติปิดบัญชีทั้งรอบ
+ * คำสั่งปิดบัญชีงวดหนึ่ง: จองงวดด้วยสถานะ SETTLED + โทเคนที่อ่านมา
  *
- * Transaction boundary ที่ห้ามแยก: เปลี่ยนสถานะ Settlement ทุกใบ
- * + ปิดรอบ + เขียน Audit ต้องอยู่ด้วยกัน
+ * โทเคนทำให้การคำนวณใหม่ระหว่างนั้น (ซึ่งเปลี่ยน Settlement และโทเคนของงวด) ทำให้การปิดบัญชีไม่สำเร็จ
+ * ยอดใน audit จึงตรงกับ Settlement ที่ถูกอนุมัติจริง การแก้ผลที่ดึงงวดกลับไปรอคำนวณก็เช่นกัน
  */
-async function approveSettlementInTx(tx: Prisma.TransactionClient, actor: Actor, drawId: string): Promise<void> {
-  {
-    const draw = await tx.draw.findFirst({
-      where: { id: drawId, ...orgScope(actor) },
-      select: { id: true, status: true, name: true },
-    });
-    if (!draw) throw new NotFoundError("ไม่พบรอบ");
-    if (draw.status === "CLOSED") return;
-    if (draw.status !== "SETTLED") {
-      throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
-    }
-
-    /*
-     * จองงวดด้วยการปิดแบบมีเงื่อนไข เป็นการเขียนครั้งแรก
-     *
-     * เดิมอ่านสถานะแล้วปิดท้าย transaction คำขอพร้อมกันปิดซ้ำและเขียน audit ทุกคำขอ และการ
-     * อนุมัติแก้ผลที่ดึงงวดกลับไปรอคำนวณใหม่ระหว่างนั้นอาจถูกเขียนทับเป็น CLOSED การล็อกแถวงวด
-     * ก่อนทำให้ทั้งสองแบบต่อคิวกัน รายการ Settlement ที่อ่านด้านล่างจึงเป็นชุดล่าสุดที่ commit แล้ว
-     */
-    const now = new Date();
-    const claimed = await tx.draw.updateMany({
-      where: { id: draw.id, status: "SETTLED" },
-      data: { status: "CLOSED", closedAt: now },
-    });
-    if (claimed.count === 0) {
-      const current = await tx.draw.findUniqueOrThrow({ where: { id: draw.id }, select: { status: true } });
-      if (current.status === "CLOSED") return;
-      throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
-    }
-
-    const settlements = await tx.settlement.findMany({
-      where: { drawId: draw.id },
-      select: { id: true, status: true, net: true },
-    });
-
-    if (settlements.length === 0) {
-      const billCount = await tx.bill.count({
-        where: { drawId: draw.id, status: { in: ["LOCKED", "SETTLED"] } },
-      });
-      // คู่งวดอาจมีบิลเฉพาะอีกประเภท ฝั่งที่ไม่มีบิลต้องปิดบัญชีตามคู่ได้
-      if (billCount > 0) throw new ConflictError("ไม่มีรายการสรุปให้อนุมัติ");
-    }
-
-    await tx.settlement.updateMany({
-      where: { drawId: draw.id },
-      data: { status: "APPROVED", approvedById: actor.userId, approvedAt: now },
-    });
-
-    await writeAudit(tx, {
+function approveSettlementStatements(
+  actor: Actor,
+  draw: { id: string; writeToken: string | null },
+  settlements: { net: bigint }[],
+  now: Date,
+): BatchStatement[] {
+  const token = newToken();
+  return [
+    execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "status" = 'CLOSED', "closedAt" = ${now}, "writeToken" = ${token}, "updatedAt" = ${now}
+       WHERE "id" = ${draw.id} AND "status" = 'SETTLED' AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}`),
+    guardClaimed("draws", draw.id, token),
+    // คู่งวดอาจมีบิลเฉพาะอีกประเภท ฝั่งที่ไม่มีบิลต้องปิดบัญชีตามคู่ได้ แต่ฝั่งที่มีบิลต้องมีรายการสรุป
+    guard("settlements-present", Prisma.sql`
+      EXISTS (SELECT 1 FROM ${table("settlements")} s WHERE s."drawId" = ${draw.id})
+      OR NOT EXISTS (SELECT 1 FROM ${table("bills")} b WHERE b."drawId" = ${draw.id} AND b."status" IN ('LOCKED', 'SETTLED'))`),
+    execute(Prisma.sql`
+      UPDATE ${table("settlements")} SET "status" = 'APPROVED', "approvedById" = ${actor.userId}, "approvedAt" = ${now}
+       WHERE "drawId" = ${draw.id}`),
+    auditStatement({
       organizationId: actor.organizationId,
       actorId: actor.userId,
       requestId: actor.requestId,
@@ -629,32 +613,47 @@ async function approveSettlementInTx(tx: Prisma.TransactionClient, actor: Actor,
       after: {
         status: "CLOSED",
         settlements: settlements.length,
-        totalNet: toMoney(
-          settlements.reduce<Prisma.Decimal>((sum, s) => sum.plus(moneyDecimal(s.net)), ZERO),
-        ).toFixed(2),
+        totalNet: toMoney(settlements.reduce<Prisma.Decimal>((sum, row) => sum.plus(moneyDecimal(row.net)), ZERO)).toFixed(2),
       },
       reason: "อนุมัติปิดบัญชีรอบ",
-    });
-  }
+    }, now),
+  ];
 }
 
 /**
- * ปิดบัญชีงวดที่เลือกและคู่งวดลาวพร้อมกัน ใน transaction เดียว
- *
- * เดิมปิดทีละงวดคนละ transaction ถ้างวดที่สองล้ม งวดแรกค้างเป็น CLOSED และ Settlement
- * เป็น APPROVED ขณะที่อีกงวดยังไม่ปิด ตอนนี้ล้มฝั่งไหนก็ย้อนทั้งคู่
- * งวดในคู่ที่ปิดไปแล้วข้ามไป (ตรวจใน transaction) จึงเรียกซ้ำได้
+ * ปิดบัญชีงวดที่เลือกและคู่งวดลาวพร้อมกัน ใน batch เดียว ล้มฝั่งไหนก็ย้อนทั้งคู่
+ * งวดในคู่ที่ปิดไปแล้วข้ามไป จึงเรียกซ้ำได้ คำขอพร้อมกันปิดได้ครั้งเดียว
  */
 export async function approveSettlement(actor: Actor, drawId: string): Promise<void> {
   requirePermission(actor, "settlement.approve");
   const ids = await drawFamily(actor, drawId);
-  await prisma.$transaction(async (tx) => {
-    for (const id of ids) {
-      const draw = await tx.draw.findUnique({ where: { id }, select: { status: true } });
-      if (draw?.status === "CLOSED") continue;
-      await approveSettlementInTx(tx, actor, id);
+  const now = new Date();
+  const statements: BatchStatement[] = [];
+  for (const id of ids) {
+    const draw = await prisma.draw.findFirst({
+      where: { id, ...orgScope(actor) },
+      select: { id: true, status: true, writeToken: true },
+    });
+    if (!draw) throw new NotFoundError("ไม่พบรอบ");
+    if (draw.status === "CLOSED") continue;
+    if (draw.status !== "SETTLED") throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
+    const settlements = await prisma.settlement.findMany({ where: { drawId: draw.id }, select: { net: true } });
+    if (settlements.length === 0) {
+      const billCount = await prisma.bill.count({ where: { drawId: draw.id, status: { in: ["LOCKED", "SETTLED"] } } });
+      if (billCount > 0) throw new ConflictError("ไม่มีรายการสรุปให้อนุมัติ");
     }
-  });
+    statements.push(...approveSettlementStatements(actor, draw, settlements, now));
+  }
+  if (statements.length === 0) return;
+  try {
+    await runBatch(statements);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // คำขอซ้ำที่แข่งกัน: ทุกงวดในคู่ปิดแล้ว ถือว่าสำเร็จ
+    const open = await prisma.draw.count({ where: { id: { in: ids }, status: { not: "CLOSED" } } });
+    if (open === 0) return;
+    throw new ConflictError("Settlement ถูกคำนวณใหม่หรือผลรางวัลถูกแก้ระหว่างปิดบัญชี กรุณาตรวจยอดอีกครั้ง");
+  }
 }
 
 export async function listSettlements(actor: Actor, drawId: string) {
