@@ -6,6 +6,7 @@ import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/l
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import { commissionDecision } from "@/lib/agents/commission";
 import { drawDay } from "@/lib/draws/range";
+import { commissionOf } from "@/lib/money";
 
 /**
  * ข้อมูลหน้าภาพรวมของ Owner/Admin
@@ -104,7 +105,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, pendingCancellations, anomalyCount, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates, agents] = await Promise.all([
     prisma.bill.aggregate({ where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.count({ where: { bill: moneyWhere } }),
-    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true } }),
+    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.bill.findMany({
       where: listWhere,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -140,7 +141,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     }),
     prisma.settlement.findMany({
       where: { ...scope, ...(drawScope.drawIds === undefined ? {} : { drawId: { in: drawScope.drawIds } }), ...(filters.agentId ? { agentId: filters.agentId } : {}) },
-      select: { drawId: true, agentId: true, commissionRateSnapshot: true },
+      select: { drawId: true, agentId: true, commissionRateSnapshot: true, commission: true },
     }),
     prisma.agent.findMany({
       where: scope,
@@ -181,11 +182,28 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const gross = num(totals._sum.totalStake);
   const payout = num(totals._sum.totalPayout);
   const physicalDrawById = new Map(physicalDraws.map((draw) => [draw.id, draw]));
-  // งวดที่ยังไม่ Settlement ประมาณค่าคอมแยกตามประเภทหวยของแต่ละงวด
-  const commission = perAgentDraw.reduce((sum, row) => {
-    const rowGross = num(row._sum.totalStake);
-    return sum + rowGross * rateOf(row.agentId, row.drawId, rowGross) / 100;
-  }, 0);
+  /*
+   * ค่าคอมของการ์ดสรุป คิดทีละ Agent × งวด แล้วรวม
+   *
+   * งวดที่คำนวณ Settlement แล้ว ใช้ค่าคอมที่ Settlement บันทึกไว้ตรง ๆ เพราะคือยอดที่ต้อง
+   * จ่ายจริง เดิมคิดใหม่จากเรตปัจจุบันของ Agent ทุกครั้ง พอเปลี่ยนเรตหลังปิดบัญชี การ์ดนี้
+   * จึงแสดงค่าคอมของงวดเก่าผิดไปตามเรตใหม่ (เทส: เปลี่ยน 25% เป็น 40% หลังปิดบัญชี ผิด 150 บาท)
+   *
+   * งวดที่ยังไม่คำนวณเป็นค่าประมาณ ปัดทีละ Agent × งวดด้วย commissionOf เหมือนที่ Settlement
+   * ปัด เดิมรวมทศนิยมแบบ float แล้วปัดครั้งเดียวตอนแสดงผล จึงต่างจาก Settlement ได้หนึ่งสตางค์
+   */
+  const settledCommission = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, row.commission]));
+  const commissionTotal = perAgentDraw.reduce((sum, row) => {
+    const settled = settledCommission.get(`${row.agentId}:${row.drawId}`);
+    if (settled !== undefined) return sum.plus(settled);
+    const rowGross = new Prisma.Decimal(row._sum.totalStake ?? 0);
+    return sum.plus(commissionOf({
+      gross: rowGross,
+      payout: new Prisma.Decimal(row._sum.totalPayout ?? 0),
+      commissionRatePercent: new Prisma.Decimal(rateOf(row.agentId, row.drawId, rowGross.toNumber())),
+    }));
+  }, new Prisma.Decimal(0));
+  const commission = num(commissionTotal);
   // ลูกค้าที่ถูกรางวัล นับตามชื่อที่ตัดช่องว่างและไม่สนตัวพิมพ์ บิลที่ไม่มีชื่อนับแยกทีละใบ
   const winnerKeys = new Set<string>();
   let unnamedWinners = 0;
@@ -198,7 +216,8 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     gross,
     payout,
     commission,
-    net: gross - payout - commission,
+    // คิดด้วย Decimal ไม่ใช่ลบ float เพื่อให้ตรงกับ Settlement ทุกสตางค์
+    net: num(new Prisma.Decimal(totals._sum.totalStake ?? 0).minus(totals._sum.totalPayout ?? 0).minus(commissionTotal)),
     billCount: totals._count._all,
     itemCount,
     winnerCount: winnerKeys.size + unnamedWinners,
