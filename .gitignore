@@ -2,11 +2,13 @@ node_modules/
 .next/
 .open-next/
 .wrangler/
+src/generated/d1/
 out/
 build/
 dist/
 
 .env
+.env.cloudflare
 .env.local
 .env.*.local
 

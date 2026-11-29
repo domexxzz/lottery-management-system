@@ -11,5 +11,13 @@
   },
   "observability": {
     "enabled": true
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lottery789-db",
+      "database_id": "c09be0d4-fcda-4154-90da-f5ca552332c9",
+      "migrations_dir": "prisma/d1-migrations"
+    }
+  ]
 }

@@ -1,5 +1,8 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaD1 } from "@prisma/adapter-d1";
 import { PrismaClient } from "@prisma/client";
+import type { D1Database } from "@cloudflare/workers-types";
+import { PrismaClient as D1PrismaClient } from "@/generated/d1/client";
 
 // เพิ่มเลขนี้ทุกครั้งที่ schema เปลี่ยน เพื่อให้ next dev ทิ้ง Prisma Client
 // ที่ cache ไว้จาก generated client รุ่นก่อนหน้า
@@ -20,7 +23,23 @@ const globalForPrisma = globalThis as unknown as {
   prismaSchemaVersion?: number;
 };
 
+type CloudflareDatabaseContext = { env?: { DB?: D1Database } };
+
+/** OpenNext initializes this context before loading the Next.js server bundle. */
+function cloudflareDatabase(): D1Database | undefined {
+  const contextSymbol = Symbol.for("__cloudflare-context__");
+  const workerGlobal = globalThis as typeof globalThis & Record<symbol, CloudflareDatabaseContext | undefined>;
+  return workerGlobal[contextSymbol]?.env?.DB;
+}
+
 function createClient(): PrismaClient {
+  const d1 = cloudflareDatabase();
+  if (d1) {
+    // โค้ดบริการยังอ้าง type จาก PostgreSQL client ระหว่างช่วงย้ายฐาน
+    // ทั้งสอง client สร้างจาก data model เดียวกัน จึง cast เฉพาะขอบเขต adapter นี้
+    return new D1PrismaClient({ adapter: new PrismaD1(d1) }) as unknown as PrismaClient;
+  }
+
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     // ตรวจตั้งแต่ตอนสร้าง client เพื่อให้ล้มตั้งแต่ startup ไม่ใช่ตอน query แรก (LOT-60)
