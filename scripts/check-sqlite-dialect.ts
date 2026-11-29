@@ -83,6 +83,19 @@ function normalize(sql: string, schema: string): string {
     .replace(/\$\d+/g, "?");
 }
 
+/**
+ * ประโยคที่ไม่ต้องรันบน D1 โดยเจตนา ไม่นับว่ารับได้และไม่นับว่าไม่รับ แต่รายงานแยก
+ * ให้เห็นทุกครั้ง เพื่อไม่ให้ข้อยกเว้นกลายเป็นที่ซ่อนของประโยคจริงที่พัง
+ *
+ * เพิ่มรายการได้เฉพาะโค้ดที่ไม่มีทางรันบน production เท่านั้น
+ */
+const POSTGRES_ONLY: { pattern: RegExp; why: string }[] = [
+  {
+    pattern: /^\s*TRUNCATE\s+TABLE\b/i,
+    why: "ล้างตารางก่อนแต่ละเทส (src/test/fixtures.ts) เทสรันบน Postgres เท่านั้น",
+  },
+];
+
 /** ข้อความ error ของ SQLite -> สาเหตุที่อ่านรู้เรื่อง */
 function reason(message: string): string {
   const noFunction = /no such function: (\w+)/.exec(message);
@@ -111,8 +124,14 @@ async function main() {
   }
 
   const failures: { reason: string; sql: string }[] = [];
+  const skipped = new Map<string, number>();
   for (const row of seen.values()) {
     const sql = normalize(row.sql, schema);
+    const exempt = POSTGRES_ONLY.find((rule) => rule.pattern.test(sql));
+    if (exempt) {
+      skipped.set(exempt.why, (skipped.get(exempt.why) ?? 0) + 1);
+      continue;
+    }
     try {
       db.prepare(sql);
     } catch (error) {
@@ -123,7 +142,12 @@ async function main() {
   const byReason = new Map<string, number>();
   for (const failure of failures) byReason.set(failure.reason, (byReason.get(failure.reason) ?? 0) + 1);
 
-  console.log(`ประโยคที่ไม่ซ้ำกัน ${seen.size} · SQLite รับได้ ${seen.size - failures.length} · ไม่รับ ${failures.length}`);
+  const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
+  console.log(
+    `ประโยคที่ไม่ซ้ำกัน ${seen.size} · SQLite รับได้ ${seen.size - skippedCount - failures.length} · ไม่รับ ${failures.length}` +
+      (skippedCount > 0 ? ` · ข้ามโดยเจตนา ${skippedCount}` : ""),
+  );
+  for (const [why, n] of skipped) console.log(`  ข้าม ${n}: ${why}`);
   if (byReason.size > 0) {
     console.log("\nสาเหตุ");
     for (const [why, n] of [...byReason].sort((a, b) => b[1] - a[1])) console.log(`  ${n.toString().padStart(3)}  ${why}`);

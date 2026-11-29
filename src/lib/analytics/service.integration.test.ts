@@ -48,6 +48,17 @@ describe("เลขที่มีความต้องการสูง", (
 });
 
 describe("การนับลูกค้า", () => {
+  /** บิลเก่าที่ไม่มีชื่อลูกค้า ระบบปัจจุบันบังคับกรอกชื่อ จึงแก้ชื่อในฐานข้อมูลตรง ๆ */
+  async function legacyUntitledBill(stake: string) {
+    const { placeBill } = await import("@/lib/bills/service");
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: f.draw.id,
+      title: "ชั่วคราว",
+      items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake }],
+    });
+    await prisma.bill.update({ where: { id: placed.billId }, data: { title: "   " } });
+  }
+
   test("ลูกค้านับตาม Agent + ชื่อที่ทำความสะอาดแล้ว", async () => {
     const { placeBill } = await import("@/lib/bills/service");
     const item = [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake: "10" }];
@@ -66,5 +77,39 @@ describe("การนับลูกค้า", () => {
     const top = analytics.customers[0]!;
     expect(top).toMatchObject({ agentCode: "A001", bills: 3 });
     expect(analytics.customers.map((row) => row.name)).toContain("คุณากร");
+  });
+
+  test("ยอดขายของบิลที่ระบุชื่อเป็นบาท และนับบิลไม่ระบุชื่อแยก", async () => {
+    const { placeBill } = await import("@/lib/bills/service");
+    const bet = (stake: string) => [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake }];
+    // ชื่อเดียวกันหลังทำความสะอาด: เว้นวรรคซ้ำ แท็บ ตัวพิมพ์ และคำว่า คุณ นำหน้า
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "Somchai  Jaidee", items: bet("100") });
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "คุณ somchai\tjaidee", items: bet("50") });
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "วิภา", items: bet("25") });
+    // ไม่ระบุชื่อ: มีแค่คำว่า คุณ และชื่อว่าง (บิลเก่าก่อนบังคับกรอกชื่อ)
+    await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "คุณ", items: bet("3") });
+    await legacyUntitledBill("7");
+
+    const analytics = await getAnalyticsData({ organizationId: f.org.id, drawId: f.draw.id });
+
+    expect(analytics.totalSales).toBe(185);
+    expect(analytics.customerCount).toBe(2);
+    expect(analytics.unknownBills).toBe(2);
+    // 100 + 50 + 25 บาท ต้องไม่เพี้ยนเป็นร้อยเท่า (SUM ของ bigint บน Postgres คืน numeric)
+    expect(analytics.namedSales).toBe(175);
+    expect(analytics.customers).toEqual([
+      { label: "Somchai  Jaidee · A001", name: "Somchai  Jaidee", agentCode: "A001", bills: 2, spend: 150, items: 2 },
+      { label: "วิภา · A001", name: "วิภา", agentCode: "A001", bills: 1, spend: 25, items: 1 },
+    ]);
+  });
+
+  test("ทุกบิลไม่ระบุชื่อ ยังนับจำนวนบิลไม่ระบุชื่อได้", async () => {
+    await legacyUntitledBill("10");
+
+    const analytics = await getAnalyticsData({ organizationId: f.org.id, drawId: f.draw.id });
+
+    expect(analytics.customerCount).toBe(0);
+    expect(analytics.unknownBills).toBe(1);
+    expect(analytics.namedSales).toBe(0);
   });
 });

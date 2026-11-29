@@ -100,6 +100,14 @@ describe("เส้นทางเงินเต็มเส้น", () => {
     expect(stats.thaiSettledGross).toBe(1000);
     // 350 / 1000 = 35% ซึ่งเป็นเรตโปรฯ ไม่ใช่เรตปกติ 25% ที่ตั้งไว้ในโปรไฟล์
     expect(stats.thaiCommission / stats.thaiSettledGross * 100).toBeCloseTo(35, 6);
+    // อัตราที่ใช้จริงแยกปกติ/โปรฯ ต่อกลุ่มหวย เป็นเปอร์เซ็นต์ ไม่ใช่หน่วยหนึ่งในหมื่น
+    expect(stats.thaiPromotionRates).toEqual([35]);
+    expect(stats.thaiBaseRates).toEqual([]);
+    expect(stats.laoBaseRates).toEqual([]);
+    expect(stats.laoPromotionRates).toEqual([]);
+    // Agent ที่ไม่มี Settlement ได้รายการว่าง ไม่ใช่ undefined
+    const idle = overview.stats.find((row) => row.agentId === f.agents.agent2.id)!;
+    expect(idle.thaiBaseRates).toEqual([]);
   });
 
   test("เลขวิ่งที่ออกซ้ำหลายหลักจ่ายเพียงครั้งเดียว", async () => {

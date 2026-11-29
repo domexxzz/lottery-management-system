@@ -177,6 +177,40 @@ describe("ความถูกต้องของตัวเลข", () => {
     expect(String(result.rows[0]!.month)).toMatch(/^\d{4}-\d{2}$/);
   });
 
+  test("ลูกค้าที่หายไปบอกงวดล่าสุดที่เคยซื้อ", async () => {
+    const draw = (name: string) =>
+      prisma.draw.create({
+        data: { organizationId: f.org.id, name, opensAt: new Date(Date.now() - 3_600_000), cutoffAt: new Date(Date.now() + 3_600_000), status: "OPEN" },
+      });
+    const [january, february, march] = await Promise.all([draw("งวดมกราคม"), draw("งวดกุมภาพันธ์"), draw("งวดมีนาคม")]);
+    await billFor("ลูกค้าหาย", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "111", stake: "10" }], february.id);
+    await billFor("ลูกค้าหาย", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "222", stake: "20" }], january.id);
+    await billFor("ลูกค้าอยู่", [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "333", stake: "5" }], march.id);
+
+    // ย้ายเวลาปิดรับไปในอดีตหลังยืนยันบิล ลำดับที่สร้างบิลไม่ตรงกับลำดับเวลาโดยตั้งใจ
+    const moveTo = (id: string, iso: string) => {
+      const cutoffAt = new Date(iso);
+      return prisma.draw.update({ where: { id }, data: { opensAt: new Date(cutoffAt.getTime() - 86_400_000), cutoffAt } });
+    };
+    await moveTo(f.draw.id, "2025-12-01T10:00:00.000Z");
+    await moveTo(january.id, "2026-01-10T10:00:00.000Z");
+    await moveTo(february.id, "2026-02-10T10:00:00.000Z");
+    await moveTo(march.id, "2026-03-10T10:00:00.000Z");
+
+    const result = await runQueryTool(f.actors.OWNER, "churned_customers", { windowDraws: 1 });
+    if (!("rows" in result)) throw new Error("expected rows");
+    expect(result.rows).toEqual([
+      {
+        rank: 1,
+        customerReference: "ลูกค้าหาย",
+        billsBefore: 2,
+        spendBefore: "30.00",
+        lastDraw: "งวดกุมภาพันธ์",
+        lastSeenAt: "2026-02-10T10:00:00.000Z",
+      },
+    ]);
+  });
+
   test("สัดส่วนประเภทรางวัลรวมกันได้ 100", async () => {
     await billFor("ลูกค้า", [
       { prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake: "75" },

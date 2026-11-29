@@ -31,7 +31,7 @@ function billWhere(filter: AnalyticsFilter) {
   return Prisma.sql`
     b."organizationId" = ${filter.organizationId}
     ${filter.status
-      ? Prisma.sql`AND b."status"::text = ${filter.status}`
+      ? Prisma.sql`AND CAST(b."status" AS TEXT) = ${filter.status}`
       : Prisma.sql`AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')`}
     ${drawIds === undefined
       ? Prisma.empty
@@ -49,20 +49,14 @@ function number(value: MoneyValue): number {
 }
 
 type SummaryRow = { billCount: number; totalSales: MoneyValue };
-type CustomerRow = {
-  label: string;
-  name: string;
+/** หนึ่งแถวต่อ (Agent, ชื่อบิลที่ตัดช่องว่างหัวท้ายแล้ว) ยังไม่รวมชื่อที่สะกดต่างกัน */
+type TitleGroupRow = {
+  agentId: string;
   agentCode: string;
+  label: string;
   bills: number;
   spend: MoneyValue;
   items: number;
-  customerCount: number;
-  repeatCustomers: number;
-  loyalCustomers: number;
-  occasionalCustomers: number;
-  newCustomers: number;
-  unknownBills: number;
-  namedSales: MoneyValue;
 };
 type PrizeRow = { id: string; name: string; lotteryType: string; count: number; stake: MoneyValue };
 type PrizeNumberRow = { prizeTypeId: string; prizeName: string; lotteryType: string; number: string; count: number; stake: MoneyValue };
@@ -80,9 +74,69 @@ export function prizeLabel(lotteryType: string, name: string): string {
  * - บิลที่ไม่มีชื่อไม่นับเป็นลูกค้า และไม่อยู่ในตัวหารอัตราซื้อซ้ำ
  * ยังไม่ใช่รหัสลูกค้าจริง ถ้าต้องแม่นยำ 100% ต้องเพิ่มตารางลูกค้า (customerId) ในอนาคต
  */
-function customerNameSql(column: Prisma.Sql) {
-  // ตัดคำว่า "คุณ" นำหน้าเฉพาะเมื่อตัวถัดไปขึ้นต้นคำได้ ชื่ออย่าง "คุณากร" (ตามด้วยสระ) จึงไม่ถูกตัด
-  return Prisma.sql`LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(${column}), '^คุณ(?![ะาำิีึืุูั็่้๊๋์ๅ])\\s*', ''), '\\s+', ' ', 'g'))`;
+/*
+ * ทำความสะอาดชื่อฝั่ง TS แทน REGEXP_REPLACE ที่ SQLite ไม่มี
+ *
+ * รับชื่อที่ TRIM ใน SQL แล้ว (TRIM ของทั้ง Postgres และ SQLite ตัดเฉพาะช่องว่าง)
+ *
+ * ชุดช่องว่างคือสิ่งที่ \s ของ Postgres จับจริง (iswspace ของ libc) ไม่ใช่ \s ของ JS
+ * ซึ่งรวม NBSP (U+00A0, U+2007, U+202F) และ U+FEFF ที่ Postgres ไม่นับ เทียบกับ
+ * Postgres 17 ทุกจุดรหัสที่เป็น White_Space ของ Unicode แล้วตรงกันหมด
+ * ข้อควรรู้: U+0085 และ U+1680 ขึ้นกับ libc ที่ build Postgres (musl กับ glibc ต่างกัน)
+ * ชื่อลูกค้าจริงแทบไม่มีทางมีสองตัวนี้ จึงยึดตามเครื่องที่ใช้รันเทส
+ */
+const SPACE = "[ \\t\\n\\r\\f\\v\\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]";
+// ตัดคำว่า "คุณ" นำหน้าเฉพาะเมื่อตัวถัดไปขึ้นต้นคำได้ ชื่ออย่าง "คุณากร" (ตามด้วยสระ) จึงไม่ถูกตัด
+const HONORIFIC = new RegExp(`^คุณ(?![ะาำิีึืุูั็่้๊๋์ๅ])${SPACE}*`);
+const SPACE_RUN = new RegExp(`${SPACE}+`, "g");
+
+export function customerNameKey(trimmedTitle: string): string {
+  return trimmedTitle.replace(HONORIFIC, "").replace(SPACE_RUN, " ").toLowerCase();
+}
+
+/** เทียบข้อความตามรหัสอักขระ แบบเดียวกับ collation BINARY ของ SQLite/D1 */
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * รวมกลุ่มชื่อที่สะกดต่างกันแต่ทำความสะอาดแล้วเป็นชื่อเดียวกัน แล้วสรุปตัวชี้วัดลูกค้า
+ *
+ * ยอดเงินรวมด้วย bigint สตางค์ แปลงเป็นบาทที่ผู้เรียก
+ */
+function summarizeCustomers(rows: readonly TitleGroupRow[], limit: number) {
+  const customers = new Map<string, { label: string; agentCode: string; bills: number; spend: bigint; items: number }>();
+  let unknownBills = 0;
+  for (const row of rows) {
+    const key = customerNameKey(row.label);
+    if (key === "") {
+      unknownBills += row.bills;
+      continue;
+    }
+    const id = `${row.agentId}\u0000${key}`;
+    const existing = customers.get(id);
+    const spend = row.spend ?? 0n;
+    if (!existing) {
+      customers.set(id, { label: row.label, agentCode: row.agentCode, bills: row.bills, spend, items: row.items });
+      continue;
+    }
+    existing.bills += row.bills;
+    existing.spend += spend;
+    existing.items += row.items;
+    if (byCodeUnit(row.label, existing.label) < 0) existing.label = row.label;
+  }
+  const all = [...customers.values()];
+  const count = (predicate: (bills: number) => boolean) => all.filter((customer) => predicate(customer.bills)).length;
+  return {
+    customerCount: all.length,
+    repeatCustomers: count((bills) => bills > 1),
+    loyalCustomers: count((bills) => bills >= 3),
+    occasionalCustomers: count((bills) => bills === 2),
+    newCustomers: count((bills) => bills === 1),
+    unknownBills,
+    namedSales: all.reduce((sum, customer) => sum + customer.spend, 0n),
+    top: all
+      .sort((a, b) => (a.spend === b.spend ? (b.bills - a.bills || byCodeUnit(a.label, b.label)) : a.spend > b.spend ? -1 : 1))
+      .slice(0, limit),
+  };
 }
 type TimeRow = { label: string; bills: number; sales: MoneyValue };
 type DrawRow = { id: string; name: string; cutoffAt: Date; bills: number; sales: MoneyValue };
@@ -103,45 +157,29 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       FROM ${table("bills")} b
       WHERE ${where}
     `),
-    prisma.$queryRaw<CustomerRow[]>(Prisma.sql`
-      WITH normalized_bills AS (
-        SELECT b.id, b."agentId",
-               ${customerNameSql(Prisma.sql`b.title`)} AS name_key,
-               TRIM(b.title) AS label,
-               b."totalStake"
+    /*
+     * รวมตาม (Agent, ชื่อที่ TRIM แล้ว) ใน SQL ก่อน แล้วทำความสะอาดชื่อและรวมชื่อที่สะกด
+     * ต่างกันที่ summarizeCustomers ชื่อที่ทำความสะอาดแล้วขึ้นกับ TRIM(title) อย่างเดียว
+     * การรวมสองชั้นจึงได้ผลเท่ากับการรวมตามชื่อที่ทำความสะอาดในครั้งเดียว และส่งกลับ
+     * แค่หนึ่งแถวต่อชื่อที่สะกดต่างกัน ไม่ใช่หนึ่งแถวต่อบิล
+     */
+    prisma.$queryRaw<TitleGroupRow[]>(Prisma.sql`
+      WITH item_counts AS (
+        SELECT i."billId", COUNT(i.id) AS items
         FROM ${table("bills")} b
+        JOIN ${table("bill_items")} i ON i."billId" = b.id
         WHERE ${where}
-      ), named_bills AS (
-        SELECT * FROM normalized_bills WHERE name_key <> ''
-      ), customer_bills AS (
-        SELECT nb."agentId", nb.name_key, MIN(nb.label) AS label,
-               CAST(COUNT(*) AS INTEGER) AS bills,
-               COALESCE(CAST(SUM(nb."totalStake") AS BIGINT), 0) AS spend
-        FROM named_bills nb
-        GROUP BY nb."agentId", nb.name_key
-      ), customer_items AS (
-        SELECT nb."agentId", nb.name_key, CAST(COUNT(i.id) AS INTEGER) AS items
-        FROM named_bills nb
-        JOIN ${table("bill_items")} i ON i."billId" = nb.id
-        GROUP BY nb."agentId", nb.name_key
-      ), extras AS (
-        SELECT CAST(COUNT(*) FILTER (WHERE name_key = '') AS INTEGER) AS "unknownBills"
-        FROM normalized_bills
+        GROUP BY i."billId"
       )
-      SELECT cb.label || ' · ' || a.code AS label, cb.label AS name, a.code AS "agentCode",
-             cb.bills, cb.spend, CAST(COALESCE(ci.items, 0) AS INTEGER) AS items,
-             CAST(COUNT(*) OVER () AS INTEGER) AS "customerCount",
-             CAST(COUNT(*) FILTER (WHERE cb.bills > 1) OVER () AS INTEGER) AS "repeatCustomers",
-             CAST(COUNT(*) FILTER (WHERE cb.bills >= 3) OVER () AS INTEGER) AS "loyalCustomers",
-             CAST(COUNT(*) FILTER (WHERE cb.bills = 2) OVER () AS INTEGER) AS "occasionalCustomers",
-             CAST(COUNT(*) FILTER (WHERE cb.bills = 1) OVER () AS INTEGER) AS "newCustomers",
-             (SELECT "unknownBills" FROM extras) AS "unknownBills",
-             SUM(cb.spend) OVER () AS "namedSales"
-      FROM customer_bills cb
-      JOIN ${table("agents")} a ON a.id = cb."agentId"
-      LEFT JOIN customer_items ci ON ci."agentId" = cb."agentId" AND ci.name_key = cb.name_key
-      ORDER BY cb.spend DESC, cb.bills DESC, cb.label
-      LIMIT 50
+      SELECT b."agentId", a.code AS "agentCode", TRIM(b.title) AS label,
+             CAST(COUNT(*) AS INTEGER) AS bills,
+             COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS spend,
+             CAST(COALESCE(SUM(ic.items), 0) AS INTEGER) AS items
+      FROM ${table("bills")} b
+      JOIN ${table("agents")} a ON a.id = b."agentId"
+      LEFT JOIN item_counts ic ON ic."billId" = b.id
+      WHERE ${where}
+      GROUP BY b."agentId", a.code, TRIM(b.title)
     `),
     prisma.$queryRaw<PrizeRow[]>(Prisma.sql`
       SELECT pt.id, pt.name, CAST(pt."lotteryType" AS TEXT) AS "lotteryType",
@@ -200,15 +238,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
   ]);
 
   const summary = summaryRows[0] ?? { billCount: 0, totalSales: null };
-  const customerSummary = customerRows[0] ?? {
-    customerCount: 0,
-    repeatCustomers: 0,
-    loyalCustomers: 0,
-    occasionalCustomers: 0,
-    newCustomers: 0,
-    unknownBills: 0,
-    namedSales: null,
-  };
+  const customerSummary = summarizeCustomers(customerRows, 50);
 
   return {
     billCount: summary.billCount,
@@ -224,7 +254,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     unknownBills: customerSummary.unknownBills,
     /** ยอดขายของบิลที่ระบุลูกค้า ใช้คิดส่วนแบ่งยอดขายของลูกค้ารายใหญ่ */
     namedSales: number(customerSummary.namedSales),
-    customers: customerRows.map((row) => ({ label: row.label, name: row.name, agentCode: row.agentCode, bills: row.bills, spend: number(row.spend), items: row.items })),
+    customers: customerSummary.top.map((row) => ({ label: `${row.label} · ${row.agentCode}`, name: row.label, agentCode: row.agentCode, bills: row.bills, spend: number(row.spend), items: row.items })),
     prizes: prizeRows.map((row) => ({ id: row.id, label: prizeLabel(row.lotteryType, row.name), count: row.count, stake: number(row.stake) })),
     /** เลขยอดนิยม ≤ 5 อันดับต่อประเภทรางวัล เรียงจากยอดรับมากสุดของทั้งหมด แถวแรก ๆ จึงเป็นเลขที่รับยอดสูงสุด */
     prizeNumbers: prizeNumberRows.map((row) => ({ prizeTypeId: row.prizeTypeId, prizeLabel: prizeLabel(row.lotteryType, row.prizeName), number: row.number, count: row.count, stake: number(row.stake) })),

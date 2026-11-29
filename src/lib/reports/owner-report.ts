@@ -56,7 +56,7 @@ function settledDrawsSql(actor: Actor, lotteries: ReportLottery) {
   return Prisma.sql`SELECT d.id FROM ${table("draws")} d
     WHERE d."organizationId" = ${actor.organizationId}
       AND CAST(d.status AS TEXT) IN ('SETTLED', 'CLOSED')
-      ${isAllLotteries(lotteries) ? Prisma.empty : Prisma.sql`AND d."lotteryType"::text IN (${Prisma.join(lotteries)})`}`;
+      ${isAllLotteries(lotteries) ? Prisma.empty : Prisma.sql`AND CAST(d."lotteryType" AS TEXT) IN (${Prisma.join(lotteries)})`}`;
 }
 
 /*

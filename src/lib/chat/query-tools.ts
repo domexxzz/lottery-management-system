@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { sanitizeLabel } from "./sanitize";
-import { groupByUtcMonth, type RawInstant } from "@/lib/utc-month";
+import { groupByUtcMonth, toInstant, type RawInstant } from "@/lib/utc-month";
 
 /**
  * ชุดคำถามที่ผู้ช่วยเรียกใช้เองได้ เพื่อดึงข้อมูลจริงมาตอบ
@@ -420,12 +420,22 @@ const churnedCustomers = define({
 
     const recentIds = recent.map((draw) => draw.id);
     const rows = await prisma.$queryRaw<
-      { customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: Date }[]
+      { customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: RawInstant }[]
     >`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend,
-             (ARRAY_AGG(d."name" ORDER BY d."cutoffAt" DESC))[1] AS last_draw,
+             -- ชื่องวดล่าสุดของลูกค้า เดิมใช้ (ARRAY_AGG(... ORDER BY ...))[1] ซึ่ง SQLite ไม่มี
+             -- subquery แบบ ORDER BY ... LIMIT 1 ได้ค่าเดียวกันและพอร์ตได้
+             -- id เป็นตัวตัดสินเมื่อเวลาปิดรับเท่ากัน ผลจึงคงที่ทุกครั้ง
+             (SELECT d2."name"
+                FROM ${table("bills")} b2
+                JOIN ${table("draws")} d2 ON d2."id" = b2."drawId"
+               WHERE b2."organizationId" = ${actor.organizationId}
+                 AND b2."status" IN (${COUNTED})
+                 AND b2."title" = b."title"
+               ORDER BY d2."cutoffAt" DESC, d2."id" DESC
+               LIMIT 1) AS last_draw,
              MAX(d."cutoffAt") AS last_cutoff
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d."id" = b."drawId"
@@ -444,7 +454,7 @@ const churnedCustomers = define({
         billsBefore: num(row.bills),
         spendBefore: money(row.spend),
         lastDraw: sanitizeLabel(row.last_draw),
-        lastSeenAt: row.last_cutoff.toISOString(),
+        lastSeenAt: toInstant(row.last_cutoff).toISOString(),
       })),
     };
   },

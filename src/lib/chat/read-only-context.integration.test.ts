@@ -130,4 +130,21 @@ describe("จับชื่อลูกค้าที่ถูกเอ่ย�
     expect(exact).toContain("ลูกค้า100%");
     expect(exact).not.toContain("วิภาดา");
   });
+
+  // เคสข้างบนจับไม่ได้ว่า escape จริงไหม เพราะ % ท้ายชื่อตรงกับคำถามอยู่ดี
+  // _ กลางชื่อต้องตรงกับ _ เท่านั้น ไม่ใช่อักขระอะไรก็ได้หนึ่งตัว
+  test("_ ในชื่อลูกค้าไม่ตรงกับอักขระอื่น", async () => {
+    await billFor("ร้าน_ดี");
+    await billFor("ป้า%ศรี");
+    await billFor("สมชาย");
+
+    // เอ่ยชื่อสมชายด้วย เพื่อให้เข้าทางจับชื่อ ถ้าไม่ตรงใครเลยระบบจะคืนบิลล่าสุดทั้งหมดแทน
+    const unrelated = customersIn(await buildReadOnlyBusinessContext(f.actors.OWNER, "บิลของสมชาย ร้านXดี กับป้าคนนี้ศรี"));
+    expect(unrelated).toContain("สมชาย");
+    expect(unrelated).not.toContain("ร้าน_ดี");
+    expect(unrelated).not.toContain("ป้า%ศรี");
+
+    const exact = customersIn(await buildReadOnlyBusinessContext(f.actors.OWNER, "บิลของร้าน_ดี"));
+    expect(exact).toContain("ร้าน_ดี");
+  });
 });

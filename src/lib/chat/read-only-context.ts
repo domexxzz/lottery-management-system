@@ -39,14 +39,21 @@ const CUSTOMER_LOOKBACK_DAYS = 365;
  */
 function matchedCustomerTitles(organizationId: string, query: string): Promise<{ title: string }[]> {
   const since = new Date(Date.now() - CUSTOMER_LOOKBACK_DAYS * 86_400_000);
-  // ILIKE กลับทาง: ถาม Postgres ว่าชื่อไหน "อยู่ข้างใน" คำถาม ไม่ใช่ขอชื่อทั้งหมดมาเทียบเอง
+  /*
+   * LIKE กลับทาง: ถามฐานข้อมูลว่าชื่อไหน "อยู่ข้างใน" คำถาม ไม่ใช่ขอชื่อทั้งหมดมาเทียบเอง
+   *
+   * LOWER ทั้งสองข้างแทน ILIKE ที่ SQLite ไม่มี (ภาษาไทยไม่มีตัวพิมพ์เล็กใหญ่อยู่แล้ว)
+   * ชื่อลูกค้าเป็นแพตเทิร์น จึงต้อง escape % และ _ ไม่งั้นชื่อที่มีอักขระพวกนี้จะ
+   * กลายเป็น wildcard ใช้ ! เป็นอักขระ escape เพราะ backslash ใน tagged template
+   * ถูก JS กินก่อนถึง SQL (ของเดิมเขียน '\%' แต่ SQL ที่ส่งจริงคือ '%' จึงไม่ได้ escape)
+   */
   return prisma.$queryRaw<{ title: string }[]>`
     SELECT DISTINCT b."title"
     FROM ${billsTable()} b
     WHERE b."organizationId" = ${organizationId}
       AND b."createdAt" >= ${since}
       AND length(trim(b."title")) >= 2
-      AND ${query} ILIKE '%' || replace(replace(replace(trim(b."title"), '\', '\\'), '%', '\%'), '_', '\_') || '%'
+      AND LOWER(${query}) LIKE '%' || replace(replace(replace(LOWER(trim(b."title")), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!'
     LIMIT ${DETAIL_LIMIT}
   `;
 }

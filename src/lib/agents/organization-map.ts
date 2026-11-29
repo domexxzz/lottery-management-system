@@ -60,18 +60,24 @@ type StatRow = {
   thaiPromotionDraws: number;
   laoPromotionDraws: number;
   settledDraws: number;
-  /**
-   * อัตราที่ใช้จริง แยกเป็นเรตปกติกับเรตโปรโมชั่น
-   *
-   * เก็บเป็นรายการของอัตราที่ไม่ซ้ำกัน ไม่ใช่ค่าเฉลี่ย เพราะค่าเฉลี่ยถ่วงน้ำหนัก
-   * เป็นตัวเลขที่ไม่ปรากฏในข้อตกลงกับใครเลยและกระทบยอดด้วยมือไม่ได้
-   * ตั้ง 32 ไว้ก็ต้องเห็น 32 ไม่ใช่ 31.97
-   */
-  /* ARRAY_AGG คืนค่าดิบจากคอลัมน์ จึงเป็นหน่วยหนึ่งในหมื่น ไม่ใช่เปอร์เซ็นต์ */
-  thaiBaseRates: MoneyValue[];
-  thaiPromotionRates: MoneyValue[];
-  laoBaseRates: MoneyValue[];
-  laoPromotionRates: MoneyValue[];
+};
+
+/**
+ * อัตราที่ใช้จริง แยกเป็นเรตปกติกับเรตโปรโมชั่น
+ *
+ * เก็บเป็นรายการของอัตราที่ไม่ซ้ำกัน ไม่ใช่ค่าเฉลี่ย เพราะค่าเฉลี่ยถ่วงน้ำหนัก
+ * เป็นตัวเลขที่ไม่ปรากฏในข้อตกลงกับใครเลยและกระทบยอดด้วยมือไม่ได้
+ * ตั้ง 32 ไว้ก็ต้องเห็น 32 ไม่ใช่ 31.97
+ */
+type RateList = "thaiBaseRates" | "thaiPromotionRates" | "laoBaseRates" | "laoPromotionRates";
+
+type RateRow = {
+  agentId: string;
+  group: "THAI" | "LAO";
+  /** 0/1 ไม่ใช่ boolean เพื่อให้ได้ชนิดเดียวกันทั้ง Postgres และ SQLite */
+  promo: number | bigint;
+  /** ค่าดิบจากคอลัมน์ หน่วยหนึ่งในหมื่น ไม่ใช่เปอร์เซ็นต์ */
+  rate: MoneyValue;
 };
 
 type CustomerRow = {
@@ -87,7 +93,7 @@ type CustomerRow = {
 /** draws: id งวดเดียว, รายการ id (ช่วงวันที่) หรือ undefined = ทุกงวด */
 export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
   requirePermission(actor, "report.viewAllAgents");
-  const [agents, stats, topCustomers] = await Promise.all([
+  const [agents, stats, topCustomers, rateRows] = await Promise.all([
     prisma.agent.findMany({
       where: {
         ...orgScope(actor),
@@ -130,10 +136,6 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
                CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT') AS INTEGER) AS "thaiPromotionDraws",
                CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')) AS INTEGER) AS "laoPromotionDraws",
                CAST(COUNT(*) AS INTEGER) AS "settledDraws",
-               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiBaseRates",
-               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT'), '{}') AS "thaiPromotionRates",
-               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE NOT s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoBaseRates",
-               COALESCE(ARRAY_AGG(DISTINCT s."commissionRateSnapshot") FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')), '{}') AS "laoPromotionRates",
                COALESCE(CAST(SUM(s.commission) AS BIGINT), 0) AS commission,
                COALESCE(CAST(SUM(s.net) AS BIGINT), 0) AS net
         FROM ${table("settlements")} s
@@ -153,10 +155,6 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
              CAST(COALESCE(sa."thaiPromotionDraws", 0) AS INTEGER) AS "thaiPromotionDraws",
              CAST(COALESCE(sa."laoPromotionDraws", 0) AS INTEGER) AS "laoPromotionDraws",
              CAST(COALESCE(sa."settledDraws", 0) AS INTEGER) AS "settledDraws",
-             COALESCE(sa."thaiBaseRates", '{}') AS "thaiBaseRates",
-             COALESCE(sa."thaiPromotionRates", '{}') AS "thaiPromotionRates",
-             COALESCE(sa."laoBaseRates", '{}') AS "laoBaseRates",
-             COALESCE(sa."laoPromotionRates", '{}') AS "laoPromotionRates",
              COALESCE(sa.commission, 0) AS commission,
              COALESCE(sa.net, 0) AS net
       FROM ${table("agents")} a
@@ -195,7 +193,39 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
       WHERE rank <= ${CUSTOMER_PREVIEW_LIMIT}
       ORDER BY "agentId", rank
     `),
+    /*
+     * อัตราค่าคอมที่ใช้จริง หนึ่งแถวต่อ (agent, กลุ่มหวย, เข้าโปรฯ, อัตรา) ที่ไม่ซ้ำกัน
+     *
+     * เดิมรวมเป็นอาเรย์ด้วย ARRAY_AGG(DISTINCT ...) FILTER (...) ซึ่ง SQLite ไม่มี
+     * SELECT DISTINCT ให้ชุดค่าเดียวกันแล้วจัดเป็นรายการที่ statsWithRates
+     * เงื่อนไขกลุ่มหวยและขอบเขตงวดเหมือนคอลัมน์เดิมทุกตัว
+     * promo แปลงเป็น 0/1 ใน SQL เพราะ SQLite คืน boolean เป็นตัวเลขอยู่แล้ว
+     * จะได้ชนิดเดียวกันทั้งสองฐาน
+     */
+    prisma.$queryRaw<RateRow[]>(Prisma.sql`
+      SELECT DISTINCT s."agentId",
+             CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN 'THAI' ELSE 'LAO' END AS "group",
+             CASE WHEN s."commissionPromotionApplied" THEN 1 ELSE 0 END AS promo,
+             s."commissionRateSnapshot" AS rate
+      FROM ${table("settlements")} s
+      INNER JOIN ${table("draws")} d
+        ON d.id = s."drawId" AND d."organizationId" = s."organizationId"
+      WHERE ${settlementWhere(actor, draws)}
+        AND d."lotteryType" IN ('THAI_GOVERNMENT', 'LAO', 'LAO_SET')
+    `),
   ]);
+
+  const ratesByAgent = new Map<string, Record<RateList, MoneyValue[]>>();
+  for (const row of rateRows) {
+    const lists = ratesByAgent.get(row.agentId) ?? { thaiBaseRates: [], thaiPromotionRates: [], laoBaseRates: [], laoPromotionRates: [] };
+    const promoted = Number(row.promo) === 1;
+    const list: RateList = row.group === "THAI"
+      ? (promoted ? "thaiPromotionRates" : "thaiBaseRates")
+      : (promoted ? "laoPromotionRates" : "laoBaseRates");
+    lists[list].push(row.rate);
+    ratesByAgent.set(row.agentId, lists);
+  }
+  const ratesOf = (agentId: string, list: RateList) => rates(ratesByAgent.get(agentId)?.[list] ?? []);
 
   return {
     agents,
@@ -211,10 +241,10 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
       thaiPromotionDraws: row.thaiPromotionDraws,
       laoPromotionDraws: row.laoPromotionDraws,
       settledDraws: row.settledDraws,
-      thaiBaseRates: rates(row.thaiBaseRates),
-      thaiPromotionRates: rates(row.thaiPromotionRates),
-      laoBaseRates: rates(row.laoBaseRates),
-      laoPromotionRates: rates(row.laoPromotionRates),
+      thaiBaseRates: ratesOf(row.agentId, "thaiBaseRates"),
+      thaiPromotionRates: ratesOf(row.agentId, "thaiPromotionRates"),
+      laoBaseRates: ratesOf(row.agentId, "laoBaseRates"),
+      laoPromotionRates: ratesOf(row.agentId, "laoPromotionRates"),
       commission: number(row.commission),
       net: number(row.net),
     })),
