@@ -17,7 +17,8 @@ import { argon2Verify } from "hash-wasm";
  * ของ Workers แผนฟรี การขึ้น Workers จึงต้องใช้แผนเสียเงินเท่านั้น
  */
 
-const PBKDF2_ITERATIONS = 210_000;
+// Workers Web Crypto rejects PBKDF2 iteration counts above 100,000.
+const PBKDF2_ITERATIONS = 100_000;
 const HASH_LENGTH = 32;
 const SALT_BYTES = 16;
 

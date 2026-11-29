@@ -24,7 +24,7 @@ describe("ความเข้ากันได้กับแฮชเดิ�
 describe("แฮชและตรวจรหัสผ่าน", () => {
   test("แฮชแล้วตรวจกลับได้ และได้รูปแบบ PBKDF2 สำหรับ Web Crypto", async () => {
     const hash = await hashPassword("SomePassword99");
-    expect(hash.startsWith("$pbkdf2-sha256$210000$")).toBe(true);
+    expect(hash.startsWith("$pbkdf2-sha256$100000$")).toBe(true);
     expect(await verifyPassword(hash, "SomePassword99")).toBe(true);
     expect(await verifyPassword(hash, "SomePassword98")).toBe(false);
   });
