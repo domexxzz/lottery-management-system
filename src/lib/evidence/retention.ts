@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
-import { databaseSchema, prisma } from "@/lib/db";
-import { writeAudit } from "@/lib/audit";
+import { prisma } from "@/lib/db";
+import { auditStatement, BatchGuardError, chunked, execute, guard, runBatch, table } from "@/lib/batch";
 import { requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError } from "@/lib/errors";
 import { getStorageProvider } from "@/lib/storage/provider";
@@ -16,7 +16,7 @@ export { daysUntilExpiry, evidenceCutoff, evidenceExpiresAt, EVIDENCE_RETENTION_
  * - Owner/Admin ลบหลักฐานทั้งหมดได้ในครั้งเดียว (deleteAllEvidence)
  *
  * ทั้งสองทางไม่สนสถานะการตรวจ (รอตรวจ / ผ่าน / ตีกลับ) และไม่เปลี่ยนสถานะบิลหรือการตรวจอื่นใด
- * ลบแถวในฐานข้อมูลก่อนใน transaction เดียวพร้อม Audit แล้วค่อยลบไฟล์ใน Storage
+ * ลบแถวในฐานข้อมูลก่อนใน batch เดียวพร้อม Audit แล้วค่อยลบไฟล์ใน Storage (หลัง commit เท่านั้น)
  * ถ้าลบไฟล์ไม่สำเร็จ แถวก็หายไปแล้ว ไม่มีทางเปิดดูรูปนั้นได้อีก (เหมือนการลบทีละรูปเดิม)
  */
 
@@ -24,11 +24,6 @@ const DELETE_BATCH = 500;
 const STORAGE_CONCURRENCY = 8;
 
 type Row = { id: string; organizationId: string; storageKey: string; drawId: string; drawName: string };
-
-function table(name: "bill_attachments" | "bills" | "draws") {
-  const schema = databaseSchema().replaceAll('"', '""');
-  return Prisma.raw(`"${schema}"."${name}"`);
-}
 
 /** ลบแถวชุดหนึ่ง (องค์กรเดียว) พร้อม Audit สรุป แล้วลบไฟล์ คืนจำนวนที่ลบ */
 async function deleteRows(
@@ -45,11 +40,29 @@ async function deleteRows(
     byDraw.set(row.drawId, entry);
   }
 
-  const deleted = await prisma.$transaction(async (tx) => {
-    // ไฟล์ใหม่ที่อ้างถึงไฟล์เก่าในชุดนี้ ตัดการอ้างอิงก่อน ไม่งั้นติด unique FK
-    await tx.billAttachment.updateMany({ where: { replacesId: { in: ids } }, data: { replacesId: null } });
-    const result = await tx.billAttachment.deleteMany({ where: { id: { in: ids }, organizationId: audit.organizationId } });
-    await writeAudit(tx, {
+  /*
+   * batch เดียว (Phase 3)
+   *
+   *   1. ล็อกแถวทั้งชุด แล้ว guard ว่ายังอยู่ครบทุกแถว: จำนวนใน Audit คือจำนวนที่อ่านมา (batch อ่าน
+   *      จำนวนที่ลบได้จริงกลางทางไม่ได้) ถ้ามีแถวถูกลบไปพร้อมกัน จำนวนจะไม่ตรง ทั้ง batch ย้อน
+   *      แล้วผู้เรียกเลือกชุดใหม่ ซึ่งไม่มีแถวที่หายไปแล้ว การล็อกก่อนทำให้ไม่มีใครลบแทรกหลัง guard
+   *   2. ไฟล์ใหม่ที่อ้างถึงไฟล์เก่าในชุดนี้ ตัดการอ้างอิงก่อน ไม่งั้นติด unique FK
+   *   3. ลบแถว พร้อม Audit สรุป
+   * ทุกคำสั่งที่มีรายการ id แบ่งตามเพดานพารามิเตอร์ ชุดหนึ่งมีได้ถึง DELETE_BATCH แถว
+   * ล็อกแถวหลักฐานก่อนแถวที่อ้างถึงมัน ลำดับเดียวกับ deleteDraftAttachment ไม่ให้รอกันเป็นวง
+   */
+  const attachments = table("bill_attachments");
+  const now = new Date();
+  const inChunk = (part: readonly string[]) => Prisma.sql`"id" IN (${Prisma.join(part)}) AND "organizationId" = ${audit.organizationId}`;
+  const deletes = chunked(ids, 1, (part) => execute(Prisma.sql`DELETE FROM ${attachments} WHERE ${inChunk(part)}`), 1);
+  const statements = [
+    ...chunked(ids, 1, (part) => execute(Prisma.sql`UPDATE ${attachments} SET "updatedAt" = "updatedAt" WHERE ${inChunk(part)}`), 1),
+    ...chunked(ids, 1, (part) => guard("evidence-bulk-rows-present", Prisma.sql`
+      (SELECT COUNT(*) FROM ${attachments} WHERE ${inChunk(part)}) = CAST(${part.length} AS INTEGER)`), 3),
+    ...chunked(ids, 1, (part) => execute(Prisma.sql`
+      UPDATE ${attachments} SET "replacesId" = NULL, "updatedAt" = ${now} WHERE "replacesId" IN (${Prisma.join(part)})`), 1),
+    ...deletes,
+    auditStatement({
       organizationId: audit.organizationId,
       actorId: audit.actorId,
       requestId: audit.requestId,
@@ -58,13 +71,23 @@ async function deleteRows(
       entityType: "BillAttachment",
       entityId: "bulk",
       before: {
-        count: result.count,
+        count: rows.length,
         draws: [...byDraw].map(([drawId, entry]) => ({ drawId, drawName: entry.drawName, count: entry.count })),
       },
       reason: audit.reason,
-    });
-    return result.count;
-  });
+    }, now),
+  ];
+  let deleted: number;
+  try {
+    const results = await runBatch(statements);
+    const firstDelete = statements.indexOf(deletes[0]!);
+    deleted = results.slice(firstDelete, firstDelete + deletes.length).reduce<number>((sum, count) => sum + Number(count), 0);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // แถวบางแถวถูกลบไปพร้อมกัน (ลบทีละรูป หรือ job อีกตัว) ผู้ลบคนนั้นลบไฟล์ของมันเอง
+    // คืน 0 ให้ผู้เรียกเลือกชุดใหม่จากแถวที่ยังเหลือ
+    return 0;
+  }
 
   // ลบไฟล์ทีละไม่กี่ไฟล์พร้อมกัน ไม่ให้ยิง Storage ทีเดียวเป็นพัน
   const keys = rows.map((row) => row.storageKey);

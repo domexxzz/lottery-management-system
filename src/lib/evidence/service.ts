@@ -1,9 +1,9 @@
-import { toSatang } from "@/lib/money";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { Prisma, type AttachmentStatus, type AttachmentType } from "@prisma/client";
+import { AttachmentStatus, AttachmentType, PaymentVerificationStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { writeAudit, type TxClient } from "@/lib/audit";
+import type { TxClient } from "@/lib/audit";
+import { auditStatement, BatchGuardError, chunked, enumLiteral, execute, guard, runBatch, newToken, table, type BatchStatement } from "@/lib/batch";
 import { billScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -109,6 +109,60 @@ async function visibleBill(actor: Actor, billId: string) {
   return bill;
 }
 
+/*
+ * ตัวช่วย SQL ของ batch หลักฐาน (Phase 3)
+ *
+ * ทุก batch ที่เขียนหลักฐานหรือข้อมูลการชำระของบิล เริ่มด้วยการล็อกแถวบิล (lockBillStatement)
+ * ตาราง bill_attachments และ bill_payments ไม่มี writeToken ให้จอง ถ้าไม่ล็อก guard ที่ตามมา
+ * เป็นแค่การอ่าน ซึ่งบน Postgres ไม่กันอีกคำขอที่อ่านพร้อมกัน (สองคนแนบรูปพร้อมกันจะเห็นว่ายังไม่เต็ม
+ * ทั้งคู่ สองคนตรวจพร้อมกันจะเขียน Audit ซ้อน) เมื่อทุกเส้นทางล็อกแถวบิลก่อน คำขอที่มาทีหลังจะรอ
+ * แล้ว guard ของมันเห็นผลของคำขอแรกแล้ว (ดูหัวไฟล์ batch.ts เรื่อง READ COMMITTED)
+ * การยืนยันบิลและการปิดงวดแก้แถวบิลเหมือนกัน จึงไม่สลับลำดับกับการเขียนหลักฐานของบิลเดียวกัน
+ *
+ * ไม่แตะ writeToken ของบิล เพราะ writeToken หมายถึง "รายการเลขในบิลเปลี่ยน" การแนบรูปไม่ได้เปลี่ยน
+ * รายการ ถ้าเปลี่ยนโทเคน ร่างที่ Agent เปิดค้างไว้จะยืนยันไม่ได้โดยไม่มีเหตุ updatedAt ก็คงค่าเดิม
+ */
+function lockBillStatement(billId: string): BatchStatement {
+  return execute(Prisma.sql`UPDATE ${table("bills")} SET "updatedAt" = "updatedAt" WHERE "id" = ${billId}`);
+}
+
+/**
+ * หลักฐาน "ที่ใช้อยู่" ของแถว alias a: ยังไม่มีแถวอื่นมาแทน (ไม่มี replacesId ชี้มา)
+ * นิยามเดียวกับ evidenceReadySql ใน bills/service.ts และ replacedBy: null ของ Prisma
+ */
+function activeSql(): Prisma.Sql {
+  return Prisma.sql`NOT EXISTS (SELECT 1 FROM ${table("bill_attachments")} r WHERE r."replacesId" = a."id")`;
+}
+
+/**
+ * การเขียนชนกับ unique constraint (idempotencyKey, storageKey, replacesId หรือเลขอ้างอิงการชำระ)
+ *
+ * runBatch ส่งต่อ error ของ raw SQL ตามที่ adapter ให้มา ซึ่งไม่ใช่ P2002 ของ Prisma Client
+ * จึงดูจากรหัส SQLSTATE 23505 (Postgres) หรือข้อความ UNIQUE constraint failed (SQLite/D1) ในทุกชั้นของ error
+ */
+function isUniqueViolation(error: unknown, depth = 0): boolean {
+  if (depth > 5 || error === null || typeof error !== "object") return false;
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return true;
+  const record = error as { message?: unknown; code?: unknown; meta?: unknown; cause?: unknown };
+  const text = `${typeof record.message === "string" ? record.message : ""} ${String(record.code ?? "")} ${record.meta ? JSON.stringify(record.meta) : ""}`;
+  if (/23505|unique constraint|UniqueConstraintViolation/i.test(text)) return true;
+  return isUniqueViolation(record.cause, depth + 1);
+}
+
+const attachmentInclude = { uploadedBy: { select: { displayName: true } }, verifiedBy: { select: { displayName: true } } } as const;
+
+/**
+ * แถวที่บันทึกไว้แล้วด้วย Upload token นี้ (คำขอซ้ำ) คืน null ถ้ายังไม่มี
+ * ใช้ทั้งก่อนอัปโหลดและหลัง batch ถูกย้อน เพราะคำขอซ้ำที่ส่งพร้อมกันจะชนกันที่ batch ไม่ใช่ที่ด่านแรก
+ */
+async function idempotentAttachment(actor: Actor, billId: string, idempotencyKey: string) {
+  const idempotent = await prisma.billAttachment.findUnique({ where: { idempotencyKey }, include: attachmentInclude });
+  if (!idempotent) return null;
+  if (idempotent.organizationId !== actor.organizationId || idempotent.billId !== billId) throw new ConflictError("Upload token ถูกใช้งานแล้ว");
+  const duplicateCount = await countDuplicates(actor, idempotent.checksum);
+  return attachmentDto(idempotent, duplicateCount);
+}
+
 export async function uploadBillAttachment(
   actor: Actor,
   billId: string,
@@ -120,16 +174,113 @@ export async function uploadBillAttachment(
     throw new ValidationError("Upload token ไม่ถูกต้อง");
   }
 
-  const idempotent = await prisma.billAttachment.findUnique({
-    where: { idempotencyKey: input.idempotencyKey },
-    include: { uploadedBy: { select: { displayName: true } }, verifiedBy: { select: { displayName: true } } },
+  const idempotent = await idempotentAttachment(actor, billId, input.idempotencyKey);
+  if (idempotent) return idempotent;
+
+  const { bill, replacement, maxFilesPerBill } = await checkUploadAllowed(actor, billId, input);
+  const processed = await validateAndProcessEvidenceImage({
+    bytes: input.bytes,
+    fileName: input.fileName,
+    declaredMimeType: input.declaredMimeType,
   });
-  if (idempotent) {
-    if (idempotent.organizationId !== actor.organizationId || idempotent.billId !== billId) throw new ConflictError("Upload token ถูกใช้งานแล้ว");
-    const duplicateCount = await countDuplicates(actor, idempotent.checksum);
-    return attachmentDto(idempotent, duplicateCount);
+
+  // นามสกุลตามเนื้อไฟล์จริง ไม่ fix เป็น .webp แล้ว เพราะการแปลงฟอร์แมตย้ายไป
+  // ทำที่เบราว์เซอร์ ไฟล์ที่ยิง API ตรงจึงยังเป็น jpg หรือ png ได้ (ดู image.ts)
+  const storageKey = `organizations/${bill.organizationId}/draws/${bill.drawId}/bills/${bill.id}/${randomUUID()}.${processed.extension}`;
+  await storage.upload({
+    key: storageKey,
+    body: processed.body,
+    contentType: processed.mimeType,
+    metadata: { checksum: processed.originalChecksum, uploader: actor.userId },
+  });
+
+  const id = newToken();
+  try {
+    const stored = await storage.getObjectMetadata(storageKey);
+    if (stored.size !== processed.body.length) throw new Error("ขนาด Object หลัง Upload ไม่ตรงกับไฟล์ที่ประมวลผล");
+
+    /*
+     * batch เดียว (Phase 3): ไฟล์อยู่ใน Storage แล้ว เหลือ metadata กับ Audit ที่ต้องเกิดพร้อมกัน
+     *
+     *   1. ล็อกแถวบิล ให้คำขอแนบรูปของบิลเดียวกันเข้าทีละคำขอ
+     *   2. สถานะบิลยังรับหลักฐาน (กฎเดียวกับ canAddEvidence / canReplaceRejectedEvidence ใน policy.ts)
+     *      ตรวจใหม่ ณ ตอนเขียน เพราะบิลอาจถูกปิดรับหรือปิดบัญชีระหว่างประมวลผลรูป
+     *   3. ไฟล์เดิมที่จะเปลี่ยนยังถูกตีกลับและยังไม่มีไฟล์อื่นมาแทน
+     *   4. ใส่แถวใหม่ แถวแทนที่และการ "เลิกใช้" ไฟล์เดิมคือแถวเดียวกัน (replacesId) จึงเปลี่ยนพร้อมกันเสมอ
+     *      Upload token ซ้ำชน unique ของ idempotencyKey ทั้ง batch ย้อน
+     *   5. จำนวนรูปที่ใช้อยู่ยังไม่เกินเพดาน นับหลังใส่แถวใหม่ (คำขอที่สองที่รอล็อกในข้อ 1 จะเห็นแถวของคำขอแรก)
+     *   6. Audit
+     *
+     * ไม่มีการเขียน bill_payments แล้ว: ด่านด้านบนปฏิเสธ PAYMENT_EVIDENCE ก่อนถึงตรงนี้เสมอ
+     * (เส้นทาง upsert ข้อมูลการชำระเดิมเข้าไม่ถึงตั้งแต่เลิกรับสลิป) ข้อมูลการชำระที่แนบมากับ
+     * หลักฐานประเภทอื่นยังถูกตรวจรูปแบบและเลขอ้างอิงซ้ำเหมือนเดิม แต่ไม่ถูกบันทึก เหมือนเดิม
+     */
+    const now = new Date();
+    const bills = table("bills");
+    const attachments = table("bill_attachments");
+    await runBatch([
+      lockBillStatement(bill.id),
+      guard("evidence-bill-accepts-upload", Prisma.sql`EXISTS (
+        SELECT 1 FROM ${bills} b
+         WHERE b."id" = ${bill.id} AND b."organizationId" = ${bill.organizationId}
+           AND ${replacement ? Prisma.sql`b."status" NOT IN ('SETTLED', 'CANCELLED')` : Prisma.sql`b."status" IN ('DRAFT', 'CONFIRMED')`})`),
+      ...(replacement ? [guard("evidence-replaces-active-rejected", Prisma.sql`EXISTS (
+        SELECT 1 FROM ${attachments} a
+         WHERE a."id" = ${replacement.id} AND a."billId" = ${bill.id} AND a."organizationId" = ${bill.organizationId}
+           AND a."type" = ${enumLiteral(AttachmentType, replacement.type)} AND a."status" = 'REJECTED' AND ${activeSql()})`)] : []),
+      execute(Prisma.sql`
+        INSERT INTO ${attachments}
+          ("id", "organizationId", "billId", "paymentId", "type", "storageKey", "originalName", "mimeType", "fileSize",
+           "checksum", "idempotencyKey", "uploadedById", "status", "replacesId", "createdAt", "updatedAt")
+        VALUES (${id}, ${bill.organizationId}, ${bill.id}, NULL, ${enumLiteral(AttachmentType, input.type)}, ${storageKey},
+                ${safeOriginalName(input.fileName)}, ${processed.mimeType}, CAST(${processed.body.length} AS INTEGER),
+                ${processed.originalChecksum}, ${input.idempotencyKey}, ${actor.userId}, 'PENDING', ${replacement?.id ?? null}, ${now}, ${now})`),
+      ...(replacement ? [] : [guard("evidence-max-files", Prisma.sql`
+        (SELECT COUNT(*) FROM ${attachments} a WHERE a."billId" = ${bill.id} AND ${activeSql()}) <= CAST(${maxFilesPerBill} AS INTEGER)`)]),
+      auditStatement({
+        organizationId: bill.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: replacement ? "FILE_REPLACED" : "FILE_UPLOADED",
+        entityType: "BillAttachment",
+        entityId: id,
+        before: replacement ? { attachmentId: replacement.id, status: replacement.status } : undefined,
+        after: { billId: bill.id, type: input.type, status: "PENDING", checksum: processed.originalChecksum },
+      }, now),
+    ]);
+  } catch (error) {
+    // batch ไม่ได้ commit แถวที่ชี้ไฟล์นี้จึงไม่มี ลบไฟล์ทิ้งเพื่อไม่ให้มีไฟล์กำพร้าใน Storage
+    try {
+      await storage.delete(storageKey);
+    } catch (cleanupError) {
+      console.error("Failed to clean orphaned evidence object", { storageKey, cleanupError });
+    }
+    if (error instanceof BatchGuardError || isUniqueViolation(error)) {
+      // คำขอซ้ำที่ส่งพร้อมกัน (กดซ้ำ เน็ตหลุดแล้วส่งใหม่): อีกคำขอบันทึกไปแล้ว คืนแถวนั้นเหมือนคำขอซ้ำตามลำดับ
+      const retried = await idempotentAttachment(actor, billId, input.idempotencyKey);
+      if (retried) return retried;
+      if (error instanceof BatchGuardError) {
+        // เงื่อนไขเปลี่ยนระหว่างอัปโหลด ตรวจใหม่เพื่อบอกเหตุผลจริง (บิลปิดรับ รูปเต็ม ไฟล์เดิมถูกเปลี่ยนไปแล้ว)
+        await checkUploadAllowed(actor, billId, input);
+        throw new ConflictError("หลักฐานของบิลนี้ถูกแก้ไขพร้อมกัน กรุณาลองใหม่");
+      }
+      throw new ConflictError("คำขออัปโหลดหรือข้อมูลการชำระเงินนี้ถูกบันทึกแล้ว");
+    }
+    throw error;
   }
 
+  // อ่านหลัง batch commit แล้ว และอยู่นอก try ด้านบน: ถ้าอ่านพลาด ห้ามลบไฟล์ของแถวที่บันทึกแล้ว
+  const created = await prisma.billAttachment.findUniqueOrThrow({ where: { id }, include: attachmentInclude });
+  const duplicateCount = await countDuplicates(actor, created.checksum);
+  return attachmentDto(created, duplicateCount);
+}
+
+/**
+ * ด่านตรวจก่อนอัปโหลด อ่านนอก batch เพื่อให้ข้อความ error อ่านรู้เรื่อง
+ * ใช้ตัดสินความถูกต้องไม่ได้ (batch ตรวจซ้ำใน SQL) แต่เรียกซ้ำหลัง batch ถูกย้อนเพื่อหาเหตุผล
+ */
+async function checkUploadAllowed(actor: Actor, billId: string, input: UploadEvidenceInput) {
   const bill = await visibleBill(actor, billId);
   const replacement = input.replacesId
     ? await prisma.billAttachment.findFirst({
@@ -178,94 +329,7 @@ export async function uploadBillAttachment(
     });
     if (reusedReference) throw new ConflictError("หมายเลขอ้างอิงการชำระเงินนี้เคยถูกใช้แล้ว กรุณาตรวจสอบ");
   }
-  const processed = await validateAndProcessEvidenceImage({
-    bytes: input.bytes,
-    fileName: input.fileName,
-    declaredMimeType: input.declaredMimeType,
-  });
-
-  // นามสกุลตามเนื้อไฟล์จริง ไม่ fix เป็น .webp แล้ว เพราะการแปลงฟอร์แมตย้ายไป
-  // ทำที่เบราว์เซอร์ ไฟล์ที่ยิง API ตรงจึงยังเป็น jpg หรือ png ได้ (ดู image.ts)
-  const storageKey = `organizations/${bill.organizationId}/draws/${bill.drawId}/bills/${bill.id}/${randomUUID()}.${processed.extension}`;
-  await storage.upload({
-    key: storageKey,
-    body: processed.body,
-    contentType: processed.mimeType,
-    metadata: { checksum: processed.originalChecksum, uploader: actor.userId },
-  });
-
-  try {
-    const stored = await storage.getObjectMetadata(storageKey);
-    if (stored.size !== processed.body.length) throw new Error("ขนาด Object หลัง Upload ไม่ตรงกับไฟล์ที่ประมวลผล");
-
-    const created = await prisma.$transaction(async (tx) => {
-      let paymentId: string | null = null;
-      if (input.type === "PAYMENT_EVIDENCE" && parsedPayment) {
-        const payment = await tx.billPayment.upsert({
-          where: { billId: bill.id },
-          create: {
-            organizationId: bill.organizationId,
-            billId: bill.id,
-            ...parsedPayment,
-            amount: toSatang(parsedPayment.amount),
-          },
-          update: {
-            ...parsedPayment,
-            amount: toSatang(parsedPayment.amount),
-            verificationStatus: "PENDING",
-            verifiedById: null,
-            verifiedAt: null,
-            rejectionReason: null,
-          },
-          select: { id: true },
-        });
-        paymentId = payment.id;
-      }
-
-      const row = await tx.billAttachment.create({
-        data: {
-          organizationId: bill.organizationId,
-          billId: bill.id,
-          paymentId,
-          type: input.type,
-          storageKey,
-          originalName: safeOriginalName(input.fileName),
-          mimeType: processed.mimeType,
-          fileSize: processed.body.length,
-          checksum: processed.originalChecksum,
-          idempotencyKey: input.idempotencyKey,
-          uploadedById: actor.userId,
-          replacesId: replacement?.id ?? null,
-        },
-        include: { uploadedBy: { select: { displayName: true } }, verifiedBy: { select: { displayName: true } } },
-      });
-
-      await writeAudit(tx, {
-        organizationId: bill.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: replacement ? "FILE_REPLACED" : "FILE_UPLOADED",
-        entityType: "BillAttachment",
-        entityId: row.id,
-        before: replacement ? { attachmentId: replacement.id, status: replacement.status } : undefined,
-        after: { billId: bill.id, type: row.type, status: row.status, checksum: row.checksum },
-      });
-      return row;
-    });
-    const duplicateCount = await countDuplicates(actor, created.checksum);
-    return attachmentDto(created, duplicateCount);
-  } catch (error) {
-    try {
-      await storage.delete(storageKey);
-    } catch (cleanupError) {
-      console.error("Failed to clean orphaned evidence object", { storageKey, cleanupError });
-    }
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      throw new ConflictError("คำขออัปโหลดหรือข้อมูลการชำระเงินนี้ถูกบันทึกแล้ว");
-    }
-    throw error;
-  }
+  return { bill, replacement, maxFilesPerBill: config.maxFilesPerBill };
 }
 
 /**
@@ -351,6 +415,66 @@ export async function deleteDraftAttachment(
   attachmentId: string,
   storage: PrivateObjectStorage = getStorageProvider(),
 ): Promise<void> {
+  const { attachment, ownerDelete } = await loadDeletableAttachment(actor, attachmentId);
+
+  /*
+   * batch เดียว (Phase 3)
+   *
+   *   1. ล็อกแถวบิล ลบพร้อมการยืนยันบิลหรือการแนบไฟล์แทนของบิลเดียวกันไม่ได้
+   *   2. ล็อกแถวหลักฐานก่อนแถวที่อ้างถึงมัน ลำดับเดียวกับการลบตามอายุ (retention.ts) ไม่ให้รอกันเป็นวง
+   *   3. ตรวจใหม่ ณ ตอนเขียน: แถวยังอยู่ และถ้าไม่ใช่ Owner บิลยังเป็นร่างและยังไม่มีไฟล์อื่นมาแทน
+   *      ไม่งั้นบิลที่เพิ่งถูกยืนยันจะเสียหลักฐานที่การยืนยันใช้ตัดสินไปแล้ว
+   *   4. ลบแถว (Owner ตัดความสัมพันธ์เวอร์ชันใหม่ก่อน) พร้อม Audit
+   * ไฟล์ใน Storage ลบหลัง batch commit เท่านั้น
+   */
+  const now = new Date();
+  const attachments = table("bill_attachments");
+  try {
+    await runBatch([
+      lockBillStatement(attachment.billId),
+      execute(Prisma.sql`UPDATE ${attachments} SET "updatedAt" = "updatedAt" WHERE "id" = ${attachment.id}`),
+      guard("evidence-deletable", Prisma.sql`EXISTS (
+        SELECT 1 FROM ${attachments} a
+         WHERE a."id" = ${attachment.id} AND a."organizationId" = ${attachment.organizationId}
+         ${ownerDelete ? Prisma.empty : Prisma.sql`
+           AND ${activeSql()}
+           AND EXISTS (SELECT 1 FROM ${table("bills")} b WHERE b."id" = a."billId" AND b."status" = 'DRAFT')`})`),
+      // ตัดความสัมพันธ์เวอร์ชันใหม่ก่อน เพื่อให้ Owner ลบหลักฐานเก่าได้โดยไม่ชน unique FK
+      ...(ownerDelete ? [execute(Prisma.sql`UPDATE ${attachments} SET "replacesId" = NULL, "updatedAt" = ${now} WHERE "replacesId" = ${attachment.id}`)] : []),
+      execute(Prisma.sql`DELETE FROM ${attachments} WHERE "id" = ${attachment.id}`),
+      auditStatement({
+        organizationId: attachment.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "FILE_DELETED",
+        entityType: "BillAttachment",
+        entityId: attachment.id,
+        before: { billId: attachment.billId, type: attachment.type, checksum: attachment.checksum },
+        reason: ownerDelete ? "Owner ลบหลักฐานถาวร" : "ลบหลักฐานจากบิลร่าง",
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // ลบซ้ำที่แข่งกัน: อีกคำขอลบแถวไปแล้ว (และจะลบไฟล์เอง) ถือว่าสำเร็จ
+    // ถ้าแถวยังอยู่ ตรวจใหม่เพื่อบอกเหตุผลจริง (บิลถูกยืนยัน หรือมีไฟล์มาแทนแล้ว)
+    try {
+      await loadDeletableAttachment(actor, attachmentId);
+    } catch (reason) {
+      if (reason instanceof NotFoundError) return;
+      throw reason;
+    }
+    throw new ConflictError("หลักฐานถูกแก้ไขระหว่างลบ กรุณาลองใหม่");
+  }
+  try {
+    await storage.delete(attachment.storageKey);
+  } catch (error) {
+    console.error("Evidence metadata deleted but object cleanup failed", { storageKey: attachment.storageKey, error });
+  }
+}
+
+/** อ่านและตรวจหลักฐานที่จะลบ ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function loadDeletableAttachment(actor: Actor, attachmentId: string) {
   const ownerDelete = can(actor.role, "evidence.delete");
   if (ownerDelete) requirePermission(actor, "evidence.delete");
   else requirePermission(actor, "evidence.upload");
@@ -360,30 +484,50 @@ export async function deleteDraftAttachment(
   }
   const replaced = await prisma.billAttachment.findFirst({ where: { replacesId: attachment.id }, select: { id: true } });
   if (replaced && !ownerDelete) throw new ConflictError("ลบหลักฐานเวอร์ชันเก่าที่มีไฟล์แทนแล้วไม่ได้");
+  return { attachment, ownerDelete };
+}
 
-  await prisma.$transaction(async (tx) => {
-    if (ownerDelete) {
-      // ตัดความสัมพันธ์เวอร์ชันใหม่ก่อน เพื่อให้ Owner ลบหลักฐานเก่าได้โดยไม่ชน unique FK
-      await tx.billAttachment.updateMany({ where: { replacesId: attachment.id }, data: { replacesId: null } });
-    }
-    await tx.billAttachment.delete({ where: { id: attachment.id } });
-    await writeAudit(tx, {
-      organizationId: attachment.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "FILE_DELETED",
-      entityType: "BillAttachment",
-      entityId: attachment.id,
-      before: { billId: attachment.billId, type: attachment.type, checksum: attachment.checksum },
-      reason: ownerDelete ? "Owner ลบหลักฐานถาวร" : "ลบหลักฐานจากบิลร่าง",
-    });
+/**
+ * สถานะการชำระที่คำนวณจากหลักฐานที่ใช้อยู่ของรายการชำระนั้น ใน SQL ณ ตอนเขียน
+ * กฎเดียวกับ paymentStatusFrom: มีใบไหนถูกตีกลับ = REJECTED, ผ่านทุกใบ = VERIFIED, นอกนั้น PENDING
+ */
+function paymentStatusSql(paymentId: string): Prisma.Sql {
+  const attachments = table("bill_attachments");
+  return Prisma.sql`CASE
+    WHEN EXISTS (SELECT 1 FROM ${attachments} a WHERE a."paymentId" = ${paymentId} AND ${activeSql()} AND a."status" = 'REJECTED') THEN 'REJECTED'
+    WHEN NOT EXISTS (SELECT 1 FROM ${attachments} a WHERE a."paymentId" = ${paymentId} AND ${activeSql()} AND a."status" <> 'VERIFIED') THEN 'VERIFIED'
+    ELSE 'PENDING' END`;
+}
+
+function paymentStatusFrom(statuses: readonly AttachmentStatus[]): PaymentVerificationStatus {
+  return statuses.includes("REJECTED")
+    ? "REJECTED"
+    : statuses.every((status) => status === "VERIFIED")
+      ? "VERIFIED"
+      : "PENDING";
+}
+
+/**
+ * guard ว่าสถานะการชำระที่ TS คาดไว้ (จากหลักฐานที่อ่านมา) ตรงกับที่ SQL คำนวณได้ ณ จุดนี้ของ batch
+ *
+ * batch อ่านค่ากลางทางไม่ได้ จึงต้องรู้ล่วงหน้าว่าจะเขียน Audit ของการชำระหรือไม่ และเป็นการกระทำไหน
+ * ถ้าหลักฐานใบอื่นของรายการชำระเปลี่ยนไประหว่างนั้น ค่าที่คาดไว้ผิด ทั้ง batch ย้อนแทนที่จะเขียน Audit ผิด
+ */
+function paymentStatusGuard(paymentId: string, expected: PaymentVerificationStatus): BatchStatement {
+  return guard("evidence-payment-status", Prisma.sql`
+    EXISTS (SELECT 1 FROM ${table("bill_payments")} p WHERE p."id" = ${paymentId})
+    AND ${paymentStatusSql(paymentId)} = ${enumLiteral(PaymentVerificationStatus, expected)}`);
+}
+
+/** อ่านและตรวจหลักฐานที่จะตรวจ ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function loadReviewableAttachment(actor: Actor, attachmentId: string) {
+  const attachment = await prisma.billAttachment.findFirst({
+    where: { id: attachmentId, organizationId: actor.organizationId, replacedBy: null },
+    select: { id: true, billId: true, paymentId: true, type: true, status: true },
   });
-  try {
-    await storage.delete(attachment.storageKey);
-  } catch (error) {
-    console.error("Evidence metadata deleted but object cleanup failed", { storageKey: attachment.storageKey, error });
-  }
+  if (!attachment) throw new NotFoundError("ไม่พบหลักฐาน");
+  if (attachment.status !== "PENDING") throw new ConflictError("หลักฐานนี้ได้รับการตรวจแล้ว");
+  return attachment;
 }
 
 export async function reviewAttachment(
@@ -398,170 +542,254 @@ export async function reviewAttachment(
   if (decision === "REJECTED" && !rejectionReason) throw new ValidationError("กรุณาระบุเหตุผลที่ตีกลับ");
   if (rejectionReason && rejectionReason.length > 500) throw new ValidationError("เหตุผลต้องไม่เกิน 500 ตัวอักษร");
 
-  await prisma.$transaction(async (tx) => {
-    const attachment = await tx.billAttachment.findFirst({
-      where: { id: attachmentId, organizationId: actor.organizationId, replacedBy: null },
-      select: { id: true, billId: true, paymentId: true, type: true, status: true },
-    });
-    if (!attachment) throw new NotFoundError("ไม่พบหลักฐาน");
-    if (attachment.status !== "PENDING") throw new ConflictError("หลักฐานนี้ได้รับการตรวจแล้ว");
+  const attachment = await loadReviewableAttachment(actor, attachmentId);
+  const paymentEvidence = attachment.paymentId
+    ? await prisma.billAttachment.findMany({ where: { paymentId: attachment.paymentId, replacedBy: null }, select: { id: true, status: true } })
+    : [];
+  const paymentStatus = paymentStatusFrom(paymentEvidence.map((item) => item.id === attachment.id ? decision : item.status));
 
-    await tx.billAttachment.update({
-      where: { id: attachment.id },
-      data: {
-        status: decision,
-        verifiedById: actor.userId,
-        verifiedAt: new Date(),
-        rejectionReason: rejectionReason ?? null,
-      },
-    });
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: decision === "VERIFIED" ? "FILE_VERIFIED" : "FILE_REJECTED",
-      entityType: "BillAttachment",
-      entityId: attachment.id,
-      before: { status: attachment.status },
-      after: { status: decision },
-      reason: rejectionReason,
-    });
-
-    if (attachment.paymentId) {
-      const activePaymentEvidence = await tx.billAttachment.findMany({
-        where: { paymentId: attachment.paymentId, replacedBy: null },
-        select: { id: true, status: true },
-      });
-      const statuses = activePaymentEvidence.map((item) => item.id === attachment.id ? decision : item.status);
-      const paymentStatus = statuses.includes("REJECTED")
-        ? "REJECTED"
-        : statuses.every((status) => status === "VERIFIED")
-          ? "VERIFIED"
-          : "PENDING";
-      await tx.billPayment.update({
-        where: { id: attachment.paymentId },
-        data: {
-          verificationStatus: paymentStatus,
-          verifiedById: paymentStatus === "PENDING" ? null : actor.userId,
-          verifiedAt: paymentStatus === "PENDING" ? null : new Date(),
-          rejectionReason: paymentStatus === "REJECTED" ? rejectionReason : null,
-        },
-      });
-      if (paymentStatus !== "PENDING") {
-        await writeAudit(tx, {
-          organizationId: actor.organizationId,
-          actorId: actor.userId,
-          requestId: actor.requestId,
-          ipAddress: actor.ipAddress,
-          action: paymentStatus === "VERIFIED" ? "PAYMENT_VERIFIED" : "PAYMENT_REJECTED",
-          entityType: "BillPayment",
-          entityId: attachment.paymentId,
-          after: { verificationStatus: paymentStatus },
-          reason: rejectionReason,
-        });
-      }
-    }
-  });
-}
-
-/** ตรวจผ่านหลักฐานที่รอตรวจทั้งหมดของบิลใน transaction เดียว */
-export async function verifyBillEvidence(actor: Actor, billId: string): Promise<number> {
-  requirePermission(actor, "evidence.review");
-  if (!canReviewEvidence(actor.role)) throw new ForbiddenError();
-
-  return prisma.$transaction(async (tx) => {
-    const bill = await tx.bill.findFirst({
-      where: { id: billId, organizationId: actor.organizationId },
-      select: { id: true },
-    });
-    if (!bill) throw new NotFoundError("ไม่พบบิล");
-
-    const attachments = await tx.billAttachment.findMany({
-      where: { billId: bill.id, organizationId: actor.organizationId, replacedBy: null },
-      select: { id: true, status: true, paymentId: true },
-    });
-    if (attachments.length === 0) throw new NotFoundError("ไม่พบหลักฐานของบิลนี้");
-    if (attachments.some((item) => item.status === "REJECTED")) {
-      throw new ConflictError("ยังมีหลักฐานที่ถูกตีกลับ กรุณาให้ Agent แก้ไขก่อนยืนยันทั้งบิล");
-    }
-    const pending = attachments.filter((item) => item.status === "PENDING");
-    if (pending.length === 0) throw new ConflictError("หลักฐานของบิลนี้ได้รับการตรวจแล้ว");
-
-    const verifiedAt = new Date();
-    await tx.billAttachment.updateMany({
-      where: { id: { in: pending.map((item) => item.id) } },
-      data: { status: "VERIFIED", verifiedById: actor.userId, verifiedAt, rejectionReason: null },
-    });
-    for (const attachment of pending) {
-      await writeAudit(tx, {
+  /*
+   * batch เดียว (Phase 3)
+   *
+   *   1. ล็อกแถวบิล ผู้ตรวจสองคนที่กดพร้อมกันจึงเข้าทีละคน
+   *   2. หลักฐานยังเป็นใบที่ใช้อยู่และยังรอตรวจ ตรวจใหม่หลังได้ล็อก คนที่สองจึงถูกย้อน ไม่เขียนทับ
+   *      ผลของคนแรกหรือเขียน Audit ซ้อน (ของเดิมอ่านแล้วเขียนโดยไม่ล็อก จึงซ้อนกันได้)
+   *   3. เขียนผลการตรวจพร้อม Audit
+   *   4. หลักฐานที่ผูกกับรายการชำระ (แถวเก่าก่อนเลิกรับสลิป): สถานะการชำระที่คำนวณใน TS ต้องตรงกับ
+   *      ที่ SQL คำนวณจากหลักฐานจริง ณ ตอนเขียน แล้วจึงเขียนพร้อม Audit ของการชำระ
+   */
+  const now = new Date();
+  const attachments = table("bill_attachments");
+  const paymentStatements: BatchStatement[] = [];
+  if (attachment.paymentId) {
+    const pending = paymentStatus === "PENDING";
+    // Prisma ข้ามฟิลด์ที่เป็น undefined: ตรวจผ่านใบนี้แต่การชำระถูกตีกลับเพราะใบอื่น เหตุผลเดิมจึงคงอยู่
+    const paymentReason = paymentStatus === "REJECTED" ? rejectionReason : null;
+    paymentStatements.push(
+      paymentStatusGuard(attachment.paymentId, paymentStatus),
+      execute(Prisma.sql`
+        UPDATE ${table("bill_payments")} SET
+          "verificationStatus" = ${enumLiteral(PaymentVerificationStatus, paymentStatus)},
+          "verifiedById" = ${pending ? null : actor.userId},
+          "verifiedAt" = ${pending ? null : now},
+          "rejectionReason" = ${paymentReason === undefined ? Prisma.sql`"rejectionReason"` : Prisma.sql`${paymentReason}`},
+          "updatedAt" = ${now}
+         WHERE "id" = ${attachment.paymentId}`),
+      ...(pending ? [] : [auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
         ipAddress: actor.ipAddress,
-        action: "FILE_VERIFIED",
+        action: paymentStatus === "VERIFIED" ? "PAYMENT_VERIFIED" : "PAYMENT_REJECTED",
+        entityType: "BillPayment",
+        entityId: attachment.paymentId,
+        after: { verificationStatus: paymentStatus },
+        reason: rejectionReason,
+      }, now)]),
+    );
+  }
+
+  try {
+    await runBatch([
+      lockBillStatement(attachment.billId),
+      guard("evidence-review-pending", Prisma.sql`EXISTS (
+        SELECT 1 FROM ${attachments} a
+         WHERE a."id" = ${attachment.id} AND a."organizationId" = ${actor.organizationId} AND a."status" = 'PENDING' AND ${activeSql()})`),
+      execute(Prisma.sql`
+        UPDATE ${attachments} SET
+          "status" = ${enumLiteral(AttachmentStatus, decision)},
+          "verifiedById" = ${actor.userId},
+          "verifiedAt" = ${now},
+          "rejectionReason" = ${rejectionReason ?? null},
+          "updatedAt" = ${now}
+         WHERE "id" = ${attachment.id}`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: decision === "VERIFIED" ? "FILE_VERIFIED" : "FILE_REJECTED",
         entityType: "BillAttachment",
         entityId: attachment.id,
         before: { status: attachment.status },
-        after: { status: "VERIFIED", verifiedAsBill: true },
-        reason: "ยืนยันหลักฐานทั้งบิล",
-      });
-    }
-
-    const paymentIds = [...new Set(pending.flatMap((item) => item.paymentId ? [item.paymentId] : []))];
-    for (const paymentId of paymentIds) {
-      const paymentEvidence = await tx.billAttachment.findMany({
-        where: { paymentId, replacedBy: null },
-        select: { status: true },
-      });
-      if (paymentEvidence.length > 0 && paymentEvidence.every((item) => item.status === "VERIFIED")) {
-        const payment = await tx.billPayment.update({
-          where: { id: paymentId },
-          data: { verificationStatus: "VERIFIED", verifiedById: actor.userId, verifiedAt, rejectionReason: null },
-          select: { id: true },
-        });
-        await writeAudit(tx, {
-          organizationId: actor.organizationId,
-          actorId: actor.userId,
-          requestId: actor.requestId,
-          ipAddress: actor.ipAddress,
-          action: "PAYMENT_VERIFIED",
-          entityType: "BillPayment",
-          entityId: payment.id,
-          after: { verificationStatus: "VERIFIED", verifiedAsBill: true },
-          reason: "ยืนยันหลักฐานทั้งบิล",
-        });
-      }
-    }
-    return pending.length;
-  });
+        after: { status: decision },
+        reason: rejectionReason,
+      }, now),
+      ...paymentStatements,
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // คำขอซ้ำที่แข่งกัน (ผู้ตรวจคนเดิมกดซ้ำ): ผลที่ต้องการถูกบันทึกแล้ว ถือว่าสำเร็จ
+    const current = await prisma.billAttachment.findFirst({
+      where: { id: attachmentId, organizationId: actor.organizationId },
+      select: { status: true, verifiedById: true, rejectionReason: true },
+    });
+    if (current?.status === decision && current.verifiedById === actor.userId && current.rejectionReason === (rejectionReason ?? null)) return;
+    // ไม่ใช่คำขอซ้ำ ตรวจใหม่เพื่อบอกเหตุผลจริง (ตรวจไปแล้วโดยคนอื่น ถูกแทนที่ หรือถูกลบ)
+    await loadReviewableAttachment(actor, attachmentId);
+    throw new ConflictError("หลักฐานถูกแก้ไขระหว่างตรวจ กรุณาโหลดหน้าใหม่");
+  }
 }
 
-export async function resubmitEvidence(actor: Actor, billId: string): Promise<void> {
-  requirePermission(actor, "evidence.upload");
-  const bill = await visibleBill(actor, billId);
+/** อ่านและตรวจบิลที่จะยืนยันหลักฐานทั้งบิล ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function loadBillForVerification(actor: Actor, billId: string) {
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, organizationId: actor.organizationId },
+    select: { id: true },
+  });
+  if (!bill) throw new NotFoundError("ไม่พบบิล");
+
+  const attachments = await prisma.billAttachment.findMany({
+    where: { billId: bill.id, organizationId: actor.organizationId, replacedBy: null },
+    select: { id: true, status: true, paymentId: true },
+  });
+  if (attachments.length === 0) throw new NotFoundError("ไม่พบหลักฐานของบิลนี้");
+  if (attachments.some((item) => item.status === "REJECTED")) {
+    throw new ConflictError("ยังมีหลักฐานที่ถูกตีกลับ กรุณาให้ Agent แก้ไขก่อนยืนยันทั้งบิล");
+  }
+  const pending = attachments.filter((item) => item.status === "PENDING");
+  if (pending.length === 0) throw new ConflictError("หลักฐานของบิลนี้ได้รับการตรวจแล้ว");
+  return { bill, pending };
+}
+
+/** ตรวจผ่านหลักฐานที่รอตรวจทั้งหมดของบิลใน batch เดียว */
+export async function verifyBillEvidence(actor: Actor, billId: string): Promise<number> {
+  requirePermission(actor, "evidence.review");
+  if (!canReviewEvidence(actor.role)) throw new ForbiddenError();
+
+  const { bill, pending } = await loadBillForVerification(actor, billId);
+  const pendingIds = pending.map((item) => item.id);
+  const paymentIds = [...new Set(pending.flatMap((item) => item.paymentId ? [item.paymentId] : []))];
+  const paymentEvidence = paymentIds.length === 0 ? [] : await prisma.billAttachment.findMany({
+    where: { paymentId: { in: paymentIds }, replacedBy: null },
+    select: { id: true, status: true, paymentId: true },
+  });
+  const pendingSet = new Set(pendingIds);
+
+  /*
+   * batch เดียว (Phase 3)
+   *
+   *   1. ล็อกแถวบิล การตรวจทีละใบ การแนบไฟล์แทน หรือการลบของบิลเดียวกันจึงไม่แทรกกลาง
+   *   2. ยังไม่มีหลักฐานที่ใช้อยู่ถูกตีกลับ (ตรวจใหม่หลังได้ล็อก)
+   *   3. ตรวจผ่านเฉพาะใบที่อ่านมาและยังรอตรวจ
+   *   4. หลังเขียน ต้องไม่เหลือใบที่ใช้อยู่ที่รอตรวจ และใบที่เราตรวจผ่านต้องครบตามที่อ่านมา ไม่งั้นชุดหลักฐาน
+   *      เปลี่ยนระหว่างนั้น (มีใบใหม่ หรือใบเดิมถูกลบ) Audit รายใบที่เตรียมไว้จะไม่ตรงความจริง ทั้ง batch ย้อน
+   *   5. รายการชำระที่หลักฐานผ่านครบ เขียนสถานะพร้อม Audit โดยมี guard ยืนยันว่าครบจริง ณ ตอนเขียน
+   */
+  const verifiedAt = new Date();
+  const attachments = table("bill_attachments");
+  const statements: BatchStatement[] = [
+    lockBillStatement(bill.id),
+    guard("evidence-bill-no-rejected", Prisma.sql`NOT EXISTS (
+      SELECT 1 FROM ${attachments} a
+       WHERE a."billId" = ${bill.id} AND a."organizationId" = ${actor.organizationId} AND a."status" = 'REJECTED' AND ${activeSql()})`),
+    ...chunked(pendingIds, 1, (ids) => execute(Prisma.sql`
+      UPDATE ${attachments} SET "status" = 'VERIFIED', "verifiedById" = ${actor.userId}, "verifiedAt" = ${verifiedAt},
+             "rejectionReason" = NULL, "updatedAt" = ${verifiedAt}
+       WHERE "id" IN (${Prisma.join(ids)}) AND "billId" = ${bill.id} AND "status" = 'PENDING'`), 4),
+    guard("evidence-bill-all-verified", Prisma.sql`
+      NOT EXISTS (SELECT 1 FROM ${attachments} a WHERE a."billId" = ${bill.id} AND a."status" = 'PENDING' AND ${activeSql()})
+      AND (SELECT COUNT(*) FROM ${attachments} a
+            WHERE a."billId" = ${bill.id} AND a."status" = 'VERIFIED' AND a."verifiedById" = ${actor.userId}
+              AND a."verifiedAt" = ${verifiedAt}) = CAST(${pendingIds.length} AS INTEGER)`),
+    ...pending.map((attachment) => auditStatement({
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "FILE_VERIFIED",
+      entityType: "BillAttachment",
+      entityId: attachment.id,
+      before: { status: attachment.status },
+      after: { status: "VERIFIED", verifiedAsBill: true },
+      reason: "ยืนยันหลักฐานทั้งบิล",
+    }, verifiedAt)),
+  ];
+  for (const paymentId of paymentIds) {
+    const statuses = paymentEvidence
+      .filter((item) => item.paymentId === paymentId)
+      .map((item) => pendingSet.has(item.id) ? "VERIFIED" : item.status);
+    const allVerified = statuses.length > 0 && statuses.every((status) => status === "VERIFIED");
+    if (!allVerified) {
+      // คาดว่ายังไม่ครบ จึงไม่เขียนการชำระ guard ให้แน่ว่ายังไม่ครบจริง ไม่งั้นจะพลาดการบันทึกว่าผ่าน
+      statements.push(guard("evidence-payment-not-verified", Prisma.sql`${paymentStatusSql(paymentId)} <> 'VERIFIED'`));
+      continue;
+    }
+    statements.push(
+      paymentStatusGuard(paymentId, "VERIFIED"),
+      execute(Prisma.sql`
+        UPDATE ${table("bill_payments")} SET "verificationStatus" = 'VERIFIED', "verifiedById" = ${actor.userId},
+               "verifiedAt" = ${verifiedAt}, "rejectionReason" = NULL, "updatedAt" = ${verifiedAt}
+         WHERE "id" = ${paymentId}`),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "PAYMENT_VERIFIED",
+        entityType: "BillPayment",
+        entityId: paymentId,
+        after: { verificationStatus: "VERIFIED", verifiedAsBill: true },
+        reason: "ยืนยันหลักฐานทั้งบิล",
+      }, verifiedAt),
+    );
+  }
+
+  try {
+    await runBatch(statements);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    // ตรวจใหม่เพื่อบอกเหตุผลจริง (มีใบถูกตีกลับ ตรวจครบไปแล้ว) ถ้าไม่เจอ แปลว่าชุดหลักฐานเปลี่ยนระหว่างนั้น
+    await loadBillForVerification(actor, billId);
+    throw new ConflictError("หลักฐานของบิลถูกแก้ไขระหว่างยืนยัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
+  return pending.length;
+}
+
+/** ตรวจว่ามีหลักฐานที่แก้แล้วให้ส่งตรวจใหม่ ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
+async function assertResubmittable(billId: string): Promise<void> {
   const active = await prisma.billAttachment.findMany({
-    where: { billId: bill.id, replacedBy: null },
+    where: { billId, replacedBy: null },
     select: { id: true, status: true, replacesId: true },
   });
   if (active.some((item) => item.status === "REJECTED")) throw new ConflictError("ยังมีหลักฐานที่ถูกตีกลับและยังไม่ได้เปลี่ยน");
   if (!active.some((item) => item.status === "PENDING" && item.replacesId !== null)) {
     throw new ConflictError("ไม่มีหลักฐานที่แก้ไขเพื่อส่งตรวจใหม่");
   }
-  await prisma.$transaction(async (tx) => {
-    await writeAudit(tx, {
-      organizationId: bill.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "BILL_SUBMITTED",
-      entityType: "Bill",
-      entityId: bill.id,
-      after: { evidenceResubmitted: true },
-      reason: "ส่งหลักฐานที่แก้ไขแล้วเข้าคิวตรวจใหม่",
-    });
-  });
+}
+
+export async function resubmitEvidence(actor: Actor, billId: string): Promise<void> {
+  requirePermission(actor, "evidence.upload");
+  const bill = await visibleBill(actor, billId);
+  await assertResubmittable(bill.id);
+
+  // เขียนแค่ Audit แต่ Audit นี้อ้างว่า "หลักฐานแก้ครบแล้ว" จึงตรวจเงื่อนไขซ้ำใน SQL หลังล็อกบิล
+  // ไม่ให้บันทึกการส่งตรวจใหม่ทั้งที่มีใบเพิ่งถูกตีกลับพร้อมกัน
+  const now = new Date();
+  const attachments = table("bill_attachments");
+  try {
+    await runBatch([
+      lockBillStatement(bill.id),
+      guard("evidence-resubmittable", Prisma.sql`
+        NOT EXISTS (SELECT 1 FROM ${attachments} a WHERE a."billId" = ${bill.id} AND a."status" = 'REJECTED' AND ${activeSql()})
+        AND EXISTS (SELECT 1 FROM ${attachments} a WHERE a."billId" = ${bill.id} AND a."status" = 'PENDING' AND a."replacesId" IS NOT NULL AND ${activeSql()})`),
+      auditStatement({
+        organizationId: bill.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "BILL_SUBMITTED",
+        entityType: "Bill",
+        entityId: bill.id,
+        after: { evidenceResubmitted: true },
+        reason: "ส่งหลักฐานที่แก้ไขแล้วเข้าคิวตรวจใหม่",
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    await assertResubmittable(bill.id);
+    throw new ConflictError("หลักฐานของบิลถูกแก้ไขพร้อมกัน กรุณาลองใหม่");
+  }
 }
 
 export async function assertBillEvidenceReady(tx: TxClient, billId: string): Promise<void> {
