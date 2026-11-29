@@ -348,7 +348,9 @@ async function winnersOf(actor: Actor, scope: ReportScope): Promise<WinnerSummar
     prisma.$queryRaw<{ billCount: number; itemCount: number; customerCount: number; payout: bigint | null }[]>(Prisma.sql`
       SELECT CAST(COUNT(DISTINCT b.id) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS "billCount",
              CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS "itemCount",
-             CAST(COUNT(DISTINCT (b."agentId", LOWER(TRIM(b.title)))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS "customerCount",
+             -- คู่ (agent, ลูกค้า) ต่อเป็นข้อความเดียว เพราะ SQLite ไม่รับ COUNT(DISTINCT (a, b))
+             -- agentId เป็น cuid ไม่มีเครื่องหมาย : จึงไม่มีสองคู่ไหนต่อแล้วได้ข้อความเดียวกัน
+             CAST(COUNT(DISTINCT b."agentId" || ':' || LOWER(TRIM(b.title))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS "customerCount",
              COALESCE(CAST(SUM(i.payout) FILTER (WHERE i."isWinner") AS BIGINT), 0) AS payout
       FROM ${table("bills")} b
       JOIN ${table("bill_items")} i ON i."billId" = b.id
