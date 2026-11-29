@@ -281,6 +281,24 @@ export async function replaceDraftItems(
   const parsed = parseItems(items, rules);
 
   await prisma.$transaction(async (tx) => {
+    /*
+     * จองแถวบิลก่อนแตะรายการ และเฉพาะเมื่อยังเป็นร่างจริง ณ ตอนนี้
+     *
+     * เดิมตรวจสถานะนอก transaction แล้วลบ-สร้างรายการโดยไม่ล็อกอะไร การกดบันทึกรัว ๆ
+     * (หรือเน็ตส่งซ้ำ) หลายคำขอจึงลบรายการก่อน commit ของกันและกันไม่เห็น แล้วต่างคนต่าง
+     * สร้างชุดของตัวเอง รายการซ้อนกันหลายชุด (เทส: 5 คำขอได้ 10 รายการ) และยอดรวมบิล
+     * ไม่ตรงกับรายการ
+     *
+     * UPDATE แบบมีเงื่อนไขนี้ล็อกแถวบิลไว้จนจบ transaction คำขอถัดไปจึงรอ แล้วตรวจสถานะ
+     * ใหม่หลังคำขอแรก commit คำสั่งลบของมันจึงเห็นรายการของคำขอแรกและลบออก เหลือชุดเดียว
+     * และถ้าบิลถูกยืนยันไประหว่างนั้น จะไม่แก้รายการของบิลที่ยืนยันแล้ว
+     */
+    const claimed = await tx.bill.updateMany({
+      where: { id: bill.id, status: "DRAFT" },
+      data: { totalStake: totalStake(parsed) },
+    });
+    if (claimed.count === 0) throw new ConflictError("แก้ไขรายการได้เฉพาะบิลที่ยังเป็นร่าง");
+
     await tx.billItem.deleteMany({ where: { billId: bill.id } });
 
     if (parsed.length > 0) {
@@ -297,11 +315,6 @@ export async function replaceDraftItems(
         })),
       });
     }
-
-    await tx.bill.update({
-      where: { id: bill.id },
-      data: { totalStake: totalStake(parsed) },
-    });
 
     await writeAudit(tx, {
       organizationId: bill.organizationId,
@@ -535,6 +548,17 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
       },
     });
     if (!bill) throw new NotFoundError("ไม่พบบิล");
+
+    /*
+     * ลบซ้ำบิลที่ลบไปแล้ว ถือว่าสำเร็จ ไม่ต้องทำอะไรเพิ่ม
+     *
+     * ถ้าปล่อยให้ตกไปที่ด่านข้างล่างจะได้ ConflictError ซึ่งผู้ใช้อ่านว่าลบไม่สำเร็จ
+     * ทั้งที่บิลถูกลบแล้ว และถ้าปล่อยให้เขียนทับจะได้บันทึกการลบสองรายการ
+     * ทำให้หน้าประวัติการลบที่ Owner ใช้ตรวจแสดงว่าบิลใบเดียวถูกลบสองครั้ง
+     * พร้อมเขียนทับเวลาและผู้ลบของครั้งแรกทิ้งไป ซึ่งคือการทำลายหลักฐาน
+     */
+    if (bill.status === "CANCELLED") return;
+
     const managerOverride = isBillManager(actor);
     if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
       throw new ConflictError("บิลนี้ลบไม่ได้แล้ว");
@@ -685,6 +709,29 @@ async function confirmInTx(
   });
 
   if (!bill) throw new NotFoundError("ไม่พบบิล");
+
+  /*
+   * เรียกซ้ำบนบิลที่ยืนยันไปแล้ว ให้คืนคำตอบเดิม ไม่ใช่ตอบว่าทำไม่ได้
+   *
+   * เน็ตมือถือหลุดตอนรอคำตอบเป็นเรื่องปกติ ผู้ใช้กดยืนยันอีกครั้งแล้วคำขอที่สอง
+   * มาถึงทั้งที่คำขอแรกสำเร็จไปแล้ว ถ้าตอบ error ผู้ใช้จะเห็นว่า "ยืนยันไม่สำเร็จ"
+   * ทั้งที่บิลถูกยืนยันแล้ว แล้วไปสร้างบิลใหม่ กลายเป็นบิลซ้ำสองใบในงวดเดียว
+   *
+   * ถ้าไม่ตัดที่นี่ การเรียกซ้ำจะไปจองเลขบิลใหม่ (reserveDrawSequence) ทำให้
+   * เลขที่ผู้ใช้เห็นเปลี่ยนไปและกินเลขของงวดนั้นทิ้งหนึ่งเลข
+   *
+   * confirmInTx ถูกเรียกจากสองที่เท่านั้น คือ confirmBill และ placeSlip ซึ่ง
+   * เรียกบนบิลที่เพิ่งสร้าง จึงไม่มีเส้นทางที่ต้องการให้ยืนยันซ้ำของจริง
+   */
+  if (bill.status === "CONFIRMED" && bill.billNumber !== null && bill.drawSequence !== null && bill.sequencePeriod !== null) {
+    return {
+      billNumber: bill.billNumber,
+      drawSequence: bill.drawSequence,
+      sequencePeriod: bill.sequencePeriod,
+      totalStake: bill.totalStake.toFixed(2),
+    };
+  }
+
   if (!canTransition(bill.status, "CONFIRMED")) {
     throw new ConflictError(transitionError(bill.status, "CONFIRMED"));
   }

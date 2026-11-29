@@ -353,13 +353,12 @@ function groupByAmount<T>(rows: T[], idOf: (row: T) => string, amountOf: (row: T
  * รันซ้ำได้ — ใช้ upsert และเขียนทับผลเดิม ตัวเลขที่ได้จะเท่าเดิมเสมอ
  * ตราบใดที่บิลและผลรางวัลไม่เปลี่ยน
  */
-async function calculateSettlementSingle(
+async function calculateSettlementInTx(
+  tx: Prisma.TransactionClient,
   actor: Actor,
   drawId: string,
 ): Promise<SettlementPreview[]> {
-  requirePermission(actor, "settlement.calculate");
-
-  return prisma.$transaction(async (tx) => {
+  {
     const draw = await tx.draw.findFirst({
       where: { id: drawId, ...orgScope(actor) },
       select: { id: true, organizationId: true, lotteryType: true, status: true, name: true, drawDate: true, cutoffAt: true },
@@ -460,21 +459,19 @@ async function calculateSettlementSingle(
     });
 
     return previews;
-  }, { timeout: 60_000, maxWait: 10_000 });
+  }
 }
 
 /**
- * คำนวณงวดที่เลือก และถ้าเป็นคู่งวดลาวให้คำนวณอีกฝั่งด้วย
- * คืนผลของงวดที่ผู้ใช้กดก่อนเสมอ เพื่อให้หน้าจอเดิมยังแสดงตัวเลขของงวดที่เลือกถูกต้อง
+ * งวดที่ต้องคำนวณหรือปิดบัญชีพร้อมกัน: งวดที่เลือก และถ้าเป็นคู่งวดลาว อีกฝั่งของคู่ด้วย
+ * งวดที่เลือกมาก่อนเสมอ เพื่อให้ผลที่คืนกลับแสดงงวดที่ผู้ใช้กดก่อน
  */
-export async function calculateSettlement(actor: Actor, drawId: string): Promise<SettlementPreview[]> {
-  requirePermission(actor, "settlement.calculate");
+async function drawFamily(actor: Actor, drawId: string): Promise<string[]> {
   const selected = await prisma.draw.findFirst({
     where: { id: drawId, ...orgScope(actor) },
     select: { id: true, organizationId: true, lotteryType: true, laoFamilyId: true },
   });
   if (!selected) throw new NotFoundError("ไม่พบรอบ");
-
   const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET") && selected.laoFamilyId;
   const siblings = paired
     ? await prisma.draw.findMany({
@@ -488,12 +485,31 @@ export async function calculateSettlement(actor: Actor, drawId: string): Promise
       select: { id: true },
     })
     : [];
+  return [selected.id, ...siblings.map((draw) => draw.id)];
+}
 
-  const previews: SettlementPreview[] = [];
-  for (const id of [selected.id, ...siblings.map((draw) => draw.id)]) {
-    previews.push(...await calculateSettlementSingle(actor, id));
-  }
-  return previews;
+/** เวลาต่องวดของ transaction คำนวณ Settlement คู่งวดลาวได้เวลาสองเท่า */
+const SETTLEMENT_TIMEOUT_PER_DRAW_MS = 60_000;
+
+/**
+ * คำนวณงวดที่เลือก และถ้าเป็นคู่งวดลาวให้คำนวณอีกฝั่งด้วย
+ * คืนผลของงวดที่ผู้ใช้กดก่อนเสมอ เพื่อให้หน้าจอเดิมยังแสดงตัวเลขของงวดที่เลือกถูกต้อง
+ */
+export async function calculateSettlement(actor: Actor, drawId: string): Promise<SettlementPreview[]> {
+  requirePermission(actor, "settlement.calculate");
+  const ids = await drawFamily(actor, drawId);
+  /*
+   * คู่งวดลาวคำนวณใน transaction เดียวกัน
+   *
+   * เดิมวนคำนวณทีละงวดคนละ transaction ถ้างวดที่สองล้ม งวดแรกค้างเป็น SETTLED พร้อม
+   * Settlement และยอดจ่ายในบิล ขณะที่อีกงวดยังไม่คำนวณ รายงานจึงเห็นคู่งวดครึ่งเดียว
+   * ตอนนี้ล้มฝั่งไหนก็ย้อนทั้งคู่
+   */
+  return prisma.$transaction(async (tx) => {
+    const previews: SettlementPreview[] = [];
+    for (const id of ids) previews.push(...await calculateSettlementInTx(tx, actor, id));
+    return previews;
+  }, { timeout: SETTLEMENT_TIMEOUT_PER_DRAW_MS * ids.length, maxWait: 10_000 });
 }
 
 export async function reconcileSettlement(actor: Actor, settlementId: string): Promise<void> {
@@ -505,12 +521,23 @@ export async function reconcileSettlement(actor: Actor, settlementId: string): P
       select: { id: true, status: true },
     });
     if (!settlement) throw new NotFoundError("ไม่พบรายการสรุป");
+    // ตรวจซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่เขียนเวลาตรวจทับและไม่เขียน audit ซ้ำ
+    if (settlement.status === "RECONCILED") return;
     if (settlement.status !== "DRAFT") throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
 
-    await tx.settlement.update({
-      where: { id: settlement.id },
+    /*
+     * จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เดิมตรวจ DRAFT จากการอ่านแล้วเขียนทับ คำขอพร้อมกัน
+     * จึงเขียนทับเวลาตรวจกันเองและได้ audit หลายรายการ
+     */
+    const claimed = await tx.settlement.updateMany({
+      where: { id: settlement.id, status: "DRAFT" },
       data: { status: "RECONCILED", reconciledById: actor.userId, reconciledAt: new Date() },
     });
+    if (claimed.count === 0) {
+      const now = await tx.settlement.findUniqueOrThrow({ where: { id: settlement.id }, select: { status: true } });
+      if (now.status === "RECONCILED") return;
+      throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
+    }
 
     await writeAudit(tx, {
       organizationId: actor.organizationId,
@@ -533,16 +560,33 @@ export async function reconcileSettlement(actor: Actor, settlementId: string): P
  * Transaction boundary ที่ห้ามแยก: เปลี่ยนสถานะ Settlement ทุกใบ
  * + ปิดรอบ + เขียน Audit ต้องอยู่ด้วยกัน
  */
-async function approveSettlementSingle(actor: Actor, drawId: string): Promise<void> {
-  requirePermission(actor, "settlement.approve");
-
-  await prisma.$transaction(async (tx) => {
+async function approveSettlementInTx(tx: Prisma.TransactionClient, actor: Actor, drawId: string): Promise<void> {
+  {
     const draw = await tx.draw.findFirst({
       where: { id: drawId, ...orgScope(actor) },
       select: { id: true, status: true, name: true },
     });
     if (!draw) throw new NotFoundError("ไม่พบรอบ");
+    if (draw.status === "CLOSED") return;
     if (draw.status !== "SETTLED") {
+      throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
+    }
+
+    /*
+     * จองงวดด้วยการปิดแบบมีเงื่อนไข เป็นการเขียนครั้งแรก
+     *
+     * เดิมอ่านสถานะแล้วปิดท้าย transaction คำขอพร้อมกันปิดซ้ำและเขียน audit ทุกคำขอ และการ
+     * อนุมัติแก้ผลที่ดึงงวดกลับไปรอคำนวณใหม่ระหว่างนั้นอาจถูกเขียนทับเป็น CLOSED การล็อกแถวงวด
+     * ก่อนทำให้ทั้งสองแบบต่อคิวกัน รายการ Settlement ที่อ่านด้านล่างจึงเป็นชุดล่าสุดที่ commit แล้ว
+     */
+    const now = new Date();
+    const claimed = await tx.draw.updateMany({
+      where: { id: draw.id, status: "SETTLED" },
+      data: { status: "CLOSED", closedAt: now },
+    });
+    if (claimed.count === 0) {
+      const current = await tx.draw.findUniqueOrThrow({ where: { id: draw.id }, select: { status: true } });
+      if (current.status === "CLOSED") return;
       throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
     }
 
@@ -559,15 +603,9 @@ async function approveSettlementSingle(actor: Actor, drawId: string): Promise<vo
       if (billCount > 0) throw new ConflictError("ไม่มีรายการสรุปให้อนุมัติ");
     }
 
-    const now = new Date();
     await tx.settlement.updateMany({
       where: { drawId: draw.id },
       data: { status: "APPROVED", approvedById: actor.userId, approvedAt: now },
-    });
-
-    await tx.draw.update({
-      where: { id: draw.id },
-      data: { status: "CLOSED", closedAt: now },
     });
 
     await writeAudit(tx, {
@@ -588,35 +626,26 @@ async function approveSettlementSingle(actor: Actor, drawId: string): Promise<vo
       },
       reason: "อนุมัติปิดบัญชีรอบ",
     });
-  });
+  }
 }
 
-/** ปิดบัญชีงวดที่เลือกและคู่งวดลาวพร้อมกัน */
+/**
+ * ปิดบัญชีงวดที่เลือกและคู่งวดลาวพร้อมกัน ใน transaction เดียว
+ *
+ * เดิมปิดทีละงวดคนละ transaction ถ้างวดที่สองล้ม งวดแรกค้างเป็น CLOSED และ Settlement
+ * เป็น APPROVED ขณะที่อีกงวดยังไม่ปิด ตอนนี้ล้มฝั่งไหนก็ย้อนทั้งคู่
+ * งวดในคู่ที่ปิดไปแล้วข้ามไป (ตรวจใน transaction) จึงเรียกซ้ำได้
+ */
 export async function approveSettlement(actor: Actor, drawId: string): Promise<void> {
   requirePermission(actor, "settlement.approve");
-  const selected = await prisma.draw.findFirst({
-    where: { id: drawId, ...orgScope(actor) },
-    select: { id: true, organizationId: true, lotteryType: true, laoFamilyId: true },
+  const ids = await drawFamily(actor, drawId);
+  await prisma.$transaction(async (tx) => {
+    for (const id of ids) {
+      const draw = await tx.draw.findUnique({ where: { id }, select: { status: true } });
+      if (draw?.status === "CLOSED") continue;
+      await approveSettlementInTx(tx, actor, id);
+    }
   });
-  if (!selected) throw new NotFoundError("ไม่พบรอบ");
-  const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET") && selected.laoFamilyId;
-  const siblings = paired
-    ? await prisma.draw.findMany({
-      where: {
-        organizationId: selected.organizationId,
-        laoFamilyId: selected.laoFamilyId,
-        lotteryType: { in: ["LAO", "LAO_SET"] },
-        id: { not: selected.id },
-      },
-      orderBy: { lotteryType: "asc" },
-      select: { id: true },
-    })
-    : [];
-  for (const id of [selected.id, ...siblings.map((draw) => draw.id)]) {
-    const draw = await prisma.draw.findUnique({ where: { id }, select: { status: true } });
-    if (draw?.status === "CLOSED") continue;
-    await approveSettlementSingle(actor, id);
-  }
 }
 
 export async function listSettlements(actor: Actor, drawId: string) {
