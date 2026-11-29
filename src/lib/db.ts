@@ -20,8 +20,22 @@ const globalForPrisma = globalThis as unknown as {
   prismaSchemaVersion?: number;
 };
 
+type CloudflareHyperdriveContext = {
+  env?: { HYPERDRIVE?: { connectionString?: string } };
+};
+
+/**
+ * OpenNext ใส่ bindings ของ Workers ไว้ใน context กลางก่อนโหลด Next server bundle
+ * จึงอ่าน connection string ของ Hyperdrive ได้โดยไม่ต้องเก็บรหัสฐานข้อมูลเป็น Worker secret ซ้ำ
+ */
+function cloudflareHyperdriveUrl(): string | undefined {
+  const contextSymbol = Symbol.for("__cloudflare-context__");
+  const workerGlobal = globalThis as typeof globalThis & Record<symbol, CloudflareHyperdriveContext | undefined>;
+  return workerGlobal[contextSymbol]?.env?.HYPERDRIVE?.connectionString;
+}
+
 function createClient(): PrismaClient {
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = cloudflareHyperdriveUrl() ?? process.env.DATABASE_URL;
   if (!connectionString) {
     // ตรวจตั้งแต่ตอนสร้าง client เพื่อให้ล้มตั้งแต่ startup ไม่ใช่ตอน query แรก (LOT-60)
     throw new Error("ไม่ได้ตั้งค่า DATABASE_URL — ดูตัวอย่างใน .env.example");

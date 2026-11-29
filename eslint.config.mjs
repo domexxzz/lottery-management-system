@@ -22,5 +22,5 @@ export default defineConfig([
       ...nextPlugin.configs["core-web-vitals"].rules,
     },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts"]),
+  globalIgnores([".next/**", ".open-next/**", "tmp/open-next-tmp*/**", "out/**", "build/**", "next-env.d.ts"]),
 ]);
