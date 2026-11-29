@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { databaseSchema } from "@/lib/db";
+import { toSatang, type Satang } from "@/lib/money";
 
 /**
  * ยอดรับสะสมต่อเลข — ตัวบังคับเพดานด้วยคำสั่ง SQL เดียว
@@ -42,6 +43,18 @@ export type NumberReservation = {
   /** เพดานที่ใช้ตัดสิน null = ไม่จำกัด */
   cap: Prisma.Decimal | null;
 };
+
+/*
+ * คอลัมน์ usedStake และ capStake เก็บเป็นจำนวนเต็มหน่วยสตางค์ ไม่ใช่บาท
+ *
+ * ผู้เรียกยังส่ง Decimal หน่วยบาทเข้ามา เพราะนั่นคือหน่วยที่โค้ดส่วนอื่นใช้
+ * การแปลงจึงอยู่ที่ขอบของโมดูลนี้จุดเดียว ไม่กระจายออกไปให้ผู้เรียกต้องรู้
+ *
+ * ชั้นนี้เขียน SQL เอง จึงไม่มีชนิดจาก Prisma มาช่วยจับว่าลืมแปลงหน่วย
+ * เทส number-cap-race.integration.test.ts เป็นด่านเดียวที่จับได้ ถ้าลืมคูณร้อย
+ * เพดานจะคุมผิดร้อยเท่าและเทสเพดานจะแดงทันที
+ */
+const satangOf = (value: Prisma.Decimal): Satang => toSatang(value);
 
 /*
  * $queryRaw ไม่ได้ schema จาก Prisma adapter ติดไปด้วย ถ้าปล่อยชื่อตารางเปล่า ๆ
@@ -101,7 +114,8 @@ export async function reserveNumbers(
   const now = new Date();
   const values = candidates.map((item) => Prisma.sql`(
     ${input.organizationId}, ${input.drawId}, ${item.prizeTypeId}, ${item.number},
-    ${item.stake}::numeric, ${item.itemCount}::int, ${item.cap}::numeric, ${now}
+    ${satangOf(item.stake)}::bigint, ${item.itemCount}::int,
+    ${item.cap === null ? null : satangOf(item.cap)}::bigint, ${now}
   )`);
 
   const accepted = await client.$queryRaw<{ prizeTypeId: string; number: string }[]>(Prisma.sql`
@@ -139,7 +153,7 @@ export async function releaseNumbers(
   if (wanted.length === 0) return;
 
   const values = wanted.map((item) => Prisma.sql`(
-    ${item.prizeTypeId}, ${item.number}, ${item.stake}::numeric, ${item.itemCount}::int
+    ${item.prizeTypeId}, ${item.number}, ${satangOf(item.stake)}::bigint, ${item.itemCount}::int
   )`);
 
   await client.$executeRaw(Prisma.sql`
@@ -157,10 +171,10 @@ export async function releaseNumbers(
 export type UsageDrift = {
   prizeTypeId: string;
   number: string;
-  /** ยอดในตารางสะสม */
-  counter: Prisma.Decimal;
-  /** ยอดที่รวมจาก bill_items จริง */
-  actual: Prisma.Decimal;
+  /** ยอดในตารางสะสม หน่วยสตางค์ */
+  counter: bigint;
+  /** ยอดที่รวมจาก bill_items จริง หน่วยสตางค์ */
+  actual: bigint;
 };
 
 /**
@@ -183,7 +197,9 @@ export async function reconcileNumberUsage(
              CASE WHEN pt."matchRule" = 'PERMUTATION'
                   THEN array_to_string(ARRAY(SELECT ch FROM unnest(string_to_array(bi."number", NULL)) AS ch ORDER BY ch), '')
                   ELSE bi."number" END AS num,
-             SUM(bi."stake") AS used
+             -- bill_items.stake ยังเป็นบาท (จะแปลงในขั้นถัดไปของ Phase 2c)
+             -- คูณร้อยให้เป็นสตางค์ก่อน ไม่งั้นเทียบกับยอดสะสมไม่ได้
+             ROUND(SUM(bi."stake") * 100)::bigint AS used
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
@@ -198,8 +214,8 @@ export async function reconcileNumberUsage(
     )
     SELECT COALESCE(c.prize_type_id, a.prize_type_id) AS "prizeTypeId",
            COALESCE(c.num, a.num) AS "number",
-           COALESCE(c.used, 0) AS "counter",
-           COALESCE(a.used, 0) AS "actual"
+           COALESCE(c.used, 0)::bigint AS "counter",
+           COALESCE(a.used, 0)::bigint AS "actual"
       FROM counter c
       FULL OUTER JOIN actual a ON a.prize_type_id = c.prize_type_id AND a.num = c.num
      WHERE COALESCE(c.used, 0) <> COALESCE(a.used, 0)

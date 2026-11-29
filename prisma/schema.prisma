@@ -434,13 +434,15 @@ model NumberUsage {
   number String
 
   /// ยอดรับสะสมของเลขนี้ นับเฉพาะบิลที่มีผลผูกพัน
-  usedStake Decimal @default(0) @db.Decimal(18, 2)
+  /// หน่วยสตางค์ (จำนวนเต็ม) ไม่ใช่บาท — ดูเหตุผลใน src/lib/money.ts
+  usedStake BigInt @default(0)
   /// จำนวนรายการที่รวมอยู่ในยอดนี้ ใช้ตรวจความตรงกันกับ bill_items
   itemCount Int     @default(0)
 
   /// เพดานที่ใช้ตัดสินครั้งล่าสุด เขียนทับใหม่ทุกครั้งที่จอง จึงไม่เก่า
   /// null = งวดนี้ไม่จำกัดเพดานและไม่มีเพดานเฉพาะเลข
-  capStake Decimal? @db.Decimal(18, 2)
+  /// หน่วยสตางค์ (จำนวนเต็ม) null = ไม่จำกัดเพดาน
+  capStake BigInt?
 
   updatedAt DateTime @updatedAt
 
