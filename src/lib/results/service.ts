@@ -1,5 +1,18 @@
 import { prisma } from "@/lib/db";
-import { writeAudit, type TxClient } from "@/lib/audit";
+import {
+  auditStatement,
+  BatchConstraintError,
+  BatchGuardError,
+  execute,
+  guard,
+  guardClaimed,
+  jsonTextSql,
+  newToken,
+  runBatch,
+  table,
+  type BatchStatement,
+} from "@/lib/batch";
+import { Prisma } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { validateResultValue } from "./matching";
@@ -11,41 +24,61 @@ import {
   shouldApproveResultOnEntry,
 } from "./policy";
 
-async function invalidateSettlementAfterCorrection(
-  tx: TxClient,
-  actor: Actor,
-  draw: { id: string; status: string },
-): Promise<void> {
-  if (!correctionInvalidatesSettlement(draw.status)) return;
+/**
+ * คำสั่งล้าง Settlement หลังผลรางวัลถูกแก้ (เฉพาะงวดที่คำนวณแล้ว)
+ *
+ * จองแถวงวดด้วยสถานะที่อ่านมา แล้วดึงกลับไปรอคำนวณใหม่ ถ้าระหว่างนั้นงวดถูกปิดบัญชีไปแล้ว
+ * (approveSettlement จองแถวงวดเดียวกัน) การจองไม่สำเร็จและทั้ง batch ย้อน ผลที่แก้จึงไม่ถูกอนุมัติ
+ * หลังปิดบัญชีโดยไม่มีใครรู้ จำนวน Settlement ที่ถูกล้างนับใน SQL ตอนเขียน audit
+ */
+function invalidateSettlementStatements(actor: Actor, draw: { id: string; status: string }, now: Date): BatchStatement[] {
+  if (!correctionInvalidatesSettlement(draw.status)) return [];
+  const token = newToken();
+  return [
+    execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "status" = 'RESULT_PENDING', "writeToken" = ${token}, "updatedAt" = ${now}
+       WHERE "id" = ${draw.id} AND "status" = 'SETTLED'`),
+    guardClaimed("draws", draw.id, token),
+    execute(Prisma.sql`
+      UPDATE ${table("settlements")}
+         SET "status" = 'DRAFT', "reconciledById" = NULL, "reconciledAt" = NULL, "approvedById" = NULL, "approvedAt" = NULL
+       WHERE "drawId" = ${draw.id}`),
+    auditStatement({
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "UPDATE",
+      entityType: "Draw",
+      entityId: draw.id,
+      before: { status: "SETTLED" },
+      after: jsonTextSql([
+        `{"status":"RESULT_PENDING","settlementsReset":`,
+        Prisma.sql`CAST((SELECT COUNT(*) FROM ${table("settlements")} WHERE "drawId" = ${draw.id}) AS TEXT)`,
+        "}",
+      ]),
+      reason: "ผลรางวัลถูกแก้หลังคำนวณ ต้องคำนวณและตรวจสอบยอดใหม่",
+    }, now),
+  ];
+}
 
-  const reset = await tx.settlement.updateMany({
-    where: { drawId: draw.id },
-    data: {
-      status: "DRAFT",
-      reconciledById: null,
-      reconciledAt: null,
-      approvedById: null,
-      approvedAt: null,
-    },
-  });
+/** แถวผลรางวัลใหม่ หนึ่งคำสั่ง values เป็น text[] บน Postgres (ดู HANDOFF Phase 5 เรื่อง D1) */
+function insertResultStatement(row: {
+  id: string; organizationId: string; drawId: string; prizeTypeId: string; value: string; values: string[];
+  version: number; approved: boolean; makerId: string; now: Date;
+}): BatchStatement {
+  return execute(Prisma.sql`
+    INSERT INTO ${table("results")}
+      ("id", "organizationId", "drawId", "prizeTypeId", "value", "values", "version", "status", "makerId", "enteredAt", "checkerId", "checkedAt")
+    VALUES (${row.id}, ${row.organizationId}, ${row.drawId}, ${row.prizeTypeId}, ${row.value}, ${row.values},
+            CAST(${row.version} AS INTEGER), ${Prisma.raw(row.approved ? "'APPROVED'" : "'DRAFT'")}, ${row.makerId}, ${row.now},
+            ${row.approved ? row.makerId : null}, ${row.approved ? row.now : null})`);
+}
 
-  await tx.draw.update({
-    where: { id: draw.id },
-    data: { status: "RESULT_PENDING" },
-  });
-
-  await writeAudit(tx, {
-    organizationId: actor.organizationId,
-    actorId: actor.userId,
-    requestId: actor.requestId,
-    ipAddress: actor.ipAddress,
-    action: "UPDATE",
-    entityType: "Draw",
-    entityId: draw.id,
-    before: { status: "SETTLED" },
-    after: { status: "RESULT_PENDING", settlementsReset: reset.count },
-    reason: "ผลรางวัลถูกแก้หลังคำนวณ ต้องคำนวณและตรวจสอบยอดใหม่",
-  });
+/** version ล่าสุดของรางวัลยังเป็นค่าที่อ่านมา (ไม่มีคำขออื่นเพิ่ม version ระหว่างนั้น) */
+function latestVersionIs(drawId: string, prizeTypeId: string, version: number): BatchStatement {
+  return guard("result-version", Prisma.sql`
+    COALESCE((SELECT MAX("version") FROM ${table("results")} WHERE "drawId" = ${drawId} AND "prizeTypeId" = ${prizeTypeId}), 0) = ${version}`);
 }
 
 /**
@@ -214,74 +247,76 @@ export async function enterResultsBatch(
     return { prizeTypeId: type.id, value: values[0]!, values };
   });
 
-  return prisma.$transaction(async (tx) => {
-    const autoApproved = shouldApproveResultOnEntry(actor.role);
-    const now = new Date();
-    for (const result of validated) {
-      const previous = await tx.result.findFirst({
-        where: { drawId: draw.id, prizeTypeId: result.prizeTypeId },
-        orderBy: { version: "desc" },
-        select: { version: true, status: true, value: true, values: true },
-      });
-      // ตรวจทุก version ไม่ใช่เฉพาะตัวล่าสุด มิฉะนั้นคำขอแก้ผลที่ยังเป็น DRAFT
-      // จะกลายเป็นช่องให้กรอกผลทับโดยไม่ผ่านเส้นทางแก้ผลและไม่บันทึกเหตุผล
-      const approvedAlready = await tx.result.findFirst({
-        where: { drawId: draw.id, prizeTypeId: result.prizeTypeId, status: "APPROVED" },
-        select: { id: true },
-      });
-      if (approvedAlready) {
-        // การกรอกผลใช้สำหรับผลที่ยังไม่ประกาศเท่านั้น
-        // ผลที่อนุมัติแล้วถูกใช้คำนวณเงินไปแล้ว ต้องแก้ผ่านเส้นทางเฉพาะ
-        throw new ConflictError(
-          "มีผลบางรางวัลได้รับการอนุมัติแล้ว กรุณาใช้เมนูแก้ผลที่ประกาศแล้ว",
-        );
-      }
-      const created = await tx.result.create({
-        data: {
-          organizationId: actor.organizationId,
-          drawId: draw.id,
-          prizeTypeId: result.prizeTypeId,
-          value: result.value,
-          values: result.values,
-          version: (previous?.version ?? 0) + 1,
-          status: autoApproved ? "APPROVED" : "DRAFT",
-          makerId: actor.userId,
-          checkerId: autoApproved ? actor.userId : null,
-          checkedAt: autoApproved ? now : null,
-        },
-        select: { id: true, value: true, values: true, version: true },
-      });
-      await writeAudit(tx, {
+  /*
+   * batch เดียว (Phase 3): version ล่าสุดที่อ่านมาต้องยังเป็นล่าสุด และยังไม่มีผลที่อนุมัติแล้ว ณ ตอนเขียน
+   * บันทึกพร้อมกันสองคำขอ คำขอหลังถูกย้อนทั้งก้อน (guard หรือ unique ของ version) ไม่มีผลซ้อน
+   */
+  const autoApproved = shouldApproveResultOnEntry(actor.role);
+  const now = new Date();
+  const previousRows = await prisma.result.findMany({
+    where: { drawId: draw.id, prizeTypeId: { in: validated.map((result) => result.prizeTypeId) } },
+    orderBy: { version: "desc" },
+    select: { prizeTypeId: true, version: true, status: true, value: true, values: true },
+  });
+  const approvedAlready = (prizeTypeId: string) => previousRows.some((row) => row.prizeTypeId === prizeTypeId && row.status === "APPROVED");
+  // การกรอกผลใช้สำหรับผลที่ยังไม่ประกาศเท่านั้น ผลที่อนุมัติแล้วถูกใช้คำนวณเงินไปแล้ว ต้องแก้ผ่านเส้นทางเฉพาะ
+  // ตรวจทุก version ไม่ใช่เฉพาะตัวล่าสุด มิฉะนั้นคำขอแก้ผลที่ยังเป็น DRAFT จะกลายเป็นช่องให้กรอกผลทับ
+  const alreadyApprovedError = () => new ConflictError("มีผลบางรางวัลได้รับการอนุมัติแล้ว กรุณาใช้เมนูแก้ผลที่ประกาศแล้ว");
+  if (validated.some((result) => approvedAlready(result.prizeTypeId))) throw alreadyApprovedError();
+
+  const statements: BatchStatement[] = [
+    guard("draw-accepts-results", Prisma.sql`EXISTS (SELECT 1 FROM ${table("draws")} d WHERE d."id" = ${draw.id} AND d."status" IN ('LOCKED', 'RESULT_PENDING'))`),
+  ];
+  for (const result of validated) {
+    const previous = previousRows.find((row) => row.prizeTypeId === result.prizeTypeId);
+    const id = newToken();
+    const version = (previous?.version ?? 0) + 1;
+    statements.push(
+      latestVersionIs(draw.id, result.prizeTypeId, previous?.version ?? 0),
+      guard("no-approved-result", Prisma.sql`NOT EXISTS (SELECT 1 FROM ${table("results")} WHERE "drawId" = ${draw.id} AND "prizeTypeId" = ${result.prizeTypeId} AND "status" = 'APPROVED')`),
+      insertResultStatement({ id, organizationId: actor.organizationId, drawId: draw.id, prizeTypeId: result.prizeTypeId, value: result.value, values: result.values, version, approved: autoApproved, makerId: actor.userId, now }),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
         ipAddress: actor.ipAddress,
         action: "CREATE",
         entityType: "Result",
-        entityId: created.id,
+        entityId: id,
         before: previous ? { values: storedResultValues(previous), version: previous.version } : undefined,
-        after: { values: created.values, version: created.version, status: autoApproved ? "APPROVED" : "DRAFT" },
+        after: { values: result.values, version, status: autoApproved ? "APPROVED" : "DRAFT" },
+      }, now),
+      ...(autoApproved ? [auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "APPROVE",
+        entityType: "Result",
+        entityId: id,
+        before: { status: previous?.status ?? null, previousVersion: previous?.version ?? null },
+        after: { status: "APPROVED", values: result.values, version },
+        reason: "บันทึกและยืนยันผลในขั้นตอนเดียว",
+      }, now)] : []),
+    );
+  }
+  // งวดที่ปิดรับแล้วเข้าสู่ช่วงรอผล (ถ้ายังไม่ใช่) เงื่อนไขในคำสั่งเองจึงไม่ต้องมี guard
+  statements.push(execute(Prisma.sql`
+    UPDATE ${table("draws")} SET "status" = 'RESULT_PENDING', "updatedAt" = ${now} WHERE "id" = ${draw.id} AND "status" = 'LOCKED'`));
+
+  try {
+    await runBatch(statements);
+  } catch (error) {
+    if (error instanceof BatchGuardError || (error instanceof BatchConstraintError && error.constraint === "results_drawId_prizeTypeId_version_key")) {
+      const approvedNow = await prisma.result.count({
+        where: { drawId: draw.id, prizeTypeId: { in: validated.map((result) => result.prizeTypeId) }, status: "APPROVED" },
       });
-      if (autoApproved) {
-        await writeAudit(tx, {
-          organizationId: actor.organizationId,
-          actorId: actor.userId,
-          requestId: actor.requestId,
-          ipAddress: actor.ipAddress,
-          action: "APPROVE",
-          entityType: "Result",
-          entityId: created.id,
-          before: { status: previous?.status ?? null, previousVersion: previous?.version ?? null },
-          after: { status: "APPROVED", values: created.values, version: created.version },
-          reason: "บันทึกและยืนยันผลในขั้นตอนเดียว",
-        });
-      }
+      if (approvedNow > 0) throw alreadyApprovedError();
+      throw new ConflictError("มีการบันทึกผลของรางวัลนี้พร้อมกัน หรืองวดเปลี่ยนสถานะ กรุณาโหลดหน้าใหม่แล้วตรวจอีกครั้ง");
     }
-    if (draw.status === "LOCKED") {
-      await tx.draw.update({ where: { id: draw.id }, data: { status: "RESULT_PENDING" } });
-    }
-    return { autoApproved, count: validated.length };
-  });
+    throw error;
+  }
+  return { autoApproved, count: validated.length };
 }
 
 /** รองรับ Action เดิมที่บันทึกทีละรางวัล โดยใช้ transaction path เดียวกับ batch */
@@ -350,185 +385,164 @@ export async function proposeResultCorrection(
   }
   const value = values[0]!;
 
-  return prisma.$transaction(async (tx) => {
-    // ถามทีละคำถาม ไม่ใช้ Promise.all บน tx เดียวกัน
-    // เพราะ transaction client ถือ connection เดียว การยิงพร้อมกันทำให้คิวรีซ้อนกัน
-    const pending = await tx.result.findFirst({
+  const [pending, approved, newest] = await Promise.all([
+    prisma.result.findFirst({
       where: { drawId: draw.id, prizeTypeId: prizeType.id, status: "DRAFT" },
       select: { id: true },
-    });
-    // ผลที่มีผลบังคับอยู่ขณะนี้ — ไม่ใช่ version ล่าสุด เพราะ version ล่าสุด
-    // อาจเป็นคำขอที่เพิ่งถูกตีกลับไป ซึ่งต้องเสนอใหม่ได้
-    const approved = await tx.result.findFirst({
+    }),
+    // ผลที่มีผลบังคับอยู่ขณะนี้ — ไม่ใช่ version ล่าสุด เพราะ version ล่าสุดอาจเป็นคำขอที่เพิ่งถูกตีกลับไป
+    prisma.result.findFirst({
       where: { drawId: draw.id, prizeTypeId: prizeType.id, status: "APPROVED" },
       orderBy: { version: "desc" },
       select: { id: true, version: true, value: true, values: true },
-    });
-    const newest = await tx.result.findFirst({
+    }),
+    prisma.result.findFirst({
       where: { drawId: draw.id, prizeTypeId: prizeType.id },
       orderBy: { version: "desc" },
       select: { version: true },
-    });
+    }),
+  ]);
 
-    if (pending) {
-      throw new ConflictError("มีคำขอแก้ผลของรางวัลนี้ค้างอยู่แล้ว รอการอนุมัติหรือตีกลับก่อน");
-    }
-    if (!approved || !newest) {
-      throw new ConflictError("รางวัลนี้ยังไม่มีผลที่อนุมัติแล้ว ใช้การลงผลตามปกติแทน");
-    }
-    const approvedValues = storedResultValues(approved);
-    if (approvedValues.length === values.length && approvedValues.every((item, index) => item === values[index])) {
-      throw new ValidationError("ค่าที่เสนอตรงกับผลเดิม ไม่มีอะไรต้องแก้");
-    }
-    const previous = { version: newest.version, values: approvedValues };
+  if (pending) {
+    throw new ConflictError("มีคำขอแก้ผลของรางวัลนี้ค้างอยู่แล้ว รอการอนุมัติหรือตีกลับก่อน");
+  }
+  if (!approved || !newest) {
+    throw new ConflictError("รางวัลนี้ยังไม่มีผลที่อนุมัติแล้ว ใช้การลงผลตามปกติแทน");
+  }
+  const approvedValues = storedResultValues(approved);
+  if (approvedValues.length === values.length && approvedValues.every((item, index) => item === values[index])) {
+    throw new ValidationError("ค่าที่เสนอตรงกับผลเดิม ไม่มีอะไรต้องแก้");
+  }
+  const previous = { version: newest.version, values: approvedValues };
 
-    const autoApproved = shouldApproveCorrectionOnProposal(actor.role);
-    const now = new Date();
-    const created = await tx.result.create({
-      data: {
+  const autoApproved = shouldApproveCorrectionOnProposal(actor.role);
+  const now = new Date();
+  const id = newToken();
+  const version = previous.version + 1;
+  /*
+   * batch เดียว (Phase 3): ไม่มีคำขอแก้ค้าง version ล่าสุดยังเป็นค่าที่อ่านมา และงวดยังแก้ผลได้
+   * ณ ตอนเขียน ถ้า Owner แก้และอนุมัติทันที การล้าง Settlement อยู่ในก้อนเดียวกัน
+   */
+  try {
+    await runBatch([
+      guard("no-pending-correction", Prisma.sql`NOT EXISTS (SELECT 1 FROM ${table("results")} WHERE "drawId" = ${draw.id} AND "prizeTypeId" = ${prizeType.id} AND "status" = 'DRAFT')`),
+      latestVersionIs(draw.id, prizeType.id, previous.version),
+      guard("draw-correctable", Prisma.sql`EXISTS (SELECT 1 FROM ${table("draws")} d WHERE d."id" = ${draw.id} AND d."status" <> 'CLOSED')`),
+      insertResultStatement({ id, organizationId: actor.organizationId, drawId: draw.id, prizeTypeId: prizeType.id, value, values, version, approved: autoApproved, makerId: actor.userId, now }),
+      auditStatement({
         organizationId: actor.organizationId,
-        drawId: draw.id,
-        prizeTypeId: prizeType.id,
-        value,
-        values,
-        version: previous.version + 1,
-        status: autoApproved ? "APPROVED" : "DRAFT",
-        makerId: actor.userId,
-        checkerId: autoApproved ? actor.userId : null,
-        checkedAt: autoApproved ? now : null,
-      },
-      select: { id: true, version: true, value: true, values: true },
-    });
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "CREATE",
+        entityType: "Result",
+        entityId: id,
+        before: { values: previous.values, version: previous.version, status: "APPROVED" },
+        after: { values, version, status: autoApproved ? "APPROVED" : "DRAFT" },
+        reason: autoApproved
+          ? `Owner แก้ผลที่ประกาศแล้วและให้มีผลทันที: ${reason}`
+          : `เสนอแก้ผลที่ประกาศแล้ว: ${reason}`,
+      }, now),
+      ...(autoApproved ? [
+        ...invalidateSettlementStatements(actor, draw, now),
+        auditStatement({
+          organizationId: actor.organizationId,
+          actorId: actor.userId,
+          requestId: actor.requestId,
+          ipAddress: actor.ipAddress,
+          action: "APPROVE",
+          entityType: "Result",
+          entityId: id,
+          before: { status: "DRAFT", supersedes: { values: previous.values, version: approved.version } },
+          after: { status: "APPROVED", values, version },
+          reason: `Owner แก้ผลและอนุมัติทันที: ${reason}`,
+        }, now),
+      ] : []),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError || (error instanceof BatchConstraintError && error.constraint === "results_drawId_prizeTypeId_version_key")) {
+      throw new ConflictError("ผลรางวัลหรือสถานะงวดเปลี่ยนระหว่างเสนอแก้ กรุณาโหลดหน้าใหม่แล้วตรวจอีกครั้ง");
+    }
+    throw error;
+  }
+  return { resultId: id, version, autoApproved };
+}
 
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "CREATE",
-      entityType: "Result",
-      entityId: created.id,
-      before: { values: previous.values, version: previous.version, status: "APPROVED" },
-      after: { values, version: created.version, status: autoApproved ? "APPROVED" : "DRAFT" },
-      reason: autoApproved
-        ? `Owner แก้ผลที่ประกาศแล้วและให้มีผลทันที: ${reason}`
-        : `เสนอแก้ผลที่ประกาศแล้ว: ${reason}`,
-    });
+export async function approveResult(actor: Actor, resultId: string): Promise<void> {
+  requirePermission(actor, "result.approve");
 
-    if (autoApproved) {
-      await invalidateSettlementAfterCorrection(tx, actor, draw);
-      await writeAudit(tx, {
+  const result = await prisma.result.findFirst({
+    where: { id: resultId, ...orgScope(actor) },
+    select: { id: true, status: true, makerId: true, value: true, values: true, version: true, drawId: true, prizeTypeId: true },
+  });
+
+  if (!result) throw new NotFoundError("ไม่พบผลรางวัล");
+  // รองรับ retry และปุ่มจากหน้าที่เปิดค้างก่อนระบบเปลี่ยนเป็น one-step
+  if (result.status === "APPROVED") return;
+  if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
+
+  // version แรกคือการลงผลครั้งแรก ซึ่งจบในขั้นตอนเดียวได้
+  // version ที่สูงกว่าและยังเป็น DRAFT คือคำขอแก้ของ Admin หรือข้อมูลค้างจากรุ่นก่อน
+  const superseded = result.version > 1
+    ? await prisma.result.findFirst({
+      where: { drawId: result.drawId, prizeTypeId: result.prizeTypeId, status: "APPROVED", version: { lt: result.version } },
+      orderBy: { version: "desc" },
+      select: { id: true, value: true, values: true, version: true },
+    })
+    : null;
+
+  let draw: { id: string; status: string } | null = null;
+  const makerMayApprove = shouldApproveCorrectionOnProposal(actor.role);
+  if (superseded) {
+    requirePermission(actor, "result.approveCorrection");
+    if (result.makerId === actor.userId && !makerMayApprove) {
+      throw new ForbiddenError("ผู้เสนอแก้ผลกับผู้อนุมัติต้องไม่ใช่คนเดียวกัน");
+    }
+    draw = await prisma.draw.findUniqueOrThrow({ where: { id: result.drawId }, select: { id: true, status: true } });
+    if (!canCorrectInDrawStatus(draw.status)) {
+      throw new ConflictError("รอบนี้ปิดบัญชีแล้ว แก้ผลรางวัลไม่ได้");
+    }
+  }
+
+  /*
+   * batch เดียว (Phase 3)
+   *
+   * จองผลด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข อนุมัติกับตีกลับผลเดียวกันพร้อมกันจึงสำเร็จได้ทางเดียว
+   * กติกาผู้เสนอกับผู้อนุมัติต้องไม่ใช่คนเดียวกันอยู่ใน WHERE ด้วย ไม่ใช่แค่ตรวจตอนอ่าน
+   * ถ้าเป็นการแก้ผลที่ประกาศแล้ว การล้าง Settlement (จองแถวงวด) อยู่ในก้อนเดียวกัน
+   */
+  const now = new Date();
+  const token = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${table("results")} SET "status" = 'APPROVED', "checkerId" = ${actor.userId}, "checkedAt" = ${now}, "writeToken" = ${token}
+         WHERE "id" = ${result.id} AND "status" = 'DRAFT'
+           ${superseded && !makerMayApprove ? Prisma.sql`AND "makerId" <> ${actor.userId}` : Prisma.empty}`),
+      guardClaimed("results", result.id, token),
+      ...(superseded && draw ? invalidateSettlementStatements(actor, draw, now) : []),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
         ipAddress: actor.ipAddress,
         action: "APPROVE",
         entityType: "Result",
-        entityId: created.id,
-        before: { status: "DRAFT", supersedes: { values: previous.values, version: approved.version } },
-        after: { status: "APPROVED", values: created.values, version: created.version },
-        reason: `Owner แก้ผลและอนุมัติทันที: ${reason}`,
-      });
-    }
-
-    return { resultId: created.id, version: created.version, autoApproved };
-  });
-}
-
-export async function approveResult(actor: Actor, resultId: string): Promise<void> {
-  requirePermission(actor, "result.approve");
-
-  await prisma.$transaction(async (tx) => {
-    const result = await tx.result.findFirst({
-      where: { id: resultId, ...orgScope(actor) },
-      select: {
-        id: true,
-        status: true,
-        makerId: true,
-        value: true,
-        values: true,
-        version: true,
-        drawId: true,
-        prizeTypeId: true,
-      },
-    });
-
-    if (!result) throw new NotFoundError("ไม่พบผลรางวัล");
-    // รองรับ retry และปุ่มจากหน้าที่เปิดค้างก่อนระบบเปลี่ยนเป็น one-step
-    if (result.status === "APPROVED") return;
-    if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
-
-    /*
-     * จองผลนี้ด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เป็นการเขียนครั้งแรกของ transaction
-     *
-     * เดิมตรวจ DRAFT จากการอ่านธรรมดาแล้วเขียนทับท้าย transaction สองคำขอผ่านการตรวจ
-     * พร้อมกันได้ทั้งคู่ อนุมัติกับตีกลับผลเดียวกันจึงสำเร็จทั้งสองทาง (ผลสุดท้ายแล้วแต่ใคร
-     * เขียนทีหลัง) และการกดอนุมัติซ้ำล้าง Settlement ซ้ำและเขียน audit ทุกครั้ง
-     *
-     * UPDATE ... WHERE status = DRAFT ล็อกแถวไว้ คำขอถัดไปรอแล้วตรวจใหม่หลังคำขอแรก commit
-     * ถ้าการตรวจด้านล่างล้ม (ผู้เสนอกับผู้อนุมัติเป็นคนเดียวกัน ฯลฯ) ทั้ง transaction ย้อน
-     */
-    const claimed = await tx.result.updateMany({
-      where: { id: result.id, status: "DRAFT" },
-      data: { status: "APPROVED", checkerId: actor.userId, checkedAt: new Date() },
-    });
-    if (claimed.count === 0) {
-      const now = await tx.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
-      // คำขอซ้ำที่แข่งกัน: อีกคำขออนุมัติไปแล้ว ถือว่าสำเร็จเหมือนกดซ้ำตามลำดับ
-      if (now.status === "APPROVED") return;
-      throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
-    }
-
-    // version แรกคือการลงผลครั้งแรก ซึ่งจบในขั้นตอนเดียวได้
-    // version ที่สูงกว่าและยังเป็น DRAFT คือคำขอแก้ของ Admin หรือข้อมูลค้างจากรุ่นก่อน
-    const superseded =
-      result.version > 1
-        ? await tx.result.findFirst({
-            where: {
-              drawId: result.drawId,
-              prizeTypeId: result.prizeTypeId,
-              status: "APPROVED",
-              version: { lt: result.version },
-            },
-            orderBy: { version: "desc" },
-            select: { id: true, value: true, values: true, version: true },
-          })
-        : null;
-
-    if (superseded) {
-      requirePermission(actor, "result.approveCorrection");
-      if (result.makerId === actor.userId && !shouldApproveCorrectionOnProposal(actor.role)) {
-        throw new ForbiddenError("ผู้เสนอแก้ผลกับผู้อนุมัติต้องไม่ใช่คนเดียวกัน");
-      }
-
-      const draw = await tx.draw.findUniqueOrThrow({
-        where: { id: result.drawId },
-        select: { id: true, status: true },
-      });
-      if (!canCorrectInDrawStatus(draw.status)) {
-        throw new ConflictError("รอบนี้ปิดบัญชีแล้ว แก้ผลรางวัลไม่ได้");
-      }
-
-      // ตัวเลขการเงินที่คำนวณไว้อ้างอิงผลเก่า จึงใช้ไม่ได้อีกตั้งแต่วินาทีนี้
-      // ล้างสถานะการตรวจสอบยอดและดึงรอบกลับไปรอคำนวณใหม่ในทรานแซกชันเดียวกัน
-      await invalidateSettlementAfterCorrection(tx, actor, draw);
-    }
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "APPROVE",
-      entityType: "Result",
-      entityId: result.id,
-      before: superseded
-        ? { status: "DRAFT", supersedes: { values: storedResultValues(superseded), version: superseded.version } }
-        : { status: "DRAFT" },
-      after: { status: "APPROVED", values: storedResultValues(result), version: result.version },
-      reason: superseded ? "อนุมัติการแก้ผลที่ประกาศแล้ว" : undefined,
-    });
-  });
+        entityId: result.id,
+        before: superseded
+          ? { status: "DRAFT", supersedes: { values: storedResultValues(superseded), version: superseded.version } }
+          : { status: "DRAFT" },
+        after: { status: "APPROVED", values: storedResultValues(result), version: result.version },
+        reason: superseded ? "อนุมัติการแก้ผลที่ประกาศแล้ว" : undefined,
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
+    // คำขอซ้ำที่แข่งกัน: อีกคำขออนุมัติไปแล้ว ถือว่าสำเร็จเหมือนกดซ้ำตามลำดับ
+    if (current.status === "APPROVED") return;
+    throw new ConflictError(current.status === "DRAFT" ? "งวดนี้ปิดบัญชีระหว่างอนุมัติ แก้ผลรางวัลไม่ได้" : "ผลนี้ถูกตรวจไปแล้ว");
+  }
 }
 
 export async function rejectResult(actor: Actor, resultId: string, reason: string): Promise<void> {
@@ -537,43 +551,42 @@ export async function rejectResult(actor: Actor, resultId: string, reason: strin
   const trimmed = reason.trim();
   if (trimmed === "") throw new ValidationError("ต้องระบุเหตุผลที่ตีกลับ");
 
-  await prisma.$transaction(async (tx) => {
-    const result = await tx.result.findFirst({
-      where: { id: resultId, ...orgScope(actor) },
-      select: { id: true, status: true, makerId: true },
-    });
-
-    if (!result) throw new NotFoundError("ไม่พบผลรางวัล");
-    // ตีกลับซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ตอบ error ทั้งที่ผลถูกตีกลับไปแล้ว
-    if (result.status === "REJECTED") return;
-    if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
-    // จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เหตุผลเดียวกับ approveResult
-    const claimed = await tx.result.updateMany({
-      where: { id: result.id, status: "DRAFT" },
-      data: {
-        status: "REJECTED",
-        checkerId: actor.userId,
-        checkedAt: new Date(),
-        rejectReason: trimmed,
-      },
-    });
-    if (claimed.count === 0) {
-      const now = await tx.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
-      if (now.status === "REJECTED") return;
-      throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
-    }
-
-    await writeAudit(tx, {
-      organizationId: actor.organizationId,
-      actorId: actor.userId,
-      requestId: actor.requestId,
-      ipAddress: actor.ipAddress,
-      action: "REJECT",
-      entityType: "Result",
-      entityId: result.id,
-      before: { status: "DRAFT" },
-      after: { status: "REJECTED" },
-      reason: trimmed,
-    });
+  const result = await prisma.result.findFirst({
+    where: { id: resultId, ...orgScope(actor) },
+    select: { id: true, status: true },
   });
+  if (!result) throw new NotFoundError("ไม่พบผลรางวัล");
+  // ตีกลับซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ตอบ error ทั้งที่ผลถูกตีกลับไปแล้ว
+  if (result.status === "REJECTED") return;
+  if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
+
+  // batch เดียว: จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เหตุผลเดียวกับ approveResult
+  const now = new Date();
+  const token = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${table("results")}
+           SET "status" = 'REJECTED', "checkerId" = ${actor.userId}, "checkedAt" = ${now}, "rejectReason" = ${trimmed}, "writeToken" = ${token}
+         WHERE "id" = ${result.id} AND "status" = 'DRAFT'`),
+      guardClaimed("results", result.id, token),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "REJECT",
+        entityType: "Result",
+        entityId: result.id,
+        before: { status: "DRAFT" },
+        after: { status: "REJECTED" },
+        reason: trimmed,
+      }, now),
+    ]);
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
+    if (current.status === "REJECTED") return;
+    throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
+  }
 }

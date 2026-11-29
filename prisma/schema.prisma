@@ -375,6 +375,8 @@ model Draw {
   cutoffAt    DateTime
 
   status         DrawStatus @default(OPEN)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
   /// เพดานยอดแทงรวมต่อเลขต่อประเภทรางวัลของทั้งงวด (ทุก Agent รวมกัน)
   /// ยอดครบเพดานแล้วเลขนั้นเป็น "เลขเต็ม" ปิดรับอัตโนมัติ · null = ไม่จำกัด
   /// หน่วยสตางค์: 200000 = 2,000 บาท
@@ -770,6 +772,8 @@ model Result {
   version Int      @default(1)
 
   status ResultStatus @default(DRAFT)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
 
   makerId   String
   maker     User     @relation("ResultMaker", fields: [makerId], references: [id])
@@ -817,6 +821,8 @@ model Settlement {
   commissionPromotionApplied Boolean  @default(false)
 
   status SettlementStatus @default(DRAFT)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
 
   calculatedAt   DateTime  @default(now())
   reconciledById String?

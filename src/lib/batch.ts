@@ -61,7 +61,7 @@ export class BatchConstraintError extends Error {
   }
 }
 
-const KNOWN_CONSTRAINTS = ["number_usage_within_cap", "bills_organizationId_submissionKey_drawId_key"] as const;
+const KNOWN_CONSTRAINTS = ["number_usage_within_cap", "bills_organizationId_submissionKey_drawId_key", "results_drawId_prizeTypeId_version_key"] as const;
 export type KnownConstraint = (typeof KNOWN_CONSTRAINTS)[number];
 
 /** ข้อความทั้งหมดของ error รวม cause และ meta ที่ adapter ซ้อนไว้ */
