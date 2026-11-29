@@ -79,41 +79,72 @@ export async function markAgentCommissionPaid(actor: Actor, input: { agentId: st
     if (overall._count._all === 0) throw new ValidationError("Agent คนนี้ยังไม่มี Settlement ที่คำนวณแล้วในเดือนที่เลือก");
 
     const key = { organizationId_agentId_periodMonth: { organizationId: actor.organizationId, agentId: agent.id, periodMonth } };
-    const before = await tx.agentCommissionPayment.findUnique({ where: key });
+    const snapshot = {
+      thaiCommissionSnapshot: number(thai._sum.commission),
+      laoCommissionSnapshot: number(lao._sum.commission),
+      totalCommissionSnapshot: totalCommission,
+      settlementCountSnapshot: overall._count._all,
+    };
+    /*
+     * กดจ่ายซ้ำโดยยอดไม่เปลี่ยน คืนรายการเดิม ไม่เขียนเวลาจ่ายทับและไม่เขียน audit ซ้ำ
+     *
+     * เดิมเขียนทับทุกครั้ง เวลาจ่ายจึงเลื่อนไปเป็นเวลาที่กดครั้งล่าสุด ซึ่งไม่ใช่เวลาที่จ่ายจริง
+     * ยอดเปลี่ยน (คำนวณ Settlement ใหม่) หรือรายการถูกยกเลิกไปแล้ว ยังบันทึกใหม่ตามเดิม
+     */
+    const unchanged = (row: { voidedAt: Date | null; note: string | null; thaiCommissionSnapshot: unknown; laoCommissionSnapshot: unknown; totalCommissionSnapshot: unknown; settlementCountSnapshot: number }) =>
+      row.voidedAt === null
+      && row.note === note
+      && Number(row.thaiCommissionSnapshot) === snapshot.thaiCommissionSnapshot
+      && Number(row.laoCommissionSnapshot) === snapshot.laoCommissionSnapshot
+      && Number(row.totalCommissionSnapshot) === snapshot.totalCommissionSnapshot
+      && row.settlementCountSnapshot === snapshot.settlementCountSnapshot;
+
+    let before = await tx.agentCommissionPayment.findUnique({ where: key });
+    if (before && unchanged(before)) return before;
     const now = new Date();
-    const payment = await tx.agentCommissionPayment.upsert({
+
+    if (!before) {
+      /*
+       * สร้างครั้งแรกด้วย INSERT ... ON CONFLICT DO NOTHING แทน upsert
+       *
+       * กดพร้อมกันครั้งแรก ทุกคำขออ่านเจอว่ายังไม่มีรายการ upsert ของคำขอหลังจึงกลายเป็นการแก้
+       * แถวที่คำขอแรกเพิ่งสร้าง แต่ยังเขียน audit เป็น CREATE ที่ไม่มี before ทุกคำขอ ตอนนี้คำขอที่
+       * สร้างได้จริงเท่านั้นที่เขียน CREATE คำขอที่เหลือรอให้คำขอแรก commit แล้วอ่านแถวนั้นต่อ
+       */
+      const inserted = await tx.agentCommissionPayment.createMany({
+        data: [{ organizationId: actor.organizationId, agentId: agent.id, periodMonth, ...snapshot, paidAt: now, paidById: actor.userId, note }],
+        skipDuplicates: true,
+      });
+      const created = await tx.agentCommissionPayment.findUniqueOrThrow({ where: key });
+      if (inserted.count === 1) {
+        await writeAudit(tx, {
+          organizationId: actor.organizationId,
+          actorId: actor.userId,
+          action: "CREATE",
+          entityType: "AgentCommissionPayment",
+          entityId: created.id,
+          after: auditValue(created),
+          reason: `ทำเครื่องหมายจ่ายค่าคอม ${input.month} ให้ ${agent.code} · ${agent.name}`,
+          requestId: actor.requestId,
+          ipAddress: actor.ipAddress,
+        });
+        return created;
+      }
+      if (unchanged(created)) return created;
+      before = created;
+    }
+
+    const payment = await tx.agentCommissionPayment.update({
       where: key,
-      create: {
-        organizationId: actor.organizationId,
-        agentId: agent.id,
-        periodMonth,
-        thaiCommissionSnapshot: number(thai._sum.commission),
-        laoCommissionSnapshot: number(lao._sum.commission),
-        totalCommissionSnapshot: totalCommission,
-        settlementCountSnapshot: overall._count._all,
-        paidAt: now,
-        paidById: actor.userId,
-        note,
-      },
-      update: {
-        thaiCommissionSnapshot: number(thai._sum.commission),
-        laoCommissionSnapshot: number(lao._sum.commission),
-        totalCommissionSnapshot: totalCommission,
-        settlementCountSnapshot: overall._count._all,
-        paidAt: now,
-        paidById: actor.userId,
-        note,
-        voidedAt: null,
-        voidedById: null,
-      },
+      data: { ...snapshot, paidAt: now, paidById: actor.userId, note, voidedAt: null, voidedById: null },
     });
     await writeAudit(tx, {
       organizationId: actor.organizationId,
       actorId: actor.userId,
-      action: before ? "UPDATE" : "CREATE",
+      action: "UPDATE",
       entityType: "AgentCommissionPayment",
       entityId: payment.id,
-      before: before ? auditValue(before) : undefined,
+      before: auditValue(before),
       after: auditValue(payment),
       reason: `ทำเครื่องหมายจ่ายค่าคอม ${input.month} ให้ ${agent.code} · ${agent.name}`,
       requestId: actor.requestId,

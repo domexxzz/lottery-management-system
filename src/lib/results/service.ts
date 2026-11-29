@@ -458,6 +458,27 @@ export async function approveResult(actor: Actor, resultId: string): Promise<voi
     if (result.status === "APPROVED") return;
     if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
 
+    /*
+     * จองผลนี้ด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เป็นการเขียนครั้งแรกของ transaction
+     *
+     * เดิมตรวจ DRAFT จากการอ่านธรรมดาแล้วเขียนทับท้าย transaction สองคำขอผ่านการตรวจ
+     * พร้อมกันได้ทั้งคู่ อนุมัติกับตีกลับผลเดียวกันจึงสำเร็จทั้งสองทาง (ผลสุดท้ายแล้วแต่ใคร
+     * เขียนทีหลัง) และการกดอนุมัติซ้ำล้าง Settlement ซ้ำและเขียน audit ทุกครั้ง
+     *
+     * UPDATE ... WHERE status = DRAFT ล็อกแถวไว้ คำขอถัดไปรอแล้วตรวจใหม่หลังคำขอแรก commit
+     * ถ้าการตรวจด้านล่างล้ม (ผู้เสนอกับผู้อนุมัติเป็นคนเดียวกัน ฯลฯ) ทั้ง transaction ย้อน
+     */
+    const claimed = await tx.result.updateMany({
+      where: { id: result.id, status: "DRAFT" },
+      data: { status: "APPROVED", checkerId: actor.userId, checkedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      const now = await tx.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
+      // คำขอซ้ำที่แข่งกัน: อีกคำขออนุมัติไปแล้ว ถือว่าสำเร็จเหมือนกดซ้ำตามลำดับ
+      if (now.status === "APPROVED") return;
+      throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
+    }
+
     // version แรกคือการลงผลครั้งแรก ซึ่งจบในขั้นตอนเดียวได้
     // version ที่สูงกว่าและยังเป็น DRAFT คือคำขอแก้ของ Admin หรือข้อมูลค้างจากรุ่นก่อน
     const superseded =
@@ -493,11 +514,6 @@ export async function approveResult(actor: Actor, resultId: string): Promise<voi
       await invalidateSettlementAfterCorrection(tx, actor, draw);
     }
 
-    await tx.result.update({
-      where: { id: result.id },
-      data: { status: "APPROVED", checkerId: actor.userId, checkedAt: new Date() },
-    });
-
     await writeAudit(tx, {
       organizationId: actor.organizationId,
       actorId: actor.userId,
@@ -528,9 +544,12 @@ export async function rejectResult(actor: Actor, resultId: string, reason: strin
     });
 
     if (!result) throw new NotFoundError("ไม่พบผลรางวัล");
+    // ตีกลับซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ตอบ error ทั้งที่ผลถูกตีกลับไปแล้ว
+    if (result.status === "REJECTED") return;
     if (result.status !== "DRAFT") throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
-    await tx.result.update({
-      where: { id: result.id },
+    // จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เหตุผลเดียวกับ approveResult
+    const claimed = await tx.result.updateMany({
+      where: { id: result.id, status: "DRAFT" },
       data: {
         status: "REJECTED",
         checkerId: actor.userId,
@@ -538,6 +557,11 @@ export async function rejectResult(actor: Actor, resultId: string, reason: strin
         rejectReason: trimmed,
       },
     });
+    if (claimed.count === 0) {
+      const now = await tx.result.findUniqueOrThrow({ where: { id: result.id }, select: { status: true } });
+      if (now.status === "REJECTED") return;
+      throw new ConflictError("ผลนี้ถูกตรวจไปแล้ว");
+    }
 
     await writeAudit(tx, {
       organizationId: actor.organizationId,

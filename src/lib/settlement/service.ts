@@ -521,12 +521,23 @@ export async function reconcileSettlement(actor: Actor, settlementId: string): P
       select: { id: true, status: true },
     });
     if (!settlement) throw new NotFoundError("ไม่พบรายการสรุป");
+    // ตรวจซ้ำ (กดซ้ำ เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่เขียนเวลาตรวจทับและไม่เขียน audit ซ้ำ
+    if (settlement.status === "RECONCILED") return;
     if (settlement.status !== "DRAFT") throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
 
-    await tx.settlement.update({
-      where: { id: settlement.id },
+    /*
+     * จองด้วยการเปลี่ยนสถานะแบบมีเงื่อนไข เดิมตรวจ DRAFT จากการอ่านแล้วเขียนทับ คำขอพร้อมกัน
+     * จึงเขียนทับเวลาตรวจกันเองและได้ audit หลายรายการ
+     */
+    const claimed = await tx.settlement.updateMany({
+      where: { id: settlement.id, status: "DRAFT" },
       data: { status: "RECONCILED", reconciledById: actor.userId, reconciledAt: new Date() },
     });
+    if (claimed.count === 0) {
+      const now = await tx.settlement.findUniqueOrThrow({ where: { id: settlement.id }, select: { status: true } });
+      if (now.status === "RECONCILED") return;
+      throw new ConflictError("รายการนี้ตรวจสอบยอดไปแล้ว");
+    }
 
     await writeAudit(tx, {
       organizationId: actor.organizationId,
@@ -556,7 +567,26 @@ async function approveSettlementInTx(tx: Prisma.TransactionClient, actor: Actor,
       select: { id: true, status: true, name: true },
     });
     if (!draw) throw new NotFoundError("ไม่พบรอบ");
+    if (draw.status === "CLOSED") return;
     if (draw.status !== "SETTLED") {
+      throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
+    }
+
+    /*
+     * จองงวดด้วยการปิดแบบมีเงื่อนไข เป็นการเขียนครั้งแรก
+     *
+     * เดิมอ่านสถานะแล้วปิดท้าย transaction คำขอพร้อมกันปิดซ้ำและเขียน audit ทุกคำขอ และการ
+     * อนุมัติแก้ผลที่ดึงงวดกลับไปรอคำนวณใหม่ระหว่างนั้นอาจถูกเขียนทับเป็น CLOSED การล็อกแถวงวด
+     * ก่อนทำให้ทั้งสองแบบต่อคิวกัน รายการ Settlement ที่อ่านด้านล่างจึงเป็นชุดล่าสุดที่ commit แล้ว
+     */
+    const now = new Date();
+    const claimed = await tx.draw.updateMany({
+      where: { id: draw.id, status: "SETTLED" },
+      data: { status: "CLOSED", closedAt: now },
+    });
+    if (claimed.count === 0) {
+      const current = await tx.draw.findUniqueOrThrow({ where: { id: draw.id }, select: { status: true } });
+      if (current.status === "CLOSED") return;
       throw new ConflictError("ต้องคำนวณ Settlement ก่อนจึงจะปิดบัญชีได้");
     }
 
@@ -573,15 +603,9 @@ async function approveSettlementInTx(tx: Prisma.TransactionClient, actor: Actor,
       if (billCount > 0) throw new ConflictError("ไม่มีรายการสรุปให้อนุมัติ");
     }
 
-    const now = new Date();
     await tx.settlement.updateMany({
       where: { drawId: draw.id },
       data: { status: "APPROVED", approvedById: actor.userId, approvedAt: now },
-    });
-
-    await tx.draw.update({
-      where: { id: draw.id },
-      data: { status: "CLOSED", closedAt: now },
     });
 
     await writeAudit(tx, {
