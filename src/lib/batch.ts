@@ -245,6 +245,12 @@ function jsonValue(text: string | null | Prisma.Sql): Prisma.Sql {
   return Prisma.sql`CAST(${text} AS JSONB)`;
 }
 
+/** ค่าของคอลัมน์ Json (ไม่ใช่ audit) เช่น results.values ใช้รูปเดียวกับ audit ทั้งสองฐาน */
+export function jsonColumnValue(value: unknown): Prisma.Sql {
+  if (value === undefined) throw new Error("ค่าของคอลัมน์ Json ต้องไม่เป็น undefined");
+  return jsonValue(JSON.stringify(value));
+}
+
 /**
  * ข้อความ JSON ที่บางส่วนคำนวณใน SQL เช่นเลขบิลที่ได้จากตัวนับใน batch เดียวกัน
  *

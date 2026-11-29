@@ -5,6 +5,7 @@ import {
   BatchGuardError,
   execute,
   guard,
+  jsonColumnValue,
   guardClaimed,
   jsonTextSql,
   newToken,
@@ -62,7 +63,7 @@ function invalidateSettlementStatements(actor: Actor, draw: { id: string; status
   ];
 }
 
-/** แถวผลรางวัลใหม่ หนึ่งคำสั่ง values เป็น text[] บน Postgres (ดู HANDOFF Phase 5 เรื่อง D1) */
+/** แถวผลรางวัลใหม่ หนึ่งคำสั่ง values เป็น Json (อาร์เรย์ของข้อความ) ทั้ง Postgres และ D1 */
 function insertResultStatement(row: {
   id: string; organizationId: string; drawId: string; prizeTypeId: string; value: string; values: string[];
   version: number; approved: boolean; makerId: string; now: Date;
@@ -70,7 +71,7 @@ function insertResultStatement(row: {
   return execute(Prisma.sql`
     INSERT INTO ${table("results")}
       ("id", "organizationId", "drawId", "prizeTypeId", "value", "values", "version", "status", "makerId", "enteredAt", "checkerId", "checkedAt")
-    VALUES (${row.id}, ${row.organizationId}, ${row.drawId}, ${row.prizeTypeId}, ${row.value}, ${row.values},
+    VALUES (${row.id}, ${row.organizationId}, ${row.drawId}, ${row.prizeTypeId}, ${row.value}, ${jsonColumnValue(row.values)},
             CAST(${row.version} AS INTEGER), ${Prisma.raw(row.approved ? "'APPROVED'" : "'DRAFT'")}, ${row.makerId}, ${row.now},
             ${row.approved ? row.makerId : null}, ${row.approved ? row.now : null})`);
 }

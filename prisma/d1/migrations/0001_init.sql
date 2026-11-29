@@ -327,7 +327,7 @@ CREATE TABLE "results" (
     "drawId" TEXT NOT NULL,
     "prizeTypeId" TEXT NOT NULL,
     "value" TEXT NOT NULL,
-    "values" TEXT NOT NULL DEFAULT '[]',
+    "values" JSONB NOT NULL DEFAULT '[]',
     "version" INTEGER NOT NULL DEFAULT 1,
     "status" TEXT NOT NULL DEFAULT 'DRAFT',
     "writeToken" TEXT,

@@ -17,8 +17,7 @@ import pg from "pg";
  *   - เวลา: ISO ของ UTC ลงท้าย Z (Postgres: อ่าน timestamp/date เป็นข้อความเอง เพราะ node-pg แปลง
  *     timestamp ไม่มีโซนเป็นเวลาเครื่อง เครื่อง UTC+7 จะเพี้ยน 7 ชั่วโมง · D1: ข้อความของ Prisma +00:00)
  *   - จำนวนเต็ม 64 บิต (เงินสตางค์): ข้อความ (node-pg คืน int8 เป็นข้อความ D1 คืนเป็น number)
- *   - boolean: true/false (D1 เก็บ 0/1) · JSON: object (D1 เก็บข้อความ) · Result.values: อาร์เรย์
- *     (Postgres เป็น text[] D1 เป็นข้อความ JSON ดู scripts/d1/build-schema.ts)
+ *   - boolean: true/false (D1 เก็บ 0/1) · JSON: ค่าที่ parse แล้ว (Postgres jsonb, D1 เก็บข้อความ)
  */
 
 export type TableShape = { name: string; columns: string[]; primaryKey: string[] };
@@ -274,9 +273,6 @@ export type D1Readable = {
   prepare(sql: string): { bind(...values: unknown[]): { all(): Promise<{ results: Record<string, unknown>[] }> }; all(): Promise<{ results: Record<string, unknown>[] }> };
 };
 
-/** คอลัมน์ที่ D1 เก็บเป็นข้อความ JSON แทนชนิดของ Postgres (scripts/d1/build-schema.ts แปลง String[]) */
-const D1_JSON_TEXT_COLUMNS: Record<string, readonly string[]> = { results: ["values"] };
-
 /** ตารางของ D1/Prisma เองที่ไม่ใช่ข้อมูลของระบบ */
 const D1_INTERNAL_TABLES = new Set(["_cf_KV", "_cf_METADATA", "d1_migrations", "_prisma_migrations"]);
 
@@ -318,12 +314,11 @@ export function d1Source(label: string, db: D1Readable): RowSource {
 
   const canonicalRow = (table: string, row: Record<string, unknown>) => {
     const types = declared.get(table) ?? new Map<string, string>();
-    const jsonText = new Set(D1_JSON_TEXT_COLUMNS[table] ?? []);
     const out: Record<string, unknown> = {};
     for (const [column, value] of Object.entries(row)) {
       const type = (types.get(column) ?? "").toUpperCase();
       if (value === null || value === undefined) out[column] = null;
-      else if (jsonText.has(column) || type === "JSONB" || type === "JSON") out[column] = JSON.parse(String(value));
+      else if (type === "JSONB" || type === "JSON") out[column] = JSON.parse(String(value));
       else if (type === "DATETIME") out[column] = canonicalD1Time(value);
       else if (type === "BOOLEAN") out[column] = value === 1 || value === true || value === "1" || value === "true";
       else if (type === "BIGINT") out[column] = String(value);

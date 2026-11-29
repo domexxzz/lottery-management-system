@@ -48,19 +48,23 @@ e286675  feat: Phase 3 หวยลาว ประเภทรางวัล �
 |---|---|
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error (29 warning เดิม มาจาก `src/generated/d1/` ที่ gitignore ไว้ ไม่ใช่โค้ดของสาขานี้) |
-| unit (`npm test`) | 589/589 ผ่าน |
-| integration (`npm run test:integration`) | **562/562 ผ่าน · ไม่เหลือ test.fails** |
+| unit (`npm test`) | 591/591 ผ่าน |
+| integration (`npm run test:integration`) | **565/565 ผ่าน · ไม่เหลือ test.fails** |
 | SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 0 ประโยคที่ SQLite ไม่รับ** (359 รับ · 3 ใช้ตัวช่วยที่สลับตาม dialect ตรวจแยก) · SQL ของเทส 43 แยกรายงาน |
-| D1 จริง (`npm run d1:probe`) | 22/22 (Miniflare ในเครื่อง ดู Phase 5) |
+| D1 จริง (`npm run d1:probe`) | 23/23 (Miniflare ในเครื่อง ดู Phase 5) |
 
 **Phase ที่เสร็จ:** 1, 2a, 2b, 2c, 2d, 3 (ไม่เหลือ `prisma.$transaction` ในโค้ดแอป), 4 (เขียนและรันครบ ยกเว้น parity กับ production)
 **Phase 5:** ส่วนที่ทำในเครื่องได้เสร็จ (adapter, schema/migration ของ D1, ตรวจรูปแบบการเก็บบน D1 จริง, runBatch ไป D1,
 ตัวอ่าน/ตัวคัดลอกสำหรับ parity) — เหลือส่วนที่ต้องมี resource จริงและการตัดสินใจของเจ้าของ ดู Phase 5
 
-**migration ใหม่ที่ยังไม่ได้รันกับ production** (ทุกตัวเพิ่มคอลัมน์/ตาราง/constraint ไม่แก้ค่าเดิม):
-`20261129180000_bill_items_number_key` (ก่อนรันให้ `npx tsx scripts/verify-number-key.ts` ชี้ฐานนั้นต้องได้ "ไม่ตรง 0") ·
-`20261129190000_batch_primitives` · `20261130090000_write_tokens` · `20261130100000_commission_payment_write_token` ·
-`20261130110000_account_write_tokens`
+**migration ใหม่ที่ยังไม่ได้รันกับ production:**
+- เพิ่มคอลัมน์/ตาราง/constraint ไม่แก้ค่าเดิม: `20261129180000_bill_items_number_key` (ก่อนรันให้
+  `npx tsx scripts/verify-number-key.ts` ชี้ฐานนั้นต้องได้ "ไม่ตรง 0") · `20261129190000_batch_primitives` ·
+  `20261130090000_write_tokens` · `20261130100000_commission_payment_write_token` · `20261130110000_account_write_tokens`
+- **แปลงค่าเดิม (เจ้าของอนุมัติให้เตรียม 2026-11-30 · รันกับ production ต้องขออนุมัติอีกครั้ง):** `20261130120000_result_values_json` — `results.values` จาก text[] เป็น jsonb
+  ด้วย `to_jsonb` (ลำดับเลขเดิม ความหมายเดิม) หยุดทั้ง migration ถ้ามีสมาชิกเป็น NULL · ก่อนรันกับ production ตรวจ
+  `SELECT COUNT(*) FROM "results" WHERE array_position("values", NULL) IS NOT NULL` ต้องได้ 0 และ backup ตาราง results ·
+  SQL ย้อนกลับอยู่ในหัวไฟล์ migration · เทส `result-values-migration` รันไฟล์นี้จริงกับข้อมูลรูปแบบเดิม
 
 ---
 
@@ -342,7 +346,7 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 
 ### Phase 5 — ตั้งของจริงและขึ้น (ส่วนที่ทำในเครื่องได้เสร็จแล้ว)
 
-**ยืนยันกับ D1 จริงแล้ว** (workerd ของ Miniflare ในเครื่อง ฐานในหน่วยความจำ ไม่แตะ Cloudflare) — `npm run d1:probe` 22/22
+**ยืนยันกับ D1 จริงแล้ว** (workerd ของ Miniflare ในเครื่อง ฐานในหน่วยความจำ ไม่แตะ Cloudflare) — `npm run d1:probe` 23/23
 
 | เรื่อง | ผลที่วัดได้ |
 |---|---|
@@ -361,7 +365,8 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 
 1. ลง `@prisma/adapter-d1@7.10.1` (รุ่นเดียวกับ Prisma ตัวอื่น)
 2. `npm run d1:schema` สร้าง `prisma/d1/schema.prisma` และ `prisma/d1/migrations/0001_init.sql` จาก schema หลัก
-   (`scripts/d1/build-schema.ts`) ตัด `@db.Date`/`@db.VarChar` · `Result.values` (text[]) เป็นข้อความ JSON ·
+   (`scripts/d1/build-schema.ts`) ตัด `@db.Date`/`@db.VarChar` · หยุดถ้ามี scalar list (SQLite ไม่มี) · ใส่เครื่องหมายคำพูดให้
+   ค่าเริ่มต้นของคอลัมน์ Json (Prisma สร้าง `DEFAULT []` ให้ SQLite ซึ่งได้ข้อความว่าง ไม่ใช่ JSON) ·
    ใส่ CHECK constraint ที่ Postgres เพิ่มด้วย migration มือ **ชื่อเดียวกัน** (5 ตัว) ลงใน CREATE TABLE · client ของ D1 ไป
    `node_modules/.prisma-d1/client` ไม่ทับ client ของ Postgres · **เพิ่ม CHECK ใหม่ใน Postgres ต้องเพิ่มใน `CHECKS` ของสคริปต์นี้ด้วย**
 3. คิวรีวันเวลา 3 ประโยคเลิกใช้ไวยากรณ์ของ Postgres (`2db9e83`) — และพบบัคเดิม: กราฟช่วงเวลาในหน้าวิเคราะห์เพี้ยน
@@ -378,9 +383,10 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 
 **ยังไม่ทำ (ต้องตัดสินใจหรือต้องมี resource จริง)**
 
-- **แอปยังต่อ Postgres อย่างเดียว** `db.ts` สร้าง PrismaClient ของ Postgres · การอ่านผ่าน Prisma บน D1 ต้องใช้ client ของ D1
-  ซึ่งชนิดต่างกันหนึ่งจุด: `Result.values` เป็น `string` (ข้อความ JSON) แทน `string[]` — **แนะนำ**: เปลี่ยนคอลัมน์นี้ใน Postgres
-  เป็นข้อความ JSON ก่อน (migration แก้ค่าเดิม ต้องให้เจ้าของอนุมัติ) schema สองฐานจะเหมือนกันทุกชนิด แล้วสร้าง client ตาม dialect
+- **แอปยังต่อ Postgres อย่างเดียว** `db.ts` สร้าง PrismaClient ของ Postgres · schema สองฐานเหมือนกันทุกชนิดแล้ว
+  (`Result.values` เป็น Json ทั้งคู่ตั้งแต่ `20261130120000_result_values_json` อ่านผ่าน `storedResultValues` ซึ่งโยนถ้าผิดรูป)
+  ขั้นถัดไป: ให้ `db.ts` สร้าง client ของ D1 (`@prisma/adapter-d1` + binding `DB`) เมื่อ `SQL_DIALECT=sqlite`
+  และย้ายการ generate client ของ D1 เข้า build (ตอนนี้ไป `node_modules/.prisma-d1` ใช้แค่ใน probe)
 - คิวรีอ่านที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาว และ `where: { id: { in: [...] } }` ของ Prisma บน D1 อาจเกิน 100 พารามิเตอร์
   (รายงานบัญชีแบ่งก้อนแล้ว ที่อื่นยังไม่ได้ไล่) — ต้องไล่ทุกจุดและยืนยันว่า Prisma แบ่งให้เองหรือไม่บน D1
 - **ก่อนคัดลอกข้อมูลจริง:** `number_usage_within_cap` บน Postgres เป็น NOT VALID (แถวเก่าอาจเกินเพดาน) แต่ D1 ตรวจทุกแถวที่ใส่

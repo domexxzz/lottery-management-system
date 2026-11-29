@@ -8,8 +8,9 @@
  * สิ่งที่แปลง
  *   - datasource เป็น sqlite และ generator ส่ง client ไปที่ node_modules/.prisma-d1 (ไม่ทับ client ของ Postgres)
  *   - ตัด @db.Date / @db.VarChar(n) (SQLite ไม่มีชนิดเหล่านี้ ค่าเก็บแบบเดียวกับ DateTime/String)
- *   - String[] (Result.values) SQLite ไม่มี scalar list เก็บเป็นข้อความ JSON แทน **โค้ดที่อ่าน/เขียน
- *     result.values ต้องแปลงเองตอนขึ้น D1** สคริปต์พิมพ์เตือนทุกครั้ง
+ *   - SQLite ไม่มี scalar list (String[] ฯลฯ) ถ้า schema หลักมี สคริปต์หยุด ให้เปลี่ยนเป็น Json ใน schema หลัก
+ *     ทั้งสองฐานแทน (แบบที่ทำกับ Result.values ใน 20261130120000_result_values_json) ไม่แปลงเฉพาะฝั่ง D1
+ *     เพราะ client ของสองฐานจะได้ชนิดต่างกัน
  *   - CHECK constraint ที่ Postgres เพิ่มด้วย migration มือ (Prisma schema แสดงไม่ได้) SQLite เพิ่ม
  *     constraint ทีหลังไม่ได้ จึงใส่ใน CREATE TABLE โดยตรง ชื่อ constraint ต้องเหมือน Postgres
  *     เพราะ batch.ts แยกชนิด error ด้วยชื่อ (number_usage_within_cap, batch_guards_never)
@@ -75,14 +76,19 @@ export function toSqliteSchema(source: string): { schema: string; notes: string[
     notes.push(`ตัด ${match.trim()}`);
     return "";
   });
-  schema = schema.replace(/^(\s+)(\w+)(\s+)String\[\](\s+)@default\(\[\]\)/gm, (_match, indent: string, field: string, gap: string, gap2: string) => {
-    notes.push(`${field} String[] → String (ข้อความ JSON) โค้ดที่ใช้ฟิลด์นี้ต้องแปลงเองบน D1`);
-    return `${indent}/// D1: เก็บเป็นข้อความ JSON ของอาร์เรย์ (SQLite ไม่มี scalar list)\n${indent}${field}${gap}String${gap2}@default("[]")`;
-  });
-  if (/\w+\[\](?!\s*(@relation|$))/m.test(schema.replace(/^\s+\w+\s+[A-Z]\w*\[\].*$/gm, ""))) {
-    throw new Error("ยังมี scalar list ที่ไม่ได้แปลง");
-  }
+  // scalar list (ชนิดตามด้วย [] ที่ไม่ใช่ relation) SQLite ไม่มี
+  const lists = [...schema.matchAll(/^\s+(\w+)\s+(String|Int|BigInt|Boolean|DateTime|Float|Decimal)\[\]/gm)].map((match) => match[1]);
+  if (lists.length > 0) throw new Error(`SQLite ไม่มี scalar list: ${lists.join(", ")} — เปลี่ยนเป็น Json ใน prisma/schema.prisma ทั้งสองฐาน`);
   return { schema, notes };
+}
+
+/**
+ * ค่าเริ่มต้นของคอลัมน์ Json ที่ Prisma สร้างสำหรับ SQLite ไม่มีเครื่องหมายคำพูด (DEFAULT [])
+ * SQLite อ่าน [] เป็นชื่อแบบมีวงเล็บ ได้ข้อความว่าง ไม่ใช่ JSON แถวที่ใส่โดยไม่ระบุค่าจะอ่านเป็น JSON ไม่ได้
+ * (พบกับ results.values) ใส่เครื่องหมายคำพูดให้เป็นข้อความ JSON
+ */
+export function withQuotedJsonDefaults(migration: string): string {
+  return migration.replace(/(\sJSONB(?: NOT NULL)? DEFAULT )(\[[^\]\n]*\]|\{[^}\n]*\})/g, (_match, head: string, json: string) => `${head}'${json.replaceAll("'", "''")}'`);
 }
 
 /** ใส่ CHECK constraint เข้าไปใน CREATE TABLE ของ migration ที่ Prisma สร้าง */
@@ -111,7 +117,7 @@ function main() {
     env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://unused" },
   });
   const header = "-- สร้างโดย scripts/d1/build-schema.ts ห้ามแก้ด้วยมือ\n-- CHECK constraint ชื่อเดียวกับ Postgres (batch.ts แยกชนิด error ด้วยชื่อ)\n";
-  writeFileSync(OUT_MIGRATION, header + withChecks(migration));
+  writeFileSync(OUT_MIGRATION, header + withChecks(withQuotedJsonDefaults(migration)));
 
   for (const note of notes) console.log(`  ${note}`);
   console.log(`เขียน ${OUT_SCHEMA}`);

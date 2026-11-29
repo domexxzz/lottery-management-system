@@ -103,6 +103,16 @@ async function main() {
     const auditRow = await one(`SELECT typeof("after") AS t, "after" AS v FROM "audit_events" WHERE "id" = ?`, audit.id);
     record("Json ที่ Prisma เขียนเป็นข้อความ JSON", auditRow?.t === "text" && JSON.parse(String(auditRow?.v)).nested.ok === true, auditRow);
 
+    // Result.values เป็น Json ทั้งสองฐาน (20261130120000_result_values_json) ค่าเริ่มต้นต้องเป็น JSON ที่อ่านได้
+    // Prisma สร้าง DEFAULT [] ไม่มีเครื่องหมายคำพูดให้ SQLite ซึ่งได้ข้อความว่าง build-schema.ts แก้เป็น '[]'
+    const defaulted = await prisma.result.create({ data: { organizationId: org.id, drawId: draw.id, prizeTypeId: prize.id, value: "123", version: 99, makerId: user.id } });
+    const written = await prisma.result.create({ data: { organizationId: org.id, drawId: draw.id, prizeTypeId: prize.id, value: "975", values: ["975", "900"], version: 98, makerId: user.id } });
+    const valuesRow = await one(`SELECT "values" AS v, typeof("values") AS t FROM "results" WHERE "id" = ?`, defaulted.id);
+    record("Result.values (Json) บน D1: ค่าเริ่มต้นเป็น [] และอาร์เรย์อ่านกลับครบลำดับเดิม",
+      JSON.stringify(defaulted.values) === "[]" && JSON.stringify(written.values) === `["975","900"]` && valuesRow?.v === "[]",
+      { defaulted: defaulted.values, written: written.values, stored: valuesRow });
+    await prisma.result.deleteMany({ where: { id: { in: [defaulted.id, written.id] } } });
+
     // ------------------------------------------------------------ 4. ค่าที่ runD1Batch เขียนเทียบกับของ Prisma ได้
     const updatedAt = (await prisma.draw.findUniqueOrThrow({ where: { id: draw.id } })).updatedAt as Date;
     const claimed = await runD1Batch(raw, [

@@ -775,7 +775,9 @@ model Result {
   value   String
   /// เลขที่ออกทั้งหมดของรางวัล ประเภทที่จับหลายเลข เช่น 3 ตัวหน้า/ท้าย จะมี 2 ค่า
   /// value ยังคงเก็บค่าแรกไว้เพื่อรองรับข้อมูลและโค้ดรุ่นก่อน
-  values  String[] @default([])
+  /// อาร์เรย์ JSON ของข้อความ เช่น ["975","900"] (เดิมเป็น text[] เปลี่ยนเป็น Json ให้ schema ของ Postgres กับ D1 เหมือนกัน
+  /// อ่านผ่าน resultValues() ใน src/lib/results/values.ts เท่านั้น ห้าม cast เอง)
+  values  Json     @default("[]")
   /// เพิ่มทีละ 1 เมื่อมีการแก้ผลหลังประกาศ
   version Int      @default(1)
 
