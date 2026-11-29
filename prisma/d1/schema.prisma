@@ -1,0 +1,962 @@
+// สร้างโดย scripts/d1/build-schema.ts จาก prisma/schema.prisma ห้ามแก้ด้วยมือ
+// แบบจำลองข้อมูลระบบบริหารจัดการลอตเตอรี่
+// อ้างอิง: docs/Lottery_System_CTO_Development_Plan_TH.docx บทที่ 6 (Logical Data Model)
+//
+// หลักการที่ schema นี้บังคับไว้:
+//   1. ตรวจสอบย้อนหลังได้   — AuditEvent เก็บ actor/before/after/reason ทุกการเปลี่ยนแปลง
+//   2. แยกความเป็นเจ้าของ   — ทุกตารางที่แตะบิลมี organizationId และ query ต้อง scope เสมอ
+//   3. คำนวณซ้ำได้         — BillItem เก็บ payoutRateSnapshot ไม่อ้างอิงเรตปัจจุบัน
+//   4. ปิดรอบอย่างมีวินัย   — Draw.status + Bill.status เป็น state machine
+//   5. ผลลัพธ์มีผู้อนุมัติ   — Result แยก makerId / checkerId และห้ามเป็นคนเดียวกัน
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../node_modules/.prisma-d1/client"
+}
+
+// Prisma 7: connection URL อยู่ใน prisma.config.ts สำหรับ migrate
+// และส่งผ่าน driver adapter ให้ PrismaClient (ดู src/lib/db.ts)
+datasource db {
+  provider = "sqlite"
+}
+
+// ---------------------------------------------------------------- enums
+
+enum Role {
+  OWNER
+  ADMIN
+  AGENT
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum AgentStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum DrawStatus {
+  OPEN // เปิดรับบิล
+  LOCKED // ถึง Cutoff แล้ว ล็อกบิลทั้งรอบ
+  RESULT_PENDING // รอผลและการอนุมัติผล
+  SETTLED // คำนวณแล้ว รอ Owner อนุมัติ
+  CLOSED // ปิดบัญชีแล้ว แก้ไขไม่ได้
+}
+
+/// ประเภทหวยของงวด ตอนนี้มีเฉพาะหวยรัฐบาลไทย
+enum LotteryType {
+  THAI_GOVERNMENT
+  /// หวยลาว แทงแยกประเภท แทงได้ทุกเลข
+  LAO
+  /// หวยลาวชุด ใช้ผลเดียวกับหวยลาว แทงได้ทุกเลข แยกเพดานจากหวยลาว
+  LAO_SET
+}
+
+/// ข้อจำกัดของเลขในงวด
+enum RestrictionKind {
+  /// เลขเต็ม — ปิดรับเลขนี้แล้ว
+  CLOSED
+  /// เลขอั้น — ยังรับได้ แต่จ่ายตามอัตราที่ลดลง
+  REDUCED_RATE
+}
+
+enum BillStatus {
+  DRAFT // แก้ไขได้อิสระ
+  CONFIRMED // ยืนยันแล้ว มีเลขบิลและ payout snapshot
+  LOCKED // รอบปิดรับแล้ว
+  SETTLED // คำนวณผลแล้ว
+  CANCELLED // ยกเลิก ต้องมีเหตุผลและผู้อนุมัติ
+}
+
+enum ResultStatus {
+  DRAFT // Maker กรอกแล้ว ยังไม่ trigger การคำนวณ
+  APPROVED // Checker อนุมัติแล้ว
+  REJECTED // Checker ตีกลับ ต้องมีเหตุผล
+}
+
+enum SettlementStatus {
+  DRAFT // ระบบคำนวณแล้ว รอกระทบยอด
+  RECONCILED // Admin กระทบยอดแล้ว
+  APPROVED // Owner อนุมัติ ปิดรอบ
+}
+
+enum AttachmentType {
+  ORDER_EVIDENCE
+  PAYMENT_EVIDENCE
+  OTHER
+}
+
+enum AttachmentStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum PaymentVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum ChatMessageRole {
+  USER
+  ASSISTANT
+}
+
+/// วิธีตัดสินว่ารายการถูกรางวัลหรือไม่
+enum MatchRule {
+  /// เลขตรงกันทุกหลัก เช่น 3 ตัวบน
+  EXACT
+  /// สลับตำแหน่งแล้วตรงกันก็ถือว่าถูก เช่น 3 ตัวโต๊ด
+  PERMUTATION
+  /// เลขที่แทงปรากฏอยู่ในผลที่ออก เช่น วิ่งบน วิ่งล่าง
+  CONTAINS_DIGIT
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  CANCEL
+  CONFIRM
+  LOCK
+  APPROVE
+  REJECT
+  LOGIN
+  LOGIN_FAILED
+  LOGOUT
+  SUSPEND
+  REACTIVATE
+  FILE_UPLOADED
+  FILE_DELETED
+  FILE_REPLACED
+  FILE_VERIFIED
+  FILE_REJECTED
+  PAYMENT_VERIFIED
+  PAYMENT_REJECTED
+  BILL_SUBMITTED
+  /// ส่งแจ้งเตือนออกไปยังช่องทางภายนอกสำเร็จแล้ว
+  /// ใช้เป็นตัวกันส่งซ้ำด้วย จึงต้องบันทึกหลังส่งสำเร็จเท่านั้น
+  /// ถ้าบันทึกก่อนส่ง การส่งที่ล้มเหลวจะถูกมองว่าส่งไปแล้วและเงียบหายไป
+  NOTIFICATION_SENT
+  /// Owner ถามผู้ช่วย AI — บันทึกว่ามีข้อมูลสรุปออกไปยังผู้ให้บริการภายนอก
+  /// เก็บเฉพาะ metadata ไม่เก็บเนื้อคำถามและคำตอบ (D-5 ยังไม่ปิด)
+  ASSISTANT_QUERY
+  /// Owner ลบบัญชีผู้ใช้ (ลบจริงหรือซ่อนเมื่อมีประวัติ)
+  DELETE
+}
+
+// ---------------------------------------------------------------- tenancy
+
+model Organization {
+  id       String  @id @default(cuid())
+  name     String
+  /// IANA timezone เช่น Asia/Bangkok — ใช้ตัดสิน Cutoff
+  timezone String  @default("Asia/Bangkok")
+  isActive Boolean @default(true)
+
+  /// ตัวนับเลขบิลเดิม (legacy) — ระบบปัจจุบันใช้ AgentBillCounter ราย Agent/งวด
+  billSequence Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  users                  User[]
+  agents                 Agent[]
+  draws                  Draw[]
+  prizeTypes             PrizeType[]
+  bills                  Bill[]
+  billItems              BillItem[]
+  billItemWinningPrizes  BillItemWinningPrize[]
+  results                Result[]
+  settlements            Settlement[]
+  auditEvents            AuditEvent[]
+  billAttachments        BillAttachment[]
+  billPayments           BillPayment[]
+  ownerChatConversations OwnerChatConversation[]
+  restrictedNumbers      RestrictedNumber[]
+  agentBillCounters      AgentBillCounter[]
+  commissionPayments     AgentCommissionPayment[]
+
+  @@map("organizations")
+}
+
+model User {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  login        String
+  displayName  String
+  passwordHash String
+  role         Role
+  status       UserStatus @default(ACTIVE)
+
+  /// บัญชี Telegram ที่ผูกไว้ สำหรับกดยืนยันหรือตีกลับหลักฐานจากในแชท
+  ///
+  /// ต้องผูกก่อนจึงจะกดปุ่มในแชทได้ เพราะทุกการเปลี่ยนสถานะต้องรู้ว่าใครทำ
+  /// ถ้าปล่อยให้ใครในกลุ่มก็กดได้ Audit จะบันทึกได้แค่ว่า "บอททำ"
+  /// ซึ่งเท่ากับไม่มีผู้รับผิดชอบ และขัดหลักข้อแรกของระบบ
+  telegramUserId String? @unique
+
+  /// บังคับเปลี่ยนรหัสผ่านในการ login ครั้งถัดไป
+  mustChangePassword Boolean   @default(true)
+  lastLoginAt        DateTime?
+
+  /// รูปโปรไฟล์ที่เก็บใน Private Storage เดียวกับหลักฐาน
+  /// ว่างได้ หน้าจอจะใช้อักษรย่อของชื่อแทน
+  avatarKey String?
+
+  /// เวลาที่ Owner ลบบัญชี บัญชีที่มีประวัติจะถูกซ่อนแทนการลบจริง
+  /// เพื่อให้บิล รายงาน และ Audit ที่อ้างถึงยังถูกต้อง ชื่อผู้ใช้เดิมจึงไม่ถูกนำกลับมาใช้
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  updatedAt DateTime @updatedAt
+
+  /// ผูกกับ Agent ได้หนึ่งรายตามนโยบาย บัญชี Owner/Admin จะถูกผูกอัตโนมัติเมื่อรับบิลครั้งแรก
+  agent    Agent?    @relation("AgentUser")
+  sessions Session[]
+
+  createdBills             Bill[]                   @relation("BillCreatedBy")
+  cancelledBills           Bill[]                   @relation("BillCancelledBy")
+  cancelRequestBills       Bill[]                   @relation("BillCancelRequestedBy")
+  madeResults              Result[]                 @relation("ResultMaker")
+  checkedResults           Result[]                 @relation("ResultChecker")
+  approvedSettle           Settlement[]             @relation("SettlementApprover")
+  reconciledSettle         Settlement[]             @relation("SettlementReconciler")
+  auditEvents              AuditEvent[]
+  uploadedAttachments      BillAttachment[]         @relation("AttachmentUploader")
+  verifiedAttachments      BillAttachment[]         @relation("AttachmentVerifier")
+  verifiedPayments         BillPayment[]            @relation("PaymentVerifier")
+  ownerChatConversations   OwnerChatConversation[]  @relation("OwnerChatConversationOwner")
+  restrictedNumbers        RestrictedNumber[]       @relation("RestrictedNumberCreatedBy")
+  commissionPaymentsMade   AgentCommissionPayment[] @relation("CommissionPaymentPaidBy")
+  commissionPaymentsVoided AgentCommissionPayment[] @relation("CommissionPaymentVoidedBy")
+
+  @@unique([organizationId, login])
+  @@index([organizationId, role])
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SHA-256 ของ session token — ไม่เก็บ token ดิบ
+  tokenHash String    @unique
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// ---------------------------------------------------------------- agents
+
+model Agent {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  code String
+  name String
+
+  /// อัตราคอมมิชชันหวยรัฐบาล เป็นเปอร์เซ็นต์ของยอดขาย เช่น 30.0000 = 30%
+  commissionRate BigInt
+  /// อัตราคอมมิชชันหวยลาวและหวยลาวชุด เช่น 28.0000 = 28%
+  /// หน่วยหนึ่งในหมื่น: 280000 = 28.0000%
+  laoCommissionRate BigInt @default(280000)
+  /// เวลาที่แก้อัตราคอมปกติล่าสุด (ไม่เปลี่ยนเมื่อแก้ชื่อ วงเงิน หรือโปรโมชั่น)
+  commissionRateUpdatedAt         DateTime  @default(now())
+  /// โปรโมชั่นค่าคอมราย Agent ใช้เฉพาะงวดที่วันออกรางวัลอยู่ในช่วงนี้และยอดขายของงวดถึงเกณฑ์
+  /// ทุกช่องเป็น null = ไม่ใช้โปรโมชั่น และกลับไปใช้อัตราปกติด้านบน
+  commissionPromotionStartsOn     DateTime?
+  commissionPromotionEndsOn       DateTime?
+  commissionPromotionThaiMinGross BigInt?
+  commissionPromotionLaoMinGross BigInt?
+  commissionPromotionThaiRate BigInt?
+  commissionPromotionLaoRate BigInt?
+  /// วงเงินรวมต่อรอบ null = ไม่จำกัด
+  creditLimit BigInt?
+  /// วงเงินสูงสุดต่อเลขหนึ่งรายการ null = ไม่จำกัด
+  perNumberLimit BigInt?
+
+  status AgentStatus @default(ACTIVE)
+
+  /// บัญชีผู้ใช้ของ Agent รายนี้
+  userId String? @unique
+  user   User?   @relation("AgentUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  updatedAt DateTime @updatedAt
+
+  bills              Bill[]
+  settlements        Settlement[]
+  billCounters       AgentBillCounter[]
+  commissionPayments AgentCommissionPayment[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, status])
+  @@map("agents")
+}
+
+// ---------------------------------------------------------------- rulebook
+
+/// ประเภทรางวัล 1 ถึง 16 — ค่าในตารางนี้คือ Rulebook ที่ต้องยืนยันก่อนเริ่ม Settlement (LOT-28, LOT-31)
+model PrizeType {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// รหัส 1 ถึง 16
+  code Int
+  name String
+
+  /// จำนวนหลักของเลขที่ผู้ซื้อแทง เช่น 3 สำหรับสามตัวบน
+  digits       Int
+  /// จำนวนหลักของ "ผลรางวัลที่ประกาศ" ซึ่งไม่จำเป็นต้องเท่ากับ digits
+  ///
+  /// null = เท่ากับ digits ใช้กับรางวัลที่เทียบเลขต่อเลขตรง ๆ (EXACT, PERMUTATION)
+  ///
+  /// รางวัลวิ่ง (CONTAINS_DIGIT) ต้องตั้งค่านี้ เพราะผู้ซื้อแทงหลักเดียว
+  /// แต่ผลที่ใช้เทียบยาวกว่า เช่น วิ่งบน digits = 1 และ resultDigits = 3
+  /// (เทียบกับเลข 3 ตัวบน) ส่วนวิ่งล่าง resultDigits = 2
+  ///
+  /// ถ้าไม่ตั้ง ระบบจะปฏิเสธการลงผลของรางวัลนั้น ไม่เดาค่าให้
+  resultDigits Int?
+  /// วิธีตัดสินว่าถูกรางวัล — ดู MatchRule
+  matchRule    MatchRule   @default(EXACT)
+  /// ประเภทหวยที่รางวัลนี้ใช้ หน้าแทงและการลงผลแสดงเฉพาะรางวัลของประเภทหวยของงวด
+  lotteryType  LotteryType @default(THAI_GOVERNMENT)
+
+  /// อัตราจ่ายต่อเงินเดิมพัน 1 หน่วย เช่น 900.0000 = จ่าย 900 บาทต่อ 1 บาท
+  payoutRate BigInt
+  /// วงเงินสูงสุดต่อรายการ null = ไม่จำกัด
+  maxStakePerItem BigInt?
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  updatedAt DateTime @updatedAt
+
+  billItems         BillItem[]
+  winningPrizes     BillItemWinningPrize[]
+  results           Result[]
+  restrictedNumbers RestrictedNumber[]
+  capOverrides      NumberCapOverride[]
+  numberUsage       NumberUsage[]
+
+  @@unique([organizationId, code])
+  @@map("prize_types")
+}
+
+// ---------------------------------------------------------------- draws
+
+model Draw {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  name        String
+  /// ประเภทหวยของงวดนี้
+  lotteryType LotteryType @default(THAI_GOVERNMENT)
+  /// วันที่ออกผลของงวด (วันที่ 1 หรือ 16) — null สำหรับงวดที่สร้างก่อนมีคอลัมน์นี้
+  drawDate    DateTime?
+  /// รหัสคู่งวดหวยลาว/หวยลาวชุดที่สร้างพร้อมกัน ใช้ปิดรับและลงผลร่วมกัน
+  /// null หมายถึงเป็นงวดเดี่ยวและต้องไม่ไปผูกกับงวดอื่นที่ออกวันเดียวกัน
+  laoFamilyId String?
+  /// เวลาเริ่มรับบิล
+  opensAt     DateTime
+  /// เวลาปิดรับบิล — ถึงเวลานี้ worker จะล็อกบิลทั้งรอบ
+  cutoffAt    DateTime
+
+  status         DrawStatus @default(OPEN)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  /// เพดานยอดแทงรวมต่อเลขต่อประเภทรางวัลของทั้งงวด (ทุก Agent รวมกัน)
+  /// ยอดครบเพดานแล้วเลขนั้นเป็น "เลขเต็ม" ปิดรับอัตโนมัติ · null = ไม่จำกัด
+  /// หน่วยสตางค์: 200000 = 2,000 บาท
+  numberCap BigInt? @default(200000)
+  /// ผลที่ออกแบบเต็ม (หวยลาว 6 หลัก) เก็บไว้แสดงและตรวจย้อนหลัง ผลรายประเภทอยู่ใน results
+  officialNumber String?
+  /// เวลาออกผล (หวยลาวตั้งค่าเริ่มต้น 20:30 น. แก้ได้ตอนสร้างงวด) null = ไม่ได้ระบุ
+  resultAt       DateTime?
+  /// ตัวนับเลขบิลเดิมระดับงวด (legacy) — เก็บไว้เพื่อรองรับฐานข้อมูลรุ่นก่อน
+  billSequence   Int        @default(0)
+  lockedAt       DateTime?
+  closedAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  bills             Bill[]
+  results           Result[]
+  settlements       Settlement[]
+  restrictedNumbers RestrictedNumber[]
+  capOverrides      NumberCapOverride[]
+  numberUsage       NumberUsage[]
+
+  @@index([organizationId, name])
+  @@index([organizationId, status])
+  @@index([organizationId, laoFamilyId])
+  @@index([organizationId, cutoffAt])
+  @@index([organizationId, lotteryType, cutoffAt])
+  @@index([status, cutoffAt])
+  @@map("draws")
+}
+
+/// เพดานเฉพาะเลข ทับเพดานทั้งงวด (Draw.numberCap) ของเลขนั้นในประเภทนั้น
+/// ยอดรับสะสมต่อเลขของงวด เป็นตัวบังคับเพดานด้วยคำสั่ง SQL เดียว
+///
+/// ทำไมต้องเก็บยอดสะสมแยก ทั้งที่รวมจาก bill_items ได้
+///   กลไกเดิมล็อกงวดด้วย pg_advisory_xact_lock แล้วรวมยอดจาก bill_items
+///   แล้วจึงตัดสินใจ ซึ่งถูกต้องบน Postgres แต่ย้ายไป Cloudflare D1 ไม่ได้
+///   เพราะ SQLite ไม่มี advisory lock และ D1 ไม่มี transaction ที่ถือล็อกข้ามคำสั่ง
+///
+///   เก็บเป็นยอดสะสมทำให้จองได้ด้วย INSERT ... ON CONFLICT DO UPDATE ... WHERE
+///   คำสั่งเดียว ซึ่งอะตอมในตัวเองทั้งบน Postgres (ล็อกระดับแถว) และบน D1
+///   (เขียนทีละคำสั่งทั้งฐาน) และเร็วกว่าเดิมเพราะไม่ต้องรวมยอดทั้งงวดทุกครั้ง
+///
+///   ผลพลอยได้: เลขถูก normalize ไว้แล้วตอนเขียน SQL จึงไม่ต้องเรียงหลักเลข
+///   ด้วย unnest/string_to_array ซึ่งเป็นไวยากรณ์ที่ SQLite ไม่มี
+///
+/// ความเสี่ยงที่ต้องคุม: ยอดสะสมอาจไม่ตรงกับ bill_items ถ้ามีจุดที่แก้บิลแล้ว
+/// ลืมปรับยอด มี reconcileNumberUsage กับเทสที่เทียบสองฝั่งเป็นด่านกันเรื่องนี้
+model NumberUsage {
+  organizationId String
+
+  drawId      String
+  draw        Draw      @relation(fields: [drawId], references: [id], onDelete: Cascade)
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  /// เลขที่ normalize แล้ว รางวัลโต๊ดเรียงหลักก่อน ตรงกับ dedupeKey ฝั่งตรวจบิล
+  number String
+
+  /// ยอดรับสะสมของเลขนี้ นับเฉพาะบิลที่มีผลผูกพัน
+  /// หน่วยสตางค์ (จำนวนเต็ม) ไม่ใช่บาท — ดูเหตุผลใน src/lib/money.ts
+  usedStake BigInt @default(0)
+  /// จำนวนรายการที่รวมอยู่ในยอดนี้ ใช้ตรวจความตรงกันกับ bill_items
+  itemCount Int     @default(0)
+
+  /// เพดานที่ใช้ตัดสินครั้งล่าสุด เขียนทับใหม่ทุกครั้งที่จอง จึงไม่เก่า
+  /// null = งวดนี้ไม่จำกัดเพดานและไม่มีเพดานเฉพาะเลข
+  /// หน่วยสตางค์ (จำนวนเต็ม) null = ไม่จำกัดเพดาน
+  capStake BigInt?
+
+  updatedAt DateTime @updatedAt
+
+  @@id([drawId, prizeTypeId, number])
+  @@index([organizationId, drawId])
+  @@map("number_usage")
+}
+
+model NumberCapOverride {
+  id             String @id @default(cuid())
+  organizationId String
+
+  drawId      String
+  draw        Draw      @relation(fields: [drawId], references: [id], onDelete: Cascade)
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  number String
+  cap BigInt
+
+  createdById String
+  createdAt   DateTime @default(now())
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  updatedAt   DateTime @updatedAt
+
+  @@unique([drawId, prizeTypeId, number])
+  @@index([organizationId, drawId])
+  @@map("number_cap_overrides")
+}
+
+/// เลขเต็มและเลขอั้นของแต่ละงวด
+///
+/// รางวัลแบบโต๊ด (PERMUTATION) เก็บเลขที่เรียงหลักแล้ว เพื่อให้ 123 กับ 321 ถือเป็นเลขเดียวกัน
+model RestrictedNumber {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  drawId      String
+  draw        Draw      @relation(fields: [drawId], references: [id], onDelete: Cascade)
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  number     String
+  kind       RestrictionKind
+  /// อัตราจ่ายที่ลดลง ใช้เฉพาะ REDUCED_RATE
+  payoutRate BigInt?
+
+  createdById String
+  createdBy   User     @relation("RestrictedNumberCreatedBy", fields: [createdById], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@unique([drawId, prizeTypeId, number])
+  @@index([organizationId, drawId])
+  @@map("restricted_numbers")
+}
+
+// ---------------------------------------------------------------- bills
+
+model Bill {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  agentId String
+  agent   Agent  @relation(fields: [agentId], references: [id])
+  drawId  String
+  draw    Draw   @relation(fields: [drawId], references: [id])
+
+  /// รหัสภายในที่ออกตอนยืนยัน ไม่แสดงแก่ผู้ใช้
+  /// รูปแบบ: รหัส Agent + ประเภทหวย + DDMMYY + ลำดับ 4 หลัก + -<drawId>
+  billNumber     String?
+  /// เลขบิลที่ผู้ใช้เห็น นับแยกตาม Agent และเริ่มใหม่จาก 1 ทุกงวด
+  drawSequence   Int?
+  /// คีย์ตัวนับเลขบิล: draw:<drawId> (บิลเก่าเก็บ YYYY-MM)
+  sequencePeriod String?
+  /// ชื่อลูกค้า
+  title          String
+  /// รหัสการกดยืนยันจากหน้าสร้างบิล (สุ่มฝั่ง browser ต่อหนึ่งบิล)
+  /// คำขอซ้ำจากการกดสองครั้งหรือเน็ตส่งซ้ำได้บิลเดิม ไม่สร้างบิลใหม่
+  submissionKey  String?
+  /// บิลเดียวหลายประเภทหวย: ผู้ใช้เห็นเป็นบิลเดียว ใช้เลขบิล (drawSequence) เดียวกัน แต่เก็บแยกต่องวด
+  /// ส่วนที่ 2 เป็นต้นไปเก็บ id ของบิลใบหลัก (ส่วนแรก) ใบหลักและบิลประเภทเดียวเป็น null
+  /// หลักฐานแนบที่ใบหลักใบเดียว การตัดสินผล เพดานเลข และรายงานยังทำงานต่องวดเหมือนเดิม
+  slipId         String?
+
+  status BillStatus @default(DRAFT)
+  /// โทเคนสุ่มของการเขียนครั้งล่าสุด ใช้ตรวจว่าบิลไม่ถูกแก้ระหว่างอ่านกับเขียน และให้คำสั่ง
+  /// ถัดไปใน batch รู้ว่าการจองบิลสำเร็จ (ดู src/lib/batch.ts) ทุกการเขียนรายการบิลต้องเปลี่ยนค่านี้
+  writeToken String?
+
+  /// ยอดเดิมพันรวมของบิล คำนวณจาก BillItem ตอนยืนยัน
+  totalStake BigInt @default(0)
+  /// ยอดที่ต้องจ่ายรวม เติมหลัง settlement
+  totalPayout BigInt @default(0)
+
+  createdById String
+  createdBy   User      @relation("BillCreatedBy", fields: [createdById], references: [id])
+  confirmedAt DateTime?
+
+  cancelledById String?
+  cancelledBy   User?     @relation("BillCancelledBy", fields: [cancelledById], references: [id])
+  cancelledAt   DateTime?
+  cancelReason  String?
+
+  /// คำขอยกเลิกหลัง Cutoff — Admin เสนอ Owner อนุมัติ (เอกสารบทที่ 4)
+  /// แยกจาก cancelledBy เพราะผู้เสนอกับผู้อนุมัติต้องเป็นคนละคน
+  cancelRequestedById String?
+  cancelRequestedBy   User?     @relation("BillCancelRequestedBy", fields: [cancelRequestedById], references: [id])
+  cancelRequestedAt   DateTime?
+  cancelRequestReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items       BillItem[]
+  attachments BillAttachment[]
+  payment     BillPayment?
+
+  @@unique([organizationId, billNumber])
+  // บิลหลายประเภทหวยใช้เลขบิลเดียวกัน แยกกันด้วยงวด
+  @@unique([agentId, sequencePeriod, drawSequence, drawId])
+  @@unique([organizationId, submissionKey, drawId])
+  @@index([organizationId, slipId])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, drawId, status])
+  @@index([organizationId, agentId, drawId])
+  @@index([organizationId, agentId, createdAt])
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, agentId, status, createdAt])
+  @@index([organizationId, drawId, agentId, status])
+  @@index([organizationId, agentId, status, title])
+  @@map("bills")
+}
+
+/// ตัวนับเลขบิลราย Agent/งวด ใช้ upsert แบบ atomic ตอนยืนยันบิล
+/// คีย์ YYYY-MM ของบิลเก่ายังอยู่เพื่อประวัติ
+model AgentBillCounter {
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  agentId String
+  agent   Agent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  /// draw:<drawId> สำหรับบิลใหม่; YYYY-MM สำหรับบิลเก่า
+  period       String
+  lastSequence Int      @default(0)
+  updatedAt    DateTime @updatedAt
+
+  @@id([agentId, period])
+  @@index([organizationId, period])
+  @@map("agent_bill_counters")
+}
+
+model BillItem {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  billId String
+  bill   Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  /// เลขที่แทง เก็บเป็น string เพื่อรักษาเลขศูนย์นำหน้า
+  number       String
+  /// เลขรูปแบบ canonical สำหรับรวมยอดต่อเลข รางวัลโต๊ด (PERMUTATION) เรียงหลักแล้ว
+  /// ประเภทอื่นเท่ากับ number ต้องคำนวณด้วย normalizedNumber() ตอนเขียนเท่านั้น
+  numberKey    String
+  /// ยอดเดิมพันรวมของรายการ สำหรับหวยลาวชุด = packagePrice × quantity
+  stake BigInt
+  /// ราคาต่อชุด 30/60/120 บาท ใช้เฉพาะหวยลาวชุด; หวยประเภทอื่นเป็น null
+  packagePrice BigInt?
+  /// จำนวนชุด หวยทั่วไปเป็น 1 เสมอ
+  quantity     Int      @default(1)
+
+  /// อัตราจ่ายที่ใช้คำนวณ — เริ่มจากเรต ณ เวลายืนยัน และอาจถูกปรับย้อนหลัง
+  /// เมื่อประกาศ/ยกเลิกเลขอั้นก่อนคำนวณผล บิลที่ SETTLED แล้วจะไม่ถูกแก้
+  payoutRateSnapshot BigInt
+
+  /// เติมหลังอนุมัติผล
+  isWinner Boolean @default(false)
+  payout BigInt @default(0)
+
+  createdAt DateTime @default(now())
+
+  /// รายการรางวัลย่อยที่รายการนี้ถูกรางวัล หนึ่งเลขชุดอาจมีได้หลายรางวัล
+  winningPrizes BillItemWinningPrize[]
+
+  @@index([billId])
+  @@index([organizationId, prizeTypeId, number])
+  @@map("bill_items")
+}
+
+/// รายการจ่ายรางวัลย่อยต่อหนึ่งเลข ใช้กับหวยลาวชุดที่หนึ่งเลขถูกรางวัลได้หลายประเภท
+/// เก็บ snapshot ของชื่อ อัตรา และยอดจ่าย เพื่อให้ตรวจสอบย้อนหลังและคำนวณซ้ำได้โดยไม่สร้างรายการซ้ำ
+model BillItemWinningPrize {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  billItemId String
+  billItem   BillItem @relation(fields: [billItemId], references: [id], onDelete: Cascade)
+
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  prizeKey           String
+  prizeLabelSnapshot String
+  payoutRateSnapshot BigInt
+  payout BigInt
+  resultValue        String
+  /// true = รางวัลสูงสุดที่เลือกจ่ายจริง, false = ตรวจพบแต่ไม่จ่ายเพราะมีรางวัลสูงกว่าใน Bet เดียวกัน
+  isPaid             Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([billItemId, prizeKey])
+  @@index([organizationId, prizeTypeId])
+  @@index([billItemId, isPaid])
+  @@index([organizationId, createdAt])
+  @@map("bill_item_winning_prizes")
+}
+
+// ---------------------------------------------------------------- private evidence
+
+/// Metadata ของไฟล์หลักฐานจริงซึ่งเก็บใน Private Object Storage
+/// ไม่เก็บ Signed URL หรือ binary ลง PostgreSQL
+model BillAttachment {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  billId String
+  bill   Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  paymentId String?
+  payment   BillPayment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  type           AttachmentType
+  storageKey     String         @unique
+  originalName   String
+  mimeType       String
+  fileSize       Int
+  checksum       String
+  idempotencyKey String?        @unique
+
+  uploadedById String
+  uploadedBy   User   @relation("AttachmentUploader", fields: [uploadedById], references: [id])
+
+  status          AttachmentStatus @default(PENDING)
+  verifiedById    String?
+  verifiedBy      User?            @relation("AttachmentVerifier", fields: [verifiedById], references: [id])
+  verifiedAt      DateTime?
+  rejectionReason String?
+
+  /// ไฟล์ใหม่อ้างกลับไปยังไฟล์ที่ถูกตีกลับ โดยเก็บไฟล์เดิมไว้เพื่อ Audit
+  replacesId String?         @unique
+  replaces   BillAttachment? @relation("AttachmentReplacement", fields: [replacesId], references: [id])
+  replacedBy BillAttachment? @relation("AttachmentReplacement")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// เก็บ checksum สำหรับตรวจสอบย้อนหลัง แต่อนุญาตให้นำรูปเดิมมาแนบซ้ำได้
+  @@index([organizationId, checksum])
+  @@index([billId, status])
+  @@index([organizationId, status, createdAt])
+  @@map("bill_attachments")
+}
+
+/// ข้อมูลการชำระเงินแยกจากไฟล์หลักฐาน เพื่อไม่ให้ metadata ทางธุรกิจปะปนกับไฟล์
+model BillPayment {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  billId String @unique
+  bill   Bill   @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  amount BigInt
+  paidAt               DateTime
+  paymentMethod        String
+  bankName             String?
+  transactionReference String?
+  note                 String?
+
+  verificationStatus PaymentVerificationStatus @default(PENDING)
+  verifiedById       String?
+  verifiedBy         User?                     @relation("PaymentVerifier", fields: [verifiedById], references: [id])
+  verifiedAt         DateTime?
+  rejectionReason    String?
+
+  attachments BillAttachment[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  /// PostgreSQL อนุญาต NULL ซ้ำได้ จึงบังคับเฉพาะเลขอ้างอิงที่มีค่าจริง
+  @@unique([organizationId, transactionReference])
+  @@index([organizationId, verificationStatus, createdAt])
+  @@map("bill_payments")
+}
+
+// ---------------------------------------------------------------- results
+
+model Result {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  drawId      String
+  draw        Draw      @relation(fields: [drawId], references: [id])
+  prizeTypeId String
+  prizeType   PrizeType @relation(fields: [prizeTypeId], references: [id])
+
+  /// เลขที่ออก
+  value   String
+  /// เลขที่ออกทั้งหมดของรางวัล ประเภทที่จับหลายเลข เช่น 3 ตัวหน้า/ท้าย จะมี 2 ค่า
+  /// value ยังคงเก็บค่าแรกไว้เพื่อรองรับข้อมูลและโค้ดรุ่นก่อน
+  /// D1: เก็บเป็นข้อความ JSON ของอาร์เรย์ (SQLite ไม่มี scalar list)
+  values  String @default("[]")
+  /// เพิ่มทีละ 1 เมื่อมีการแก้ผลหลังประกาศ
+  version Int      @default(1)
+
+  status ResultStatus @default(DRAFT)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+
+  makerId   String
+  maker     User     @relation("ResultMaker", fields: [makerId], references: [id])
+  enteredAt DateTime @default(now())
+
+  /// ปกติต้องไม่ใช่คนเดียวกับ maker ยกเว้น Owner แก้และอนุมัติผลหลังถูกตีกลับ
+  checkerId    String?
+  checker      User?     @relation("ResultChecker", fields: [checkerId], references: [id])
+  checkedAt    DateTime?
+  rejectReason String?
+
+  @@unique([drawId, prizeTypeId, version])
+  @@index([organizationId, drawId, status])
+  @@map("results")
+}
+
+// ---------------------------------------------------------------- settlement
+
+model Settlement {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  drawId  String
+  draw    Draw   @relation(fields: [drawId], references: [id])
+  agentId String
+  agent   Agent  @relation(fields: [agentId], references: [id])
+
+  /// ยอดขายรวมของ Agent ในรอบนี้
+  gross BigInt
+  /// ยอดที่ต้องจ่ายผู้ถูกรางวัล
+  payout BigInt
+  /// ค่าคอมมิชชันของ Agent
+  commission BigInt
+  /// net = gross - payout - commission
+  net BigInt
+
+  /// อัตราคอม ณ เวลาคำนวณ — snapshot เช่นเดียวกับ payoutRateSnapshot
+  commissionRateSnapshot BigInt
+  /// อัตราคอมปกติของ Agent ณ เวลาคำนวณ ก่อนคิดโปรโมชั่น
+  /// เก็บไว้เพื่อให้ตอบได้ว่าทำไมงวดนี้ได้เรตนี้ แม้ภายหลังจะแก้เรตปกติหรือลบโปรโมชั่นไปแล้ว
+  /// null = แถวที่คำนวณก่อนระบบเก็บค่านี้
+  commissionBaseRateSnapshot BigInt?
+  /// true = งวดนี้ยอดถึงเกณฑ์โปรโมชั่นและใช้เรตโปรโมชั่น
+  commissionPromotionApplied Boolean  @default(false)
+
+  status SettlementStatus @default(DRAFT)
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+
+  calculatedAt   DateTime  @default(now())
+  reconciledById String?
+  reconciledBy   User?     @relation("SettlementReconciler", fields: [reconciledById], references: [id])
+  reconciledAt   DateTime?
+  approvedById   String?
+  approvedBy     User?     @relation("SettlementApprover", fields: [approvedById], references: [id])
+  approvedAt     DateTime?
+
+  @@unique([drawId, agentId])
+  @@index([organizationId, drawId])
+  @@index([organizationId, agentId, drawId])
+  @@map("settlements")
+}
+
+/// เช็กลิสต์การจ่ายค่าคอมรายเดือน เก็บยอด snapshot เพื่อให้ตรวจสอบย้อนหลังได้
+model AgentCommissionPayment {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  agentId String
+  agent   Agent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  /// ใช้วันที่ 1 ของเดือนเป็นคีย์ เช่น 2026-11-01
+  periodMonth DateTime
+
+  thaiCommissionSnapshot BigInt
+  laoCommissionSnapshot BigInt
+  totalCommissionSnapshot BigInt
+  settlementCountSnapshot Int
+
+  paidAt   DateTime
+  paidById String?
+  paidBy   User?    @relation("CommissionPaymentPaidBy", fields: [paidById], references: [id], onDelete: SetNull)
+  note     String?
+
+  /// การยกเลิกเครื่องหมายไม่ลบข้อมูลเดิม เพื่อรักษาประวัติ Audit
+  voidedAt   DateTime?
+  voidedById String?
+  /// โทเคนของการเขียนครั้งล่าสุด ใช้จองแถวใน batch (ดู src/lib/batch.ts)
+  writeToken String?
+  voidedBy   User?     @relation("CommissionPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, agentId, periodMonth])
+  @@index([organizationId, periodMonth, voidedAt])
+  @@index([agentId, periodMonth])
+  @@map("agent_commission_payments")
+}
+
+// ---------------------------------------------------------------- audit
+
+/// ทุก mutation ต้องเขียนแถวที่นี่ในทรานแซกชันเดียวกับการเปลี่ยนแปลง (LOT-12)
+model AuditEvent {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// null ได้เฉพาะกรณี LOGIN_FAILED ที่ยังระบุตัวผู้ใช้ไม่ได้
+  actorId String?
+  actor   User?   @relation(fields: [actorId], references: [id])
+
+  action     AuditAction
+  /// ชื่อตาราง เช่น Bill, Result, Settlement
+  entityType String
+  entityId   String
+
+  /// สถานะก่อนและหลัง เก็บเป็น JSON เพื่อเทียบย้อนหลังได้
+  before Json?
+  after  Json?
+  reason String?
+
+  /// ผูกกับ log ของ request เดียวกัน (LOT-38)
+  requestId String?
+  ipAddress String?
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId, entityType, entityId])
+  @@index([organizationId, actorId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("audit_events")
+}
+
+// ---------------------------------------------------------------- owner assistant history
+
+/// ประวัติห้องสนทนาของ Owner แยกตามองค์กรและบัญชีผู้ใช้
+model OwnerChatConversation {
+  id             String             @id @default(cuid())
+  organizationId String
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  ownerId        String
+  owner          User               @relation("OwnerChatConversationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  title          String
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  messages       OwnerChatMessage[]
+
+  @@index([organizationId, ownerId, updatedAt])
+  @@map("owner_chat_conversations")
+}
+
+model OwnerChatMessage {
+  id             String                @id @default(cuid())
+  conversationId String
+  conversation   OwnerChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           ChatMessageRole
+  content        String
+  sequence       Int
+  createdAt      DateTime              @default(now())
+
+  @@unique([conversationId, sequence])
+  @@index([conversationId, createdAt])
+  @@map("owner_chat_messages")
+}
+
+/// ตารางว่างตลอดไป: คำสั่ง guard ใน batch เขียนลงตารางนี้เมื่อเงื่อนไขล้มเหลว แล้ว CHECK (false)
+/// ทำให้ทั้ง batch ย้อน (ดู migration 20261129190000_batch_primitives และ src/lib/batch.ts)
+model BatchGuard {
+  name String @id
+
+  @@map("batch_guards")
+}

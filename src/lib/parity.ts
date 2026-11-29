@@ -12,9 +12,13 @@ import pg from "pg";
  * อ่านอย่างเดียวโดยโครงสร้าง: ทุก connection ตั้ง default_transaction_read_only=on
  * Postgres จึงปฏิเสธคำสั่งเขียนทุกชนิดแม้โค้ดนี้จะมีบัค ชี้ production ได้
  *
- * ปลายทางที่เป็น D1 (Phase 5) ต้องเขียน RowSource อีกตัวที่แปลงค่าให้อยู่ในรูปเดียวกับ
- * normalizeValue (boolean เป็น true/false, เวลาเป็น ISO, bigint เป็นข้อความ) ส่วนการ
- * เทียบไม่ต้องแก้
+ * ตัวอ่านทุกตัวคืนค่าในรูปกลางเดียวกันก่อนเข้า normalizeValue ไม่งั้นสองฐานที่ข้อมูลตรงกันจะ "ไม่ตรง"
+ * เพราะชนิดที่ไดรเวอร์คืนต่างกัน
+ *   - เวลา: ISO ของ UTC ลงท้าย Z (Postgres: อ่าน timestamp/date เป็นข้อความเอง เพราะ node-pg แปลง
+ *     timestamp ไม่มีโซนเป็นเวลาเครื่อง เครื่อง UTC+7 จะเพี้ยน 7 ชั่วโมง · D1: ข้อความของ Prisma +00:00)
+ *   - จำนวนเต็ม 64 บิต (เงินสตางค์): ข้อความ (node-pg คืน int8 เป็นข้อความ D1 คืนเป็น number)
+ *   - boolean: true/false (D1 เก็บ 0/1) · JSON: object (D1 เก็บข้อความ) · Result.values: อาร์เรย์
+ *     (Postgres เป็น text[] D1 เป็นข้อความ JSON ดู scripts/d1/build-schema.ts)
  */
 
 export type TableShape = { name: string; columns: string[]; primaryKey: string[] };
@@ -156,11 +160,35 @@ function diffRows(table: TableShape, columns: readonly string[], missingColumns:
  * เปิด connection ที่ Postgres บังคับให้อ่านอย่างเดียว และตรวจว่าบังคับจริงก่อนคืนให้ใช้
  * ชื่อ schema มาจาก ?schema= ของ URL เหมือนที่ Prisma ใช้
  */
+/** OID ของชนิดเวลาใน Postgres อ่านเป็นข้อความดิบแล้วแปลงเอง (ดูหัวไฟล์) */
+const PG_DATE = 1082;
+const PG_TIMESTAMP = 1114;
+const PG_TIMESTAMPTZ = 1184;
+
+/**
+ * ข้อความเวลาของ Postgres เป็น ISO ของ UTC
+ * timestamp ไม่มีโซน: Prisma เขียนเป็น UTC จึงถือเป็น UTC · date: เที่ยงคืน UTC แบบเดียวกับที่ Prisma อ่าน @db.Date
+ */
+export function canonicalPostgresTime(text: string, oid: number): string {
+  if (oid === PG_DATE) return `${text}T00:00:00.000Z`;
+  const iso = text.replace(" ", "T");
+  if (oid === PG_TIMESTAMP) return new Date(`${iso}Z`).toISOString();
+  // timestamptz: "+07" หรือ "+07:00" ต่อท้าย ทำให้เป็นรูปที่ Date อ่านได้แน่นอน
+  return new Date(iso.replace(/([+-]\d{2})$/, "$1:00")).toISOString();
+}
+
+const pgTypes = {
+  getTypeParser(oid: number, format?: "text" | "binary") {
+    if (oid === PG_DATE || oid === PG_TIMESTAMP || oid === PG_TIMESTAMPTZ) return (value: string) => canonicalPostgresTime(value, oid);
+    return format === "binary" ? pg.types.getTypeParser(oid, "binary") : pg.types.getTypeParser(oid, "text");
+  },
+};
+
 export async function openReadOnly(label: string, url: string): Promise<{ client: pg.Client; schema: string }> {
   const parsed = new URL(url);
   const schema = (parsed.searchParams.get("schema") ?? "public").replace(/[^A-Za-z0-9_]/g, "");
   parsed.searchParams.delete("schema");
-  const client = new pg.Client({ connectionString: parsed.toString(), options: "-c default_transaction_read_only=on" });
+  const client = new pg.Client({ connectionString: parsed.toString(), options: "-c default_transaction_read_only=on", types: pgTypes as never });
   await client.connect();
   const { rows: [mode] } = await client.query<{ transaction_read_only: string }>("SHOW transaction_read_only");
   if (mode?.transaction_read_only !== "on") {
@@ -236,5 +264,128 @@ export async function postgresSource(label: string, url: string): Promise<RowSou
       return result;
     },
     close: () => client.end(),
+  };
+}
+
+/**
+ * ส่วนของ D1Database ที่ตัวอ่านใช้ ตรงกับ binding ของ Workers และ getD1Database ของ Miniflare
+ */
+export type D1Readable = {
+  prepare(sql: string): { bind(...values: unknown[]): { all(): Promise<{ results: Record<string, unknown>[] }> }; all(): Promise<{ results: Record<string, unknown>[] }> };
+};
+
+/** คอลัมน์ที่ D1 เก็บเป็นข้อความ JSON แทนชนิดของ Postgres (scripts/d1/build-schema.ts แปลง String[]) */
+const D1_JSON_TEXT_COLUMNS: Record<string, readonly string[]> = { results: ["values"] };
+
+/** ตารางของ D1/Prisma เองที่ไม่ใช่ข้อมูลของระบบ */
+const D1_INTERNAL_TABLES = new Set(["_cf_KV", "_cf_METADATA", "d1_migrations", "_prisma_migrations"]);
+
+/**
+ * เวลาที่ D1 เก็บ: Prisma เขียน ISO ลงท้าย +00:00 ส่วน DEFAULT CURRENT_TIMESTAMP ของ SQLite เขียน
+ * "YYYY-MM-DD HH:MM:SS" ซึ่งเป็น UTC เช่นกัน ทั้งสองแบบเป็น ISO ของ UTC ลงท้าย Z
+ */
+export function canonicalD1Time(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return new Date(value).toISOString();
+  const text = String(value);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) return new Date(`${text.replace(" ", "T")}Z`).toISOString();
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) throw new Error(`อ่านเวลาจาก D1 ไม่ได้: ${text}`);
+  return date.toISOString();
+}
+
+/** ตัวอ่าน D1 ส่งได้เฉพาะ SELECT หรือ PRAGMA ที่อ่านอย่างเดียวคำสั่งเดียว (D1 ไม่มีโหมดอ่านอย่างเดียวให้บังคับที่ฐาน) */
+export function assertD1ReadOnly(label: string, sql: string): void {
+  if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql) || /;\s*\S/.test(sql) || /^\s*PRAGMA\s+\w+\s*=/i.test(sql)) {
+    throw new Error(`${label}: ตัวอ่าน D1 รับเฉพาะ SELECT/PRAGMA ที่อ่านอย่างเดียวคำสั่งเดียว`);
+  }
+}
+
+/**
+ * ตัวอ่าน D1 สำหรับเทียบกับ Postgres (Phase 5)
+ *
+ * D1 ไม่มีโหมดอ่านอย่างเดียวแบบ Postgres ตัวอ่านนี้จึงปฏิเสธทุกคำสั่งที่ไม่ใช่ SELECT/PRAGMA เอง
+ * ก่อนส่งไป D1 ชี้ D1 production ได้โดยไม่มีทางเขียน
+ */
+export function d1Source(label: string, db: D1Readable): RowSource {
+  const readOnly = async (sql: string, ...values: unknown[]) => {
+    assertD1ReadOnly(label, sql);
+    const statement = db.prepare(sql);
+    return (await (values.length > 0 ? statement.bind(...values) : statement).all()).results;
+  };
+  const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const declared = new Map<string, Map<string, string>>();
+
+  const canonicalRow = (table: string, row: Record<string, unknown>) => {
+    const types = declared.get(table) ?? new Map<string, string>();
+    const jsonText = new Set(D1_JSON_TEXT_COLUMNS[table] ?? []);
+    const out: Record<string, unknown> = {};
+    for (const [column, value] of Object.entries(row)) {
+      const type = (types.get(column) ?? "").toUpperCase();
+      if (value === null || value === undefined) out[column] = null;
+      else if (jsonText.has(column) || type === "JSONB" || type === "JSON") out[column] = JSON.parse(String(value));
+      else if (type === "DATETIME") out[column] = canonicalD1Time(value);
+      else if (type === "BOOLEAN") out[column] = value === 1 || value === true || value === "1" || value === "true";
+      else if (type === "BIGINT") out[column] = String(value);
+      else out[column] = value;
+    }
+    return out;
+  };
+
+  return {
+    label,
+    async tables() {
+      const tables = await readOnly(`SELECT "name" FROM sqlite_master WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%' ORDER BY "name"`);
+      const shapes: TableShape[] = [];
+      for (const { name } of tables) {
+        const table = String(name);
+        if (D1_INTERNAL_TABLES.has(table)) continue;
+        const info = await readOnly(`PRAGMA table_info(${quoted(table)})`);
+        declared.set(table, new Map(info.map((column) => [String(column.name), String(column.type)])));
+        const primaryKey = info.filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map((column) => String(column.name));
+        const columns = info.map((column) => String(column.name));
+        shapes.push({ name: table, columns, primaryKey: primaryKey.length > 0 ? primaryKey : columns });
+      }
+      return shapes;
+    },
+    async *rows(table, pageSize) {
+      if (!declared.has(table.name)) await this.tables();
+      // BINARY ของ SQLite คือเรียงตามไบต์ ตรงกับ COLLATE "C" ของฝั่ง Postgres
+      const order = table.primaryKey.map((column) => `CAST(${quoted(column)} AS TEXT)`).join(", ");
+      const select = table.columns.map((column) => quoted(column)).join(", ");
+      for (let offset = 0; ; offset += pageSize) {
+        const rows = await readOnly(`SELECT ${select} FROM ${quoted(table.name)} ORDER BY ${order} LIMIT ${pageSize} OFFSET ${offset}`);
+        if (rows.length === 0) return;
+        yield rows.map((row) => canonicalRow(table.name, row));
+        if (rows.length < pageSize) return;
+      }
+    },
+    async aggregates() {
+      const result = new Map<string, string>();
+      const add = async (prefix: string, sql: string) => {
+        try {
+          for (const row of await readOnly(sql)) result.set(`${prefix}:${String(row.key)}`, String(row.value));
+        } catch (error) {
+          result.set(`${prefix}:(อ่านไม่ได้)`, error instanceof Error ? error.message : String(error));
+        }
+      };
+      // นิยามเดียวกับ postgresSource ทุกตัวอักษรของผลลัพธ์ ต่างแค่ไวยากรณ์ของ SQLite
+      await add("draw-bills", `
+        SELECT b."drawId" AS key, CAST(COUNT(*) AS TEXT) || ' bills · stake ' || CAST(COALESCE(SUM(b."totalStake"), 0) AS TEXT)
+               || ' · payout ' || CAST(COALESCE(SUM(b."totalPayout"), 0) AS TEXT) AS value
+          FROM "bills" b WHERE b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED') GROUP BY b."drawId"`);
+      await add("draw-items", `
+        SELECT b."drawId" AS key, CAST(COUNT(*) AS TEXT) || ' items · stake ' || CAST(COALESCE(SUM(i."stake"), 0) AS TEXT)
+               || ' · payout ' || CAST(COALESCE(SUM(i."payout"), 0) AS TEXT) AS value
+          FROM "bill_items" i JOIN "bills" b ON b."id" = i."billId"
+         WHERE b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED') GROUP BY b."drawId"`);
+      await add("settlement", `
+        SELECT s."drawId" || '/' || s."agentId" AS key,
+               CAST(s."gross" AS TEXT) || ' · ' || CAST(s."payout" AS TEXT) || ' · ' || CAST(s."commission" AS TEXT) || ' · ' || CAST(s."net" AS TEXT) || ' · ' || s."status" AS value
+          FROM "settlements" s`);
+      await add("audit", `SELECT "action" AS key, CAST(COUNT(*) AS TEXT) AS value FROM "audit_events" GROUP BY "action"`);
+      return result;
+    },
+    close: async () => {},
   };
 }

@@ -26,51 +26,41 @@
 
 ---
 
-## 1. สถานะปัจจุบัน
+## 1. สถานะปัจจุบัน (2026-11-30)
 
-**สาขา:** `phase-2c-satang` (ยังไม่ push ยังไม่ merge เข้า main)
-origin/main อยู่ที่ `6ea4db9` ซึ่งเป็นบรรพบุรุษของสาขานี้ (ไม่แยกทาง) ·
-main ในเครื่องอยู่ที่ `51f98fb` มี commit เดียวที่สาขานี้ไม่มี (แก้ `money-columns.ts`
-ซึ่งสาขานี้เขียนทับไปแล้วใน Phase 2c) จึงไม่ต้อง merge กลับ
+**สาขา:** `phase-2c-satang` (ยังไม่ push ยังไม่ merge เข้า main ยังไม่ deploy)
+hotfix ที่ต้องขึ้น production ก่อนอยู่ที่สาขา `hotfix/production-money-fixes` (push แล้ว เจ้าของเปิด PR เอง ดู Phase 4)
 
 ```
-9a07cec  fix: Phase 2d ด่าน dialect ตรวจคิวรีดิบใน $transaction ด้วย และพอร์ต number_usage
-55b132f  feat: Phase 2d (จ) พอร์ตคิวรีที่เหลือ และแก้ namedSales เพี้ยนร้อยเท่า
-97eafde  feat: Phase 2d (ค) นับลูกค้าที่ถูกรางวัลด้วยคีย์ข้อความแทน row value
-e4e8cbb  feat: Phase 2d (ข) จัดกลุ่มรายเดือนฝั่ง TS แทน TO_CHAR
-03c1f9b  feat: Phase 2d (ก) เก็บ numberKey ใน bill_items แทนการเรียงหลักใน SQL
-ef34f13  docs: HANDOFF.md เอกสารส่งงานต่อ
-fd064cf  feat: Phase 2d ขั้นแรก ย้ายการแปลงหน่วยเงินออกจาก SQL และทำ raw SQL ให้พอร์ตได้
-9537589  feat: แปลงคอลัมน์เงินทั้งหมดเป็นจำนวนเต็มสตางค์ (Phase 2c เสร็จ)
-392e487  wip: Phase 2c หาร raw SQL กลับเป็นบาท และกวาดจุดที่ _sum อ่านสตางค์
-560b2ea  wip: Phase 2c แปลงคอลัมน์เงินเป็นสตางค์ — ยังคอมไพล์ไม่ผ่าน อย่า merge
-d96d752  feat: แปลง number_usage เป็นจำนวนเต็มสตางค์ (Phase 2c ขั้นแรก)
-5abd2c9  feat: บังคับเพดานเลขด้วย conditional SQL แทน advisory lock (Phase 2b)
-329e948  fix: ธุรกรรมเงินเรียกซ้ำได้โดยไม่เกิดผลสองรอบ (Phase 2a)
+52cd941  fix: จองแถวผู้ใช้ Agent ประเภทรางวัล และเพดานเฉพาะเลขด้วย writeToken แทนเวลา
+29fe2a0  feat: Phase 3 ผู้ใช้ เปลี่ยนรหัสผ่าน และประวัติแชทเป็น batch
+f9669f2  fix: หน้าแก้ไข Agent แสดงค่าสตางค์ดิบในฟอร์ม บันทึกแล้ววงเงินคูณ 100
+9f0f67e  feat: Phase 3 หลักฐานแนบบิลเป็น batch
+e286675  feat: Phase 3 หวยลาว ประเภทรางวัล และ Agent เป็น batch
+2db9e83  fix: คิวรีวันเวลา 3 ประโยคเลิกใช้ไวยากรณ์เฉพาะ Postgres และแก้กราฟช่วงเวลาเพี้ยน 14 ชั่วโมง
+5ed0dbf  feat: audit ระดับงวดระบุ id บิลที่เปลี่ยนแบบกลุ่ม และล็อกพฤติกรรม audit ต่อการกด
+694c098 … 5907673  Phase 3 ธุรกรรมเงินทั้งหมด (ดูตารางใน Phase 3)
 ```
 
-**ผลทดสอบล่าสุด (วัดจริง ไม่ใช่คาดการณ์):**
+**ผลทดสอบล่าสุด (วัดจริง รันชุดเต็มทีละชุด ไม่ซ้อนกัน):**
 
 | ด่าน | ผล |
 |---|---|
 | `npx tsc --noEmit` | 0 error |
-| `npx eslint .` | 0 error (29 warning เดิมเรื่อง unused eslint-disable) |
-| unit (`npm test`) | 569/569 ผ่าน |
-| integration (`npm run test:integration`) | 511 ผ่าน + 8 expected fail (ปัญหาจริงที่ล็อกไว้ ดู Phase 4) |
-| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 145/148** · ไม่รับ 3 (ยกไป Phase 5 โดยเจตนา) · SQL ของเทส 43 แยกรายงาน |
+| `npx eslint .` | 0 error (29 warning เดิม มาจาก `src/generated/d1/` ที่ gitignore ไว้ ไม่ใช่โค้ดของสาขานี้) |
+| unit (`npm test`) | 589/589 ผ่าน |
+| integration (`npm run test:integration`) | **562/562 ผ่าน · ไม่เหลือ test.fails** |
+| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 0 ประโยคที่ SQLite ไม่รับ** (359 รับ · 3 ใช้ตัวช่วยที่สลับตาม dialect ตรวจแยก) · SQL ของเทส 43 แยกรายงาน |
+| D1 จริง (`npm run d1:probe`) | 22/22 (Miniflare ในเครื่อง ดู Phase 5) |
 
-ตัวหารเปลี่ยนจาก 102 เป็น 115 เพราะตัวดักเดิมมองไม่เห็นคิวรีดิบใน `$transaction`
-(ดู 2.1) ไม่ใช่เพราะมีคิวรีพังเพิ่ม เทียบตัวเลขเก่ากับใหม่ตรง ๆ ไม่ได้
+**Phase ที่เสร็จ:** 1, 2a, 2b, 2c, 2d, 3 (ไม่เหลือ `prisma.$transaction` ในโค้ดแอป), 4 (เขียนและรันครบ ยกเว้น parity กับ production)
+**Phase 5:** ส่วนที่ทำในเครื่องได้เสร็จ (adapter, schema/migration ของ D1, ตรวจรูปแบบการเก็บบน D1 จริง, runBatch ไป D1,
+ตัวอ่าน/ตัวคัดลอกสำหรับ parity) — เหลือส่วนที่ต้องมี resource จริงและการตัดสินใจของเจ้าของ ดู Phase 5
 
-**Phase ที่เสร็จ:** 1 (audit), 2a (idempotency), 2b (เพดานเลขด้วย conditional SQL), 2c (คอลัมน์เงินเป็นสตางค์),
-2d (raw SQL ให้ SQLite อ่านได้ — เหลือเฉพาะ 3 ประโยคเรื่องวันเวลาที่ต้องรอ D1 จริง)
-**กำลังทำ:** 3 (transaction → batch) — ยืนยันบิลและลบบิลเสร็จ ที่เหลือดูตารางใน Phase 3
-**Phase 4:** เขียนชุดทดสอบครบ ยังไม่ได้รัน parity กับ production
-**ยังไม่เริ่ม:** 5 (ตั้ง D1/R2/KV และขึ้นจริง)
-
-**migration ใหม่ที่ยังไม่ได้รันกับ production:** `20261129180000_bill_items_number_key`
-(เพิ่มคอลัมน์ ไม่แก้ค่าเดิม) ก่อนรันกับข้อมูลจริงให้รัน `npx tsx scripts/verify-number-key.ts`
-ชี้ฐานนั้น (อ่านอย่างเดียว) ต้องได้ "ไม่ตรง 0" — บนฐาน local 96 แถวได้ 0
+**migration ใหม่ที่ยังไม่ได้รันกับ production** (ทุกตัวเพิ่มคอลัมน์/ตาราง/constraint ไม่แก้ค่าเดิม):
+`20261129180000_bill_items_number_key` (ก่อนรันให้ `npx tsx scripts/verify-number-key.ts` ชี้ฐานนั้นต้องได้ "ไม่ตรง 0") ·
+`20261129190000_batch_primitives` · `20261130090000_write_tokens` · `20261130100000_commission_payment_write_token` ·
+`20261130110000_account_write_tokens`
 
 ---
 
@@ -207,7 +197,7 @@ template literal ยังแทนค่าให้ กลายเป็น�
 
 ## 4. งานที่เหลือ
 
-### Phase 2d — raw SQL ให้ SQLite อ่านได้ (เสร็จ เหลือ 3 ประโยคที่รอ Phase 5)
+### Phase 2d — raw SQL ให้ SQLite อ่านได้ (เสร็จ 3 ประโยคที่เหลือทำแล้วใน `2db9e83`)
 
 ผล: 74/102 → **111/115** (ตัวหารเพิ่มเพราะเห็นคิวรีในธุรกรรมแล้ว ดู 2.1)
 
@@ -243,78 +233,63 @@ template literal ยังแทนค่าให้ กลายเป็น�
 - **ชนิดที่ raw query คืนบน D1:** boolean เป็น 0/1, DateTime อาจเป็นข้อความหรือตัวเลข ·
   organization-map ใช้ `CASE ... THEN 1 ELSE 0` แล้ว · `toInstant()` รับ Date/ตัวเลข/ข้อความที่มีเขตเวลา
 
-### Phase 3 — transaction → batch (กำลังทำ: เสร็จ 2 จาก 8 ธุรกรรม)
+### Phase 3 — transaction → batch (เสร็จ: ไม่เหลือ `prisma.$transaction` ในโค้ดแอป)
 
 **รูปแบบที่ใช้ทุกธุรกรรม** — อ่านรายละเอียดที่หัวไฟล์ [src/lib/batch.ts](src/lib/batch.ts) ก่อนแตะ
 
 1. อ่านและตรวจล่วงหน้า (นอก transaction) เพื่อข้อความ error ที่อ่านรู้เรื่องเท่านั้น **ห้ามใช้ตัดสิน**
 2. batch เดียว (`runBatch`) ที่ทุกเงื่อนไขอยู่ใน SQL ของ batch เอง:
-   - คำสั่ง **จอง** แถวหลัก: `UPDATE ... WHERE status = <ที่อ่านมา> AND COALESCE("writeToken",'') = <ที่อ่านมา>`
-     แล้วเขียน `writeToken` สุ่มใหม่
+   - คำสั่ง **จอง** แถวหลัก: `UPDATE ... WHERE <สถานะ/updatedAt ที่อ่านมา> AND COALESCE("writeToken",'') = <ที่อ่านมา>`
+     แล้วเขียน `writeToken` สุ่มใหม่ของคำขอนี้
    - `guardClaimed()` ตามทันที: แถวไม่มีโทเคนของเรา = ทั้ง batch ย้อน (ตาราง `batch_guards` CHECK (false))
+   - **ห้ามตรวจผลการจองด้วยเวลา** (`"updatedAt" = now`) คำขอพร้อมกันในมิลลิวินาทีเดียวกันได้เวลาเท่ากัน
+     คำขอที่จองไม่สำเร็จจะผ่าน guard แล้วเขียน audit ซ้ำ (เจอจริงในเทสระงับบัญชีพร้อมกัน แก้ใน `52cd941`)
    - เงื่อนไขที่อ่านมาตรวจ (วงเงิน เลขปิด งวดเปิด ฯลฯ) ตรวจซ้ำหรือคำนวณใหม่ใน SQL
    - เพดานต่อเลข = constraint `number_usage_within_cap` (เกิน = ย้อนทั้ง batch)
-   - `auditStatement()` อยู่ในก้อนเดียวกัน
-3. batch ถูกย้อน → อ่านใหม่: เป็นคำขอซ้ำที่แข่งกันก็คืนผลเดิม (idempotent) ไม่ใช่ก็ตรวจใหม่เพื่อบอกเหตุผล
+   - `auditStatement()` อยู่ในก้อนเดียวกัน · ส่วนที่คำนวณใน SQL ใช้ `jsonTextSql`
+3. batch ถูกย้อน → อ่านใหม่: ถ้าสถานะตอนนี้เท่ากับที่ขอ คืนสำเร็จ (คำขอซ้ำที่แข่งกัน) ไม่ใช่ก็ตรวจใหม่เพื่อบอกเหตุผล
 
-**ลำดับคำสั่งสำคัญบน Postgres (READ COMMITTED):** คำสั่งแรกต้องล็อกแถวที่แข่งกัน คำขอที่มาทีหลัง
-จะรอ แล้วคำสั่งถัดไปของมันเห็นผลของคำขอแรก — ทุกฝั่งที่แข่งกันต้องแตะแถวเดียวกันก่อน
-(เช่น `lockDraw` ต้องปิดแถวงวดก่อนแตะบิล เพราะ confirm แตะแถวงวดเป็นคำสั่งแรก)
+**ลำดับคำสั่งสำคัญบน Postgres (READ COMMITTED):** คำสั่งแรกต้อง **เขียน** แถวที่แข่งกัน (guard ที่อ่านอย่างเดียวไม่ล็อก)
+คำขอที่มาทีหลังจะรอ แล้วคำสั่งถัดไปของมันเห็นผลของคำขอแรก — ทุกฝั่งที่แข่งกันต้องแตะแถวเดียวกันก่อน
+(ยืนยันบิล เลขอั้น เพดานเฉพาะเลข ปิดงวด แตะแถวงวดเป็นคำสั่งแรกทั้งหมด)
 
 **ทุกการเขียนรายการบิลต้องเปลี่ยน `bills.writeToken`** ไม่งั้น confirm ที่อ่านรายการชุดเก่าจะจองสำเร็จ
 
-| ธุรกรรม | สถานะ | หมายเหตุ |
+**ตารางที่มี `writeToken`:** bills, draws, results, settlements, agent_commission_payments,
+users, agents, prize_types, number_cap_overrides (4 ตารางหลังเพิ่มใน `20261130110000_account_write_tokens`)
+
+| กลุ่ม | ไฟล์ | commit |
 |---|---|---|
-| Confirm Bill | ✅ `87f0596` | `confirmStatements` · placeSlip ยังใช้ `confirmInTx` เดิม |
-| Number Limit | ✅ ส่วน confirm/delete | `reserveNumbersStatements`/`releaseNumbersStatements` · เส้นทางแก้บิลยังใช้ตัวเดิม |
-| Delete Bill | ✅ `87f0596` | |
-| Audit Logging | 🔶 ทยอยตามธุรกรรม | `writeAudit` เดิมยังใช้ในธุรกรรมที่ยังไม่ย้าย |
-| Update Bill Items | ⬜ | ดูแผนด้านล่าง |
-| Settlement | ⬜ | |
-| Approve Result | ⬜ | |
-| Delete Period | ⬜ | |
+| ยืนยัน/ลบบิล สร้างบิล รายการร่าง แก้บิลยืนยันแล้ว บิลหลายประเภท (placeSlip) | `bills/service.ts` | `87f0596` `5907673` `5262a7b` |
+| ลงผล เสนอแก้ อนุมัติ (maker≠checker อยู่ใน WHERE) ตีกลับ | `results/service.ts` | `5c7ddf8` |
+| คำนวณ ตรวจยอด ปิดบัญชี Settlement (ทั้งคู่งวดลาวใน batch เดียว) | `settlement/service.ts` | `a683a4e` |
+| สร้าง ปิด เปิดใหม่ ลบถาวรงวด | `draws/service.ts` | `9d87823` |
+| จ่ายค่าคอม | `reports/commission-payment.ts` | `96172dd` |
+| เลขเต็ม/เลขอั้น เพดานต่อเลข | `draws/restrictions.ts` | `694c098` |
+| หวยลาว เพดานเฉพาะเลข ประเภทรางวัล Agent | `lao`, `prizeTypes`, `agents` | `e286675` |
+| หลักฐานแนบบิล และลบตามอายุ | `evidence/service.ts`, `evidence/retention.ts` | `9f0f67e` |
+| ผู้ใช้ เปลี่ยนรหัสผ่าน ประวัติแชท | `users`, `auth/login.ts`, `chat/history.ts` | `29fe2a0` |
 
-**แผนที่เหลือ (จากการสำรวจทุกจุด ดูช่องโหว่ที่เจอในแต่ละข้อ)**
+**ตัดสินใจแล้ว (2026-11-30):**
+- กดซ้ำด้วยข้อมูลเดิม (บันทึกรายการร่าง แก้บิล คำนวณ Settlement) **เขียน audit ทุกครั้ง** เพราะผู้ใช้กดจริง
+  ข้อมูลเงินต้องไม่เปลี่ยน — `duplicate-requests` ล็อกทั้งสองข้อ
+- Agent ที่สร้างอัตโนมัติตอนสร้างบิลอยู่ใน batch เดียวกับบิล
+- เปลี่ยนสถานะบิลแบบกลุ่ม (ปิดงวด คำนวณ Settlement) ไม่เขียน audit รายบิล audit ระดับงวดระบุ id ของบิลที่เปลี่ยน
+  (`lockedBillIds` `cancelledBillIds` `settledBillIds` ผ่าน `idListJsonSql`) — `rollback-audit` 4b ตรวจว่าประวัติของบิลทุกใบ
+  อธิบายสถานะปัจจุบันได้
 
-- **Update Bill Items** — `replaceDraftItems`, `updateBillBeforeCutoff` (+ ตัวแก้/ลบรายการเดียว), `placeSlip`/`createDraftBill`
-  - ช่องโหว่เดิม: `replaceDraftItems` ตรวจ DRAFT นอก tx → แทนรายการของบิลที่เพิ่งยืนยันได้ (ยอดต่อเลขไม่ตรง)
-    · แก้บิลยืนยันแล้วพร้อมกันสองคำขอ → คืนยอดชุดเก่าสองครั้ง
-  - batch: จองบิล (สถานะ+โทเคน) → guard → ลบรายการ → สร้างรายการ (id สุ่มใน TS, chunked) →
-    คืนยอดชุดเก่า + จองชุดใหม่ (constraint ตัดสิน) → audit
-  - placeSlip: บิลยังไม่มี ตัว "จอง" คือ INSERT เอง กันซ้ำด้วย unique `(organizationId, submissionKey, drawId)`
-    เลขลำดับร่วมหลายงวด: upsert ตัวนับทุกงวดเรียงตาม drawId แล้ว `UPDATE ... SET lastSequence = (SELECT MAX ...)`
-- **Settlement** — `calculateSettlementSingle`, `reconcileSettlement`, `approveSettlementSingle`
-  - ช่องโหว่เดิม: approveSettlement แข่งกับการแก้ผล (invalidate) แล้วเขียนทับเป็น CLOSED ได้ · reconcile ซ้ำได้ audit สองรายการ
-  - ต้องเพิ่ม `writeToken` ให้ `draws` (และ `settlements`) · คำนวณยอดใน TS จากการอ่าน แล้ว batch จองงวดด้วย
-    status + token ที่อ่านมา — งวด LOCKED แก้บิลไม่ได้ ผลการอ่านจึงยังจริงถ้าจองงวดสำเร็จ
-  - payout ต่อรายการเป็นคำสั่งจำนวนมาก ต้อง chunked และวัดขนาด batch ของงวดจริง (D1 จำกัดจำนวนคำสั่งต่อ batch ด้วย ยืนยันใน Phase 5)
-- **Approve Result** — `approveResult`, `rejectResult`, `enterResultsBatch`, `proposeResultCorrection`
-  - ช่องโหว่เดิม: approve กับ reject ผลเดียวกันพร้อมกัน ผ่านทั้งคู่ (เขียนทับกัน audit สองรายการ) · approve ซ้ำ invalidate สองครั้ง
-  - เพิ่ม `writeToken` ให้ `results` · จอง: `UPDATE results ... WHERE status = 'DRAFT' AND writeToken ...`
-    และ **maker≠checker ต้องอยู่ใน WHERE** (`AND ("makerId" <> ? OR <actor เป็น OWNER>)`) ไม่ใช่แค่ตรวจตอนอ่าน
-- **Delete Period** — `deleteDrawPermanently`
-  - ช่องโหว่เดิม: บิลที่สร้างระหว่างอ่านกับลบทำให้ลบงวดล้มด้วย FK (ตอนนี้ rollback ช่วยไว้) · จำนวนใน audit มาจากการอ่าน
-  - batch: จองงวด (token) → guard → ลบลูกด้วย `WHERE "drawId" = ?` (ไม่ใช่ตามรายการ id ที่อ่านมา) → ลบงวด → audit
-    จำนวนที่ลบให้ได้จากผลของแต่ละคำสั่ง (execute คืนจำนวนแถว) ไม่ใช่จากการอ่าน
-    ลบไฟล์ใน storage **หลัง** batch สำเร็จเท่านั้น (เหมือนเดิม)
-
-**ข้อควรรู้สำหรับ Phase 5 ที่เกิดจาก Phase 3**
-
-- `jsonValue()` ใน batch.ts ใช้ `CAST(... AS JSONB)` ซึ่ง **SQLite prepare ผ่านแต่แปลงข้อความ JSON เป็นตัวเลข
-  (ข้อมูล audit หายทั้งหมด)** ตอนขึ้น D1 ต้องเปลี่ยนเป็นค่าข้อความตรง ๆ — ด่าน dialect จับเรื่องนี้ไม่ได้
-- `runBatch` ต้องแปลง `Prisma.Sql` เป็น `env.DB.prepare(sql.sql).bind(...sql.values)` และแปลงชนิด (Date, bigint)
+**ข้อควรระวังที่ยังจริง:**
+- Postgres ไม่ยอมให้ `ON CONFLICT` แตะแถวเดิมสองครั้งในคำสั่งเดียว รวมรายการที่คีย์ซ้ำก่อน (`groupByKey()` ใน number-usage.ts)
 - id ของแถวที่สร้างด้วย raw SQL เป็น UUID ไม่ใช่ cuid (ไม่มีโค้ดไหนตรวจรูปแบบ id)
-- บน Postgres การยืนยันบิลทุกใบในงวดเดียวกันต่อคิวกันที่แถวงวด (สั้น ระดับมิลลิวินาที) บน D1 ต่อคิวทั้งฐานอยู่แล้ว
-- **ความเสี่ยงที่ต้องออกแบบก่อนขึ้น D1: จำนวนพารามิเตอร์ต่อคำสั่ง** — D1 จำกัด bound parameter
-  ต่อคำสั่ง (เอกสาร limits ของ D1 ระบุ 100 — ยืนยันตัวเลขอีกครั้งตอน Phase 5) เส้นทาง batch ใช้ `chunked()`
-  แบ่งคำสั่งแล้ว (ยังอะตอมเพราะอยู่ใน batch เดียว) แต่ `reserveNumbers` เดิมที่ยังใช้ในการแก้บิลยังไม่แบ่ง
-  คิวรีอ่านที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาวก็เข้าข่าย
-- **ข้อควรระวัง:** Postgres ไม่ยอมให้ `ON CONFLICT` แตะแถวเดิมสองครั้งในคำสั่งเดียว
-  จึงต้องรวมรายการที่คีย์ซ้ำกันก่อน (ดู `groupByKey()` ใน number-usage.ts) — คำสั่งที่ chunked แล้วก็ต้องรวมก่อนแบ่ง
+- INSERT ใช้ VALUES เสมอ (INSERT ... SELECT ทำให้ Postgres ตีความพารามิเตอร์ Date เป็น text) ·
+  ไม่ใช้ `::` · CAST ได้เฉพาะ BIGINT/INTEGER/TEXT (ยกเว้น `jsonValue` ที่สลับตาม dialect)
+- `confirmBill` ตรวจหลักฐานจากการอ่านก่อน batch อาจเห็นหลักฐานที่เก่าไปเล็กน้อยระหว่างรอล็อกแถวบิลที่ batch ของหลักฐานถืออยู่
+  (ไม่กระทบเงิน หลักฐานเป็นเงื่อนไขของการยืนยัน ไม่ใช่ยอด)
 
 ### Phase 4 — ชุดทดสอบความถูกต้องทางการเงิน (เขียนครบ `66eeba0` · รันกับ production ยังไม่ได้)
 
-ไฟล์ใน `src/lib/integrity/` ทุกไฟล์รันบน Postgres จริง ผล: integration **477 ผ่าน + 23 expected fail**
+ไฟล์ใน `src/lib/integrity/` ทุกไฟล์รันบน Postgres จริง ผลตอนเขียน: 477 ผ่าน + 23 expected fail · **ตอนนี้ 562/562 ไม่เหลือ test.fails**
+(ทุกข้อที่เคยเป็น test.fails ถูกแก้ใน hotfix หรือ Phase 3 หรือเปลี่ยนเป็นเทสที่ล็อกพฤติกรรมที่ตัดสินใจแล้ว — รายการเดิมด้านล่างเก็บไว้เป็นประวัติ)
 
 | หัวข้อ | ไฟล์ / เครื่องมือ | ผล |
 |---|---|---|
@@ -356,22 +331,72 @@ template literal ยังแทนค่าให้ กลายเป็น�
 $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_URL = "<ฐานปลายทาง>"; npx tsx scripts/verify-parity.ts
 ```
 
-ทั้งสองฝั่งเปิดแบบ `default_transaction_read_only=on` และตรวจก่อนอ่าน ปลายทาง D1 ต้องเขียน `RowSource` ของ D1 ใน Phase 5
-(แปลง boolean/เวลา/bigint ให้อยู่ในรูปเดียวกับ `normalizeValue`) · ด่าน `npm run verify:satang` ก็ยังต้องรันกับ production เช่นกัน
+ทั้งสองฝั่งเปิดแบบ `default_transaction_read_only=on` และตรวจก่อนอ่าน · ตัวอ่าน D1 (`d1Source`) และตัวคัดลอก (`copyToD1`) มีแล้ว ดู Phase 5 ·
+ด่าน `npm run verify:satang` ก็ยังต้องรันกับ production เช่นกัน
 
 **ด่าน dialect:** ตัวดัก SQL บันทึก `origin` (frame แรกนอก db.ts) SQL ที่โค้ดเทสเขียนเอง (fingerprint, trigger) รายงานแยก
-ไม่นับ — โค้ดแอปที่เทสเรียกยังนับเหมือนเดิม ผลล่าสุด: แอป 145/148
+ไม่นับ — โค้ดแอปที่เทสเรียกยังนับเหมือนเดิม ประโยคที่มีป้าย `dialect-switch` (สาขา Postgres ของตัวช่วยที่สลับตาม dialect) ข้ามและรายงานแยก
+ผลล่าสุด: แอป 0 ประโยคที่ไม่รับ (ตัวหารเปลี่ยนเพราะ Phase 3 ย้ายทุกธุรกรรมเป็น raw SQL เทียบกับตัวเลขเก่าตรง ๆ ไม่ได้)
 
 **schema ทดสอบที่สร้างไว้ในฐาน local:** `integration_test_p4_*` (ของแต่ละชุดตอนเขียน) และ `benchmark` — ลบได้เมื่อไม่ใช้
 
-### Phase 5 — ตั้งของจริงและขึ้น
+### Phase 5 — ตั้งของจริงและขึ้น (ส่วนที่ทำในเครื่องได้เสร็จแล้ว)
 
-1. ลง `@prisma/adapter-d1` (ยังไม่ได้ลง)
-2. สร้าง schema ของ D1 จาก Prisma แล้ว **ยืนยันรูปแบบที่ Prisma เก็บ `DateTime` และ `BigInt` บน SQLite**
-   แล้วค่อยกลับไปทำข้อ (ง) ของ Phase 2d
-3. ตั้ง bindings ใน `wrangler.jsonc` (D1 / R2 / KV) และ secrets
-4. ย้ายข้อมูล: **รัน `npm run verify:satang` กับข้อมูล production ให้ผ่านก่อน**
-5. ตรวจ backup/recovery · smoke test บน production
+**ยืนยันกับ D1 จริงแล้ว** (workerd ของ Miniflare ในเครื่อง ฐานในหน่วยความจำ ไม่แตะ Cloudflare) — `npm run d1:probe` 22/22
+
+| เรื่อง | ผลที่วัดได้ |
+|---|---|
+| DateTime / `@db.Date` ที่ Prisma (`@prisma/adapter-d1`) เขียน | ข้อความ ISO ลงท้าย **`+00:00`** (ไม่ใช่ `Z`) เช่น `2026-11-16T00:00:00.000+00:00` |
+| BigInt (เงินสตางค์) | `integer` · adapter แปลงเป็น number และปฏิเสธค่าที่เกิน 2^53 · อ่านกลับเป็น `bigint` |
+| Boolean / enum / Json | `integer` 0/1 · `text` · ข้อความ JSON (คอลัมน์ประกาศเป็น `JSONB`) |
+| `CAST(... AS JSONB)` บน D1 | **ได้เลข 0** (JSON หายทั้งหมด) — `jsonValue` สลับเป็นข้อความตรงเมื่อ `SQL_DIALECT=sqlite` แล้ว |
+| พารามิเตอร์ต่อคำสั่ง | 100 รับได้ · 101 ถูกปฏิเสธ "too many SQL variables" (batch.ts ใช้ 90) |
+| D1 batch | อะตอมจริง: guard ล้มแล้วคำสั่งก่อนหน้าย้อน · CHECK ได้ชื่อ constraint · UNIQUE ได้ชื่อคอลัมน์ (แปลงเป็นชื่อของ Postgres ใน `src/lib/d1/batch.ts`) · บังคับ foreign key |
+| Prisma `$transaction` บน D1 | **ไม่อะตอมจริง** คำสั่งแรกค้างเมื่อคำสั่งที่สองล้ม (กฎข้อ 2 ถูก) |
+| `"main"."ตาราง"` | D1 รับ — `databaseSchema()` คืน `main` เมื่อ `SQL_DIALECT=sqlite` ตัวช่วย `table()` ทุกตัวจึงไม่ต้องแก้ |
+| `sqlite_version()` | D1 ไม่อนุญาต ("not authorized") |
+| โค้ดแอปจริง | `runBatch` + `auditStatement` + `guardClaimed` + `jsonTextSql` + `idListJsonSql` รันบน D1 ผ่าน · Prisma อ่าน audit ที่ runBatch เขียนได้ |
+
+**ทำแล้ว**
+
+1. ลง `@prisma/adapter-d1@7.10.1` (รุ่นเดียวกับ Prisma ตัวอื่น)
+2. `npm run d1:schema` สร้าง `prisma/d1/schema.prisma` และ `prisma/d1/migrations/0001_init.sql` จาก schema หลัก
+   (`scripts/d1/build-schema.ts`) ตัด `@db.Date`/`@db.VarChar` · `Result.values` (text[]) เป็นข้อความ JSON ·
+   ใส่ CHECK constraint ที่ Postgres เพิ่มด้วย migration มือ **ชื่อเดียวกัน** (5 ตัว) ลงใน CREATE TABLE · client ของ D1 ไป
+   `node_modules/.prisma-d1/client` ไม่ทับ client ของ Postgres · **เพิ่ม CHECK ใหม่ใน Postgres ต้องเพิ่มใน `CHECKS` ของสคริปต์นี้ด้วย**
+3. คิวรีวันเวลา 3 ประโยคเลิกใช้ไวยากรณ์ของ Postgres (`2db9e83`) — และพบบัคเดิม: กราฟช่วงเวลาในหน้าวิเคราะห์เพี้ยน
+   14 ชั่วโมงบนเซิร์ฟเวอร์ UTC (`AT TIME ZONE` กับ timestamp ไม่มีโซน) แก้แล้ว
+4. `SQL_DIALECT` (`src/lib/sql-dialect.ts`) ตั้งด้วยตัวแปรแวดล้อม `SQL_DIALECT=sqlite` — ค่าเดียวที่ต้องตั้งตอนสลับ:
+   `runBatch` ไป `env.DB.batch()` (binding ชื่อ `DB`) · `jsonValue` เป็นข้อความ · `databaseSchema()` = `main` ·
+   ตัวช่วยที่ต่างกันสองฐาน (`bangkokHourSql` `idListJsonSql`) ใส่ป้าย `dialect-switch` ในสาขา Postgres ด่าน dialect ข้าม
+   และสาขา SQLite รันจริงใน `src/lib/batch.test.ts`
+5. ตัวอ่าน D1 สำหรับ parity (`d1Source` ใน `src/lib/parity.ts`) ปฏิเสธทุกคำสั่งที่ไม่ใช่ SELECT/PRAGMA อ่านอย่างเดียว ·
+   ตัวอ่านทั้งสองฝั่งคืนรูปกลางเดียวกัน (เวลา UTC แบบ Z, int8 เป็นข้อความ, boolean, JSON) — ตัวอ่าน Postgres เดิมแปลง
+   timestamp ไม่มีโซนเป็นเวลาเครื่อง ถ้าเทียบกับ D1 ตรง ๆ จะต่างทุกแถว 7 ชั่วโมงบนเครื่อง UTC+7
+6. ตัวคัดลอก Postgres → D1 (`copyToD1` ใน `src/lib/d1/copy.ts`) เรียงตามการอ้างอิงของ foreign key คัดลอกได้เฉพาะลง D1 ว่าง ·
+   `d1-parity.integration.test.ts` ซ้อมวงจรเต็มหนึ่งงวด: คัดลอกแล้ว parity ผ่านทุกตาราง ต่างหนึ่งสตางค์/หนึ่งมิลลิวินาที/หนึ่งแถว ถูกจับ
+
+**ยังไม่ทำ (ต้องตัดสินใจหรือต้องมี resource จริง)**
+
+- **แอปยังต่อ Postgres อย่างเดียว** `db.ts` สร้าง PrismaClient ของ Postgres · การอ่านผ่าน Prisma บน D1 ต้องใช้ client ของ D1
+  ซึ่งชนิดต่างกันหนึ่งจุด: `Result.values` เป็น `string` (ข้อความ JSON) แทน `string[]` — **แนะนำ**: เปลี่ยนคอลัมน์นี้ใน Postgres
+  เป็นข้อความ JSON ก่อน (migration แก้ค่าเดิม ต้องให้เจ้าของอนุมัติ) schema สองฐานจะเหมือนกันทุกชนิด แล้วสร้าง client ตาม dialect
+- คิวรีอ่านที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาว และ `where: { id: { in: [...] } }` ของ Prisma บน D1 อาจเกิน 100 พารามิเตอร์
+  (รายงานบัญชีแบ่งก้อนแล้ว ที่อื่นยังไม่ได้ไล่) — ต้องไล่ทุกจุดและยืนยันว่า Prisma แบ่งให้เองหรือไม่บน D1
+- **ก่อนคัดลอกข้อมูลจริง:** `number_usage_within_cap` บน Postgres เป็น NOT VALID (แถวเก่าอาจเกินเพดาน) แต่ D1 ตรวจทุกแถวที่ใส่
+  แถวที่เกินจะทำให้คัดลอกล้ม (ล้มดัง ไม่เพี้ยนเงียบ) ตรวจก่อนด้วย `SELECT COUNT(*) FROM number_usage WHERE "capStake" IS NOT NULL AND "usedStake" > "capStake"`
+- ขีดจำกัดอื่นของ D1 production (ขนาด SQL ต่อคำสั่ง จำนวนคำสั่งต่อ batch ขนาดผลลัพธ์) ยังไม่ได้วัดกับ batch ของงวดจริง —
+  `BATCH_STATS_PATH` + `npm run benchmark:writes` ให้ขนาดฝั่งเรา
+- `scripts/verify-parity.ts` ยังเทียบ Postgres กับ Postgres ปลายทาง D1 remote ต้องได้ binding จาก `getPlatformProxy` ของ wrangler
+  (ต้องมี binding ใน `wrangler.jsonc` ก่อน) แล้วส่งให้ `d1Source`
+
+**ลำดับขึ้นจริง**
+
+1. เจ้าของสร้าง/ยืนยัน D1 (`c09be0d4-...` มีแล้ว) R2 KV และเพิ่ม binding `DB` ใน `wrangler.jsonc` (ผมเพิ่มให้ได้เมื่ออนุมัติ)
+2. `wrangler d1 migrations apply` ด้วย `prisma/d1/migrations` (ต้องให้เจ้าของรัน มัน login)
+3. `npm run verify:satang` และตรวจ `number_usage` เกินเพดาน กับ production (อ่านอย่างเดียว) ต้องผ่านก่อน
+4. ปิดรับการเขียนบน Render → `copyToD1` (ต้นทางอ่านอย่างเดียว) → parity ต้องผ่านทุกแถวทุกยอดรวม
+5. ตั้ง `SQL_DIALECT=sqlite` → smoke test → ตรวจ backup/recovery · **ห้ามปิดหรือลบ Render PostgreSQL**
 
 **ของที่ต้องให้เจ้าของระบบทำเอง (ผมทำแทนไม่ได้):** สร้าง resource ใน Cloudflare dashboard ·
 กรอก credential/secret · ยืนยันตัวตน · ทดสอบอัปโหลดหลักฐานบนเครื่องจริง (เฉพาะ Safari/iPhone

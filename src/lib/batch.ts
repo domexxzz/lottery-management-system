@@ -1,6 +1,7 @@
 import { AuditAction, Prisma } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 import { DIALECT_SWITCH_MARKER, SQL_DIALECT } from "@/lib/sql-dialect";
+import { D1BatchError, runD1Batch, type D1DatabaseLike } from "@/lib/d1/batch";
 
 /**
  * เขียนหลายคำสั่งแบบอะตอมโดยไม่ใช้ interactive transaction (Phase 3)
@@ -85,10 +86,30 @@ function classify(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+/**
+ * binding ของ D1 จาก context ที่ OpenNext ใส่ไว้ต่อ request (ชื่อ binding "DB" ใน wrangler.jsonc)
+ * ไม่มี binding ตอน SQL_DIALECT=sqlite คือการตั้งค่าผิด โยนทันที ห้ามถอยไปใช้ Prisma $transaction
+ * ซึ่งบน D1 รันทีละคำสั่งโดยไม่ย้อน (ยืนยันด้วย scripts/d1/probe-storage.ts)
+ */
+function d1Binding(): D1DatabaseLike {
+  const context = (globalThis as Record<symbol, { env?: { DB?: D1DatabaseLike } } | undefined>)[Symbol.for("__cloudflare-context__")];
+  const db = context?.env?.DB;
+  if (!db) throw new Error("SQL_DIALECT=sqlite แต่ไม่พบ D1 binding ชื่อ DB ใน Cloudflare context");
+  return db;
+}
+
 /** รันทุกคำสั่งแบบอะตอม คืนผลของแต่ละคำสั่งตามลำดับ */
 export async function runBatch(statements: readonly BatchStatement[]): Promise<unknown[]> {
   if (statements.length === 0) return [];
   recordBatchStats(statements);
+  if (SQL_DIALECT === "sqlite") {
+    // D1 batch() เป็น transaction ของ SQLite ทั้งก้อน ข้อความ error ของ D1BatchError มีชื่อ constraint ให้ classify
+    try {
+      return await runD1Batch(d1Binding(), statements);
+    } catch (error) {
+      throw error instanceof D1BatchError ? classify(error) : error;
+    }
+  }
   try {
     return await prisma.$transaction(
       statements.map((statement) => (statement.kind === "query" ? prisma.$queryRaw(statement.sql) : prisma.$executeRaw(statement.sql))),
@@ -212,9 +233,15 @@ export function auditJson(value: unknown): string | null {
   });
 }
 
-/** คอลัมน์ JSON: Postgres ต้อง CAST เป็น JSONB ส่วน SQLite เก็บข้อความตรง ๆ (Phase 5) */
+/**
+ * คอลัมน์ JSON: Postgres ต้อง CAST เป็น JSONB ส่วน SQLite เก็บข้อความ JSON ตรง ๆ (แบบเดียวกับที่ Prisma เขียน)
+ *
+ * ห้ามใช้ CAST(... AS JSONB) บน SQLite: prepare ผ่านแต่ชื่อชนิด JSONB ได้ affinity เป็น NUMERIC
+ * ข้อความ JSON กลายเป็นเลข 0 ข้อมูล audit หายทั้งหมด (ยืนยันบน D1 ด้วย scripts/d1/probe-storage.ts)
+ */
 function jsonValue(text: string | null | Prisma.Sql): Prisma.Sql {
   if (text === null) return Prisma.sql`NULL`;
+  if (SQL_DIALECT === "sqlite") return Prisma.sql`${text}`;
   return Prisma.sql`CAST(${text} AS JSONB)`;
 }
 

@@ -1,5 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
+import { SQL_DIALECT } from "@/lib/sql-dialect";
 
 // เพิ่มเลขนี้ทุกครั้งที่ schema เปลี่ยน เพื่อให้ next dev ทิ้ง Prisma Client
 // ที่ cache ไว้จาก generated client รุ่นก่อนหน้า
@@ -277,6 +278,8 @@ function capturingClient<T extends object>(tx: T): T {
  * ทำให้ integration test ที่รันใน schema แยกไปอ่านฐาน development แทนโดยเงียบ ๆ
  */
 export function databaseSchema(): string {
+  // D1/SQLite: "main" คือชื่อฐานหลักของ SQLite "main"."bills" จึงใช้ได้ ตัวช่วย table() ทุกตัวไม่ต้องแก้
+  if (SQL_DIALECT === "sqlite") return "main";
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) return "public";
   return new URL(connectionString).searchParams.get("schema") ?? "public";
