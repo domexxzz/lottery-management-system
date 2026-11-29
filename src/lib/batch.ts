@@ -240,8 +240,8 @@ export type AuditRow = {
   action: AuditAction;
   entityType: string;
   entityId: string;
+  /** ค่า หรือข้อความ JSON ที่ประกอบใน SQL (jsonTextSql) ทั้ง before และ after */
   before?: unknown;
-  /** ค่า หรือข้อความ JSON ที่ประกอบใน SQL (jsonTextSql) */
   after?: unknown;
   reason?: string | undefined;
   requestId?: string | undefined;
@@ -259,7 +259,7 @@ export function auditStatement(input: AuditRow, at: Date): BatchStatement {
       ("id", "organizationId", "actorId", "action", "entityType", "entityId", "before", "after", "reason", "requestId", "ipAddress", "createdAt")
     VALUES (
       ${orderedId()}, ${input.organizationId}, ${input.actorId}, ${enumLiteral(AuditAction, input.action)},
-      ${input.entityType}, ${input.entityId}, ${jsonValue(auditJson(input.before))}, ${jsonValue(isJsonTextSql(input.after) ? input.after.jsonTextSql : auditJson(input.after))},
+      ${input.entityType}, ${input.entityId}, ${jsonValue(isJsonTextSql(input.before) ? input.before.jsonTextSql : auditJson(input.before))}, ${jsonValue(isJsonTextSql(input.after) ? input.after.jsonTextSql : auditJson(input.after))},
       ${input.reason ?? null}, ${input.requestId ?? null}, ${input.ipAddress ?? null}, ${at}
     )`);
 }

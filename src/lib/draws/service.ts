@@ -1,4 +1,17 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import {
+  auditStatement,
+  BatchGuardError,
+  execute,
+  guard,
+  guardClaimed,
+  jsonTextSql,
+  jsonEscape,
+  newToken,
+  runBatch,
+  table,
+  type BatchStatement,
+} from "@/lib/batch";
 import { prisma } from "@/lib/db";
 import { writeAudit } from "@/lib/audit";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -59,44 +72,36 @@ export async function createDraw(actor: Actor, input: DrawInput): Promise<{ draw
     throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
   }
 
-  const draw = await prisma.$transaction(async (tx) => {
-    const duplicateCount = await tx.draw.count({
-      where: { ...orgScope(actor), name },
-    });
-    const created = await tx.draw.create({
-      data: {
-        organizationId: actor.organizationId,
-        name,
-        lotteryType: "THAI_GOVERNMENT",
-        drawDate: nextOfficialDrawDate(input.drawDate),
-        opensAt,
-        cutoffAt,
-        status: "OPEN",
-      },
-      select: { id: true, name: true, opensAt: true, cutoffAt: true, status: true },
-    });
-
-    await writeAudit(tx, {
+  // จำนวนงวดชื่อซ้ำใช้บอกผู้ใช้และบันทึกใน audit เท่านั้น ไม่ได้ใช้ตัดสินอะไร
+  const duplicateCount = await prisma.draw.count({ where: { ...orgScope(actor), name } });
+  const now = new Date();
+  const drawId = newToken();
+  // batch เดียว (Phase 3): สร้างงวดพร้อม audit
+  await runBatch([
+    execute(Prisma.sql`
+      INSERT INTO ${table("draws")}
+        ("id", "organizationId", "name", "lotteryType", "drawDate", "opensAt", "cutoffAt", "status", "numberCap", "billSequence", "createdAt", "updatedAt")
+      VALUES (${drawId}, ${actor.organizationId}, ${name}, 'THAI_GOVERNMENT', ${nextOfficialDrawDate(input.drawDate)}, ${opensAt}, ${cutoffAt},
+              'OPEN', 200000, 0, ${now}, ${now})`),
+    auditStatement({
       organizationId: actor.organizationId,
       actorId: actor.userId,
       requestId: actor.requestId,
       ipAddress: actor.ipAddress,
       action: "CREATE",
       entityType: "Draw",
-      entityId: created.id,
+      entityId: drawId,
       after: {
-        name: created.name,
-        opensAt: created.opensAt.toISOString(),
-        cutoffAt: created.cutoffAt.toISOString(),
+        name,
+        opensAt: opensAt.toISOString(),
+        cutoffAt: cutoffAt.toISOString(),
         duplicate: duplicateCount > 0,
         duplicateSequence: duplicateCount + 1,
       },
-    });
+    }, now),
+  ]);
 
-    return { ...created, duplicateCount };
-  });
-
-  return { drawId: draw.id, duplicate: draw.duplicateCount > 0 };
+  return { drawId, duplicate: duplicateCount > 0 };
 }
 
 export type LockOutcome = {
@@ -127,12 +132,11 @@ type LockOptions = { actorId: string | null; reason: string; requestId?: string 
  * ไม่เดาตัวเลข เพราะคืนจำนวนบิลที่ล็อกผิดแย่กว่าคืน error
  */
 async function previousLockOrThrow(
-  tx: Prisma.TransactionClient,
   draw: { id: string; name: string; status: string },
 ): Promise<LockOutcome> {
   const notOpen = new ConflictError(`งวด "${draw.name}" ไม่ได้อยู่ในสถานะเปิดรับ`);
   if (draw.status === "OPEN") throw notOpen;
-  const audit = await tx.auditEvent.findFirst({
+  const audit = await prisma.auditEvent.findFirst({
     where: { entityType: "Draw", entityId: draw.id, action: "LOCK" },
     orderBy: { createdAt: "asc" },
     select: { after: true },
@@ -142,133 +146,131 @@ async function previousLockOrThrow(
   return { drawId: draw.id, drawName: draw.name, billsLocked: after.billsLocked, draftsCancelled: after.draftsCancelled };
 }
 
-async function lockDrawInTransaction(
-  tx: Prisma.TransactionClient,
-  drawId: string,
+const DRAFT_CANCEL_REASON = "บิลร่างค้างอยู่เมื่อถึงเวลาปิดรับ";
+
+/**
+ * คำสั่งปิดงวดหนึ่งงวด
+ *
+ * ปิดแถวงวดก่อนแตะบิล และเฉพาะเมื่อยังเปิดอยู่จริง ณ ตอนนี้ การยืนยันบิลแบบ batch แตะแถวงวดเป็นคำสั่ง
+ * แรก (ดู confirmStatements) สองฝั่งจึงต่อคิวกันที่แถวงวด: ปิดก่อนก็ทำให้การยืนยันเห็นงวดปิดแล้วและถูก
+ * ปฏิเสธ ยืนยันก่อนก็ทำให้คำสั่งล็อกบิลเห็นบิลนั้นแล้วล็อกตาม คำขอปิดพร้อมกันปิดได้ครั้งเดียว
+ *
+ * จำนวนบิลที่ล็อกและบิลร่างที่ยกเลิกใน audit นับใน SQL หลังคำสั่งเหล่านั้น งวดเพิ่งเปลี่ยนจาก OPEN
+ * จึงไม่มีบิล LOCKED มาก่อน บิลร่างที่ยกเลิกนับจากเหตุผลและเวลาของการปิดครั้งนี้
+ */
+function lockStatements(draw: { id: string; organizationId: string }, options: LockOptions, now: Date) {
+  const token = newToken();
+  const bills = table("bills");
+  const statements: BatchStatement[] = [
+    execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "status" = 'LOCKED', "lockedAt" = ${now}, "writeToken" = ${token}, "updatedAt" = ${now}
+       WHERE "id" = ${draw.id} AND "status" = 'OPEN'`),
+    guardClaimed("draws", draw.id, token),
+    execute(Prisma.sql`UPDATE ${bills} SET "status" = 'LOCKED', "updatedAt" = ${now} WHERE "drawId" = ${draw.id} AND "status" = 'CONFIRMED'`),
+    execute(Prisma.sql`
+      UPDATE ${bills} SET "status" = 'CANCELLED', "cancelledAt" = ${now}, "cancelReason" = ${DRAFT_CANCEL_REASON}, "updatedAt" = ${now}
+       WHERE "drawId" = ${draw.id} AND "status" = 'DRAFT'`),
+    auditStatement({
+      organizationId: draw.organizationId,
+      actorId: options.actorId,
+      requestId: options.requestId,
+      action: "LOCK",
+      entityType: "Draw",
+      entityId: draw.id,
+      before: { status: "OPEN" },
+      after: jsonTextSql([
+        `{"status":"LOCKED","billsLocked":`,
+        Prisma.sql`CAST((SELECT COUNT(*) FROM ${bills} WHERE "drawId" = ${draw.id} AND "status" = 'LOCKED') AS TEXT)`,
+        `,"draftsCancelled":`,
+        Prisma.sql`CAST((SELECT COUNT(*) FROM ${bills} WHERE "drawId" = ${draw.id} AND "status" = 'CANCELLED' AND "cancelledAt" = ${now} AND "cancelReason" = ${DRAFT_CANCEL_REASON}) AS TEXT)`,
+        "}",
+      ]),
+      reason: options.reason,
+    }, now),
+  ];
+  // ตำแหน่งของคำสั่งล็อกบิลและยกเลิกบิลร่างใน statements ใช้อ่านจำนวนแถวที่เปลี่ยนจากผลของ batch
+  return { statements, lockedIndex: 2, cancelledIndex: 3 };
+}
+
+/**
+ * ปิดงวดหลายงวด (งวดเดี่ยว หรือคู่งวดลาว) ใน batch เดียว ล้มงวดใดย้อนทั้งหมด
+ * คำขอที่แพ้การจอง (ปิดซ้ำพร้อมกัน) ได้ผลของการปิดครั้งแรกจาก audit เหมือนการปิดซ้ำตามลำดับ
+ */
+async function lockDraws(
+  draws: { id: string; name: string; organizationId: string }[],
   options: LockOptions,
-): Promise<LockOutcome> {
-  const draw = await tx.draw.findUnique({
-    where: { id: drawId },
-    select: { id: true, name: true, status: true, organizationId: true },
-  });
-
-  if (!draw) throw new NotFoundError("ไม่พบงวด");
-  if (draw.status !== "OPEN") return previousLockOrThrow(tx, draw);
-
+): Promise<LockOutcome[]> {
   const now = new Date();
-
-  /*
-   * ปิดงวดก่อนแตะบิล และเฉพาะเมื่อยังเปิดอยู่จริง ณ ตอนนี้
-   *
-   * การยืนยันบิลแบบ batch แตะแถวงวดเป็นคำสั่งแรก (ดู confirmStatements) ถ้าตรงนี้แก้แถว
-   * งวดก่อน สองฝั่งจะต่อคิวกันที่แถวงวด: ปิดงวดก่อนก็ทำให้การยืนยันเห็นงวดปิดแล้วและ
-   * ถูกปฏิเสธ ยืนยันก่อนก็ทำให้คำสั่งล็อกบิลด้านล่างเห็นบิลนั้นแล้วล็อกตาม ถ้าแก้บิลก่อน
-   * (ลำดับเดิม) บิลที่ยืนยันระหว่างนั้นจะค้างเป็น CONFIRMED ในงวดที่ปิดแล้ว
-   *
-   * และคำขอปิดพร้อมกัน (กดซ้ำ หรือกดเองพร้อมกับงานปิดอัตโนมัติ) ปิดได้ครั้งเดียว คำขอถัดไป
-   * รอที่แถวงวด แล้วเห็นว่าปิดแล้ว จึงคืนผลของครั้งแรก (hotfix 69bdb97)
-   */
-  const closed = await tx.draw.updateMany({
-    where: { id: draw.id, status: "OPEN" },
-    data: { status: "LOCKED", lockedAt: now },
-  });
-  if (closed.count === 0) {
-    const current = await tx.draw.findUniqueOrThrow({ where: { id: draw.id }, select: { id: true, name: true, status: true, organizationId: true } });
-    return previousLockOrThrow(tx, current);
+  const parts = draws.map((draw) => ({ draw, ...lockStatements(draw, options, now) }));
+  let results: unknown[];
+  try {
+    results = await runBatch(parts.flatMap((part) => part.statements));
+  } catch (error) {
+    if (!(error instanceof BatchGuardError)) throw error;
+    const current = await prisma.draw.findMany({ where: { id: { in: draws.map((draw) => draw.id) } }, select: { id: true, name: true, status: true } });
+    const outcomes: LockOutcome[] = [];
+    for (const draw of draws) outcomes.push(await previousLockOrThrow(current.find((row) => row.id === draw.id) ?? { ...draw, status: "OPEN" }));
+    return outcomes;
   }
-
-  const locked = await tx.bill.updateMany({
-    where: { drawId: draw.id, status: "CONFIRMED" },
-    data: { status: "LOCKED" },
+  let offset = 0;
+  return parts.map((part) => {
+    const outcome = {
+      drawId: part.draw.id,
+      drawName: part.draw.name,
+      billsLocked: Number(results[offset + part.lockedIndex] ?? 0),
+      draftsCancelled: Number(results[offset + part.cancelledIndex] ?? 0),
+    };
+    offset += part.statements.length;
+    return outcome;
   });
-
-  const cancelled = await tx.bill.updateMany({
-    where: { drawId: draw.id, status: "DRAFT" },
-    data: {
-      status: "CANCELLED",
-      cancelledAt: now,
-      cancelReason: "บิลร่างค้างอยู่เมื่อถึงเวลาปิดรับ",
-    },
-  });
-
-  await writeAudit(tx, {
-    organizationId: draw.organizationId,
-    actorId: options.actorId,
-    requestId: options.requestId,
-    action: "LOCK",
-    entityType: "Draw",
-    entityId: draw.id,
-    before: { status: "OPEN" },
-    after: {
-      status: "LOCKED",
-      billsLocked: locked.count,
-      draftsCancelled: cancelled.count,
-    },
-    reason: options.reason,
-  });
-
-  return {
-    drawId: draw.id,
-    drawName: draw.name,
-    billsLocked: locked.count,
-    draftsCancelled: cancelled.count,
-  };
 }
 
 export async function lockDraw(drawId: string, options: LockOptions): Promise<LockOutcome> {
-  return prisma.$transaction((tx) => lockDrawInTransaction(tx, drawId, options));
+  const draw = await prisma.draw.findUnique({
+    where: { id: drawId },
+    select: { id: true, name: true, status: true, organizationId: true },
+  });
+  if (!draw) throw new NotFoundError("ไม่พบงวด");
+  if (draw.status !== "OPEN") return previousLockOrThrow(draw);
+  const [outcome] = await lockDraws([draw], options);
+  return outcome!;
 }
 
-/** ปิดงวดที่เลือกและงวดลาวคู่กันใน transaction เดียว */
+/** ปิดงวดที่เลือกและงวดลาวคู่กันใน batch เดียว */
 async function lockDrawFamily(drawId: string, options: LockOptions): Promise<LockOutcome> {
-  return prisma.$transaction(async (tx) => {
-    const selected = await tx.draw.findUnique({
-      where: { id: drawId },
-      select: {
-        id: true,
-        name: true,
-        status: true,
-        organizationId: true,
-        lotteryType: true,
-        laoFamilyId: true,
-      },
-    });
-    if (!selected) throw new NotFoundError("ไม่พบงวด");
-
-    const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET")
-      && selected.laoFamilyId;
-    const familyOf = (status?: "OPEN") => paired
-      ? tx.draw.findMany({
-        where: {
-          organizationId: selected.organizationId,
-          laoFamilyId: selected.laoFamilyId,
-          lotteryType: { in: ["LAO", "LAO_SET"] },
-          ...(status ? { status } : {}),
-        },
-        orderBy: [{ lotteryType: "asc" }, { createdAt: "asc" }],
-        select: { id: true, name: true, status: true },
-      })
-      : Promise.resolve([selected]);
-    const combine = (outcomes: LockOutcome[]): LockOutcome => ({
-      drawId: selected.id,
-      drawName: outcomes.map((outcome) => outcome.drawName).join(" + "),
-      billsLocked: outcomes.reduce((sum, outcome) => sum + outcome.billsLocked, 0),
-      draftsCancelled: outcomes.reduce((sum, outcome) => sum + outcome.draftsCancelled, 0),
-    });
-
-    // ปิดซ้ำ: คืนผลของการปิดครั้งแรกของทั้งคู่งวด แทนการตอบว่าไม่ได้อยู่ในสถานะเปิดรับ
-    if (selected.status !== "OPEN") {
-      const previous: LockOutcome[] = [];
-      for (const member of await familyOf()) previous.push(await previousLockOrThrow(tx, member));
-      return combine(previous);
-    }
-
-    const outcomes: LockOutcome[] = [];
-    for (const member of await familyOf("OPEN")) {
-      outcomes.push(await lockDrawInTransaction(tx, member.id, options));
-    }
-    return combine(outcomes);
+  const selected = await prisma.draw.findUnique({
+    where: { id: drawId },
+    select: { id: true, name: true, status: true, organizationId: true, lotteryType: true, laoFamilyId: true },
   });
+  if (!selected) throw new NotFoundError("ไม่พบงวด");
+
+  const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET") && selected.laoFamilyId;
+  const familyOf = (status?: "OPEN") => paired
+    ? prisma.draw.findMany({
+      where: {
+        organizationId: selected.organizationId,
+        laoFamilyId: selected.laoFamilyId,
+        lotteryType: { in: ["LAO", "LAO_SET"] },
+        ...(status ? { status } : {}),
+      },
+      orderBy: [{ lotteryType: "asc" }, { createdAt: "asc" }],
+      select: { id: true, name: true, status: true, organizationId: true },
+    })
+    : Promise.resolve([selected]);
+  const combine = (outcomes: LockOutcome[]): LockOutcome => ({
+    drawId: selected.id,
+    drawName: outcomes.map((outcome) => outcome.drawName).join(" + "),
+    billsLocked: outcomes.reduce((sum, outcome) => sum + outcome.billsLocked, 0),
+    draftsCancelled: outcomes.reduce((sum, outcome) => sum + outcome.draftsCancelled, 0),
+  });
+
+  // ปิดซ้ำ: คืนผลของการปิดครั้งแรกของทั้งคู่งวด แทนการตอบว่าไม่ได้อยู่ในสถานะเปิดรับ
+  if (selected.status !== "OPEN") {
+    const previous: LockOutcome[] = [];
+    for (const member of await familyOf()) previous.push(await previousLockOrThrow(member));
+    return combine(previous);
+  }
+  return combine(await lockDraws(await familyOf("OPEN"), options));
 }
 
 /** ปิดงวดด้วยมือ ใช้เมื่อต้องปิดก่อนเวลาหรือเมื่อ job ไม่ทำงาน */
@@ -310,53 +312,60 @@ export async function reopenDrawManually(
   if (!cutoffAt) throw new ValidationError("เวลาปิดรับใหม่ไม่ถูกต้อง");
   if (cutoffAt.getTime() <= Date.now()) throw new ValidationError("เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน");
 
-  return prisma.$transaction(async (tx) => {
-    const selected = await tx.draw.findFirst({
-      where: { id: drawId, ...orgScope(actor) },
-      select: { id: true, laoFamilyId: true, lotteryType: true },
-    });
-    if (!selected) throw new NotFoundError("ไม่พบงวด");
+  const selected = await prisma.draw.findFirst({
+    where: { id: drawId, ...orgScope(actor) },
+    select: { id: true, laoFamilyId: true, lotteryType: true },
+  });
+  if (!selected) throw new NotFoundError("ไม่พบงวด");
 
-    const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET")
-      && selected.laoFamilyId !== null;
-    const members = await tx.draw.findMany({
-      where: paired
-        ? { organizationId: actor.organizationId, laoFamilyId: selected.laoFamilyId!, lotteryType: { in: ["LAO", "LAO_SET"] } }
-        : { id: selected.id, organizationId: actor.organizationId },
-      orderBy: [{ lotteryType: "asc" }, { createdAt: "asc" }],
-      select: {
-        id: true,
-        name: true,
-        status: true,
-        cutoffAt: true,
-        officialNumber: true,
-        _count: { select: { results: true, settlements: true } },
-      },
-    });
-    if (members.length === 0) throw new NotFoundError("ไม่พบงวด");
+  const paired = (selected.lotteryType === "LAO" || selected.lotteryType === "LAO_SET")
+    && selected.laoFamilyId !== null;
+  const members = await prisma.draw.findMany({
+    where: paired
+      ? { organizationId: actor.organizationId, laoFamilyId: selected.laoFamilyId!, lotteryType: { in: ["LAO", "LAO_SET"] } }
+      : { id: selected.id, organizationId: actor.organizationId },
+    orderBy: [{ lotteryType: "asc" }, { createdAt: "asc" }],
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      cutoffAt: true,
+      officialNumber: true,
+      _count: { select: { results: true, settlements: true } },
+    },
+  });
+  if (members.length === 0) throw new NotFoundError("ไม่พบงวด");
 
-    const blocked = members.find((draw) => (
-      draw.status !== "LOCKED"
-      || draw.officialNumber !== null
-      || draw._count.results > 0
-      || draw._count.settlements > 0
-    ));
-    if (blocked) {
-      throw new ConflictError(`งวด "${blocked.name}" เปิดรับอีกครั้งไม่ได้ เพราะมีผลรางวัล/ยอดคำนวณแล้ว หรือไม่ได้อยู่ในสถานะปิดรับ`);
-    }
+  const blocked = members.find((draw) => (
+    draw.status !== "LOCKED"
+    || draw.officialNumber !== null
+    || draw._count.results > 0
+    || draw._count.settlements > 0
+  ));
+  const blockedError = (name: string) => new ConflictError(`งวด "${name}" เปิดรับอีกครั้งไม่ได้ เพราะมีผลรางวัล/ยอดคำนวณแล้ว หรือไม่ได้อยู่ในสถานะปิดรับ`);
+  if (blocked) throw blockedError(blocked.name);
 
-    let billsUnlocked = 0;
-    for (const draw of members) {
-      const bills = await tx.bill.updateMany({
-        where: { drawId: draw.id, status: "LOCKED" },
-        data: { status: "CONFIRMED" },
-      });
-      billsUnlocked += bills.count;
-      await tx.draw.update({
-        where: { id: draw.id },
-        data: { status: "OPEN", cutoffAt, lockedAt: null, closedAt: null },
-      });
-      await writeAudit(tx, {
+  /*
+   * batch เดียว (Phase 3): จองทุกงวดในคู่ด้วยเงื่อนไขเดียวกับที่ตรวจด้านบน ตรวจใน SQL ณ ตอนเขียน
+   * ถ้ามีการกรอกผลพร้อมกัน การจองไม่สำเร็จ ไม่มีงวดที่เปิดรับใหม่ทั้งที่มีผลรางวัลแล้ว
+   */
+  const now = new Date();
+  const statements: BatchStatement[] = [];
+  const unlockIndexes: number[] = [];
+  for (const draw of members) {
+    const token = newToken();
+    statements.push(
+      execute(Prisma.sql`
+        UPDATE ${table("draws")} SET "status" = 'OPEN', "cutoffAt" = ${cutoffAt}, "lockedAt" = NULL, "closedAt" = NULL, "writeToken" = ${token}, "updatedAt" = ${now}
+         WHERE "id" = ${draw.id} AND "status" = 'LOCKED' AND "officialNumber" IS NULL
+           AND NOT EXISTS (SELECT 1 FROM ${table("results")} r WHERE r."drawId" = ${draw.id})
+           AND NOT EXISTS (SELECT 1 FROM ${table("settlements")} st WHERE st."drawId" = ${draw.id})`),
+      guardClaimed("draws", draw.id, token),
+    );
+    unlockIndexes.push(statements.length);
+    statements.push(
+      execute(Prisma.sql`UPDATE ${table("bills")} SET "status" = 'CONFIRMED', "updatedAt" = ${now} WHERE "drawId" = ${draw.id} AND "status" = 'LOCKED'`),
+      auditStatement({
         organizationId: actor.organizationId,
         actorId: actor.userId,
         requestId: actor.requestId,
@@ -365,19 +374,31 @@ export async function reopenDrawManually(
         entityType: "Draw",
         entityId: draw.id,
         before: { status: draw.status, cutoffAt: draw.cutoffAt.toISOString() },
-        after: { status: "OPEN", cutoffAt: cutoffAt.toISOString(), billsUnlocked: bills.count },
+        // งวดเพิ่งเปลี่ยนจาก LOCKED บิล CONFIRMED ทั้งหมดในงวดจึงเป็นบิลที่เพิ่งปลดล็อก
+        after: jsonTextSql([
+          `{"status":"OPEN","cutoffAt":"${jsonEscape(cutoffAt.toISOString())}","billsUnlocked":`,
+          Prisma.sql`CAST((SELECT COUNT(*) FROM ${table("bills")} WHERE "drawId" = ${draw.id} AND "status" = 'CONFIRMED') AS TEXT)`,
+          "}",
+        ]),
         reason: "ผู้ดูแลเปิดรับงวดอีกครั้งก่อนกรอกผล",
-      });
-    }
+      }, now),
+    );
+  }
 
-    return {
-      drawId: selected.id,
-      drawName: members.map((draw) => draw.name).join(" + "),
-      drawsReopened: members.length,
-      billsUnlocked,
-      cutoffAt,
-    };
-  });
+  let results: unknown[];
+  try {
+    results = await runBatch(statements);
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw blockedError(members.map((draw) => draw.name).join(" + "));
+    throw error;
+  }
+  return {
+    drawId: selected.id,
+    drawName: members.map((draw) => draw.name).join(" + "),
+    drawsReopened: members.length,
+    billsUnlocked: unlockIndexes.reduce((sum, index) => sum + Number(results[index] ?? 0), 0),
+    cutoffAt,
+  };
 }
 
 export type DeleteDrawOutcome = {
@@ -479,54 +500,45 @@ export async function deleteDrawPermanently(
   return outcome.result;
 }
 
-function deleteDrawInTransaction(actor: Actor, drawId: string) {
-  return prisma.$transaction(async (tx) => {
-    const draw = await tx.draw.findFirst({
-      where: { id: drawId, ...orgScope(actor) },
-      select: {
-        id: true,
-        name: true,
-        status: true,
-        laoFamilyId: true,
-        opensAt: true,
-        cutoffAt: true,
-        bills: {
-          select: {
-            id: true,
-            attachments: { select: { id: true, storageKey: true } },
-            payment: { select: { id: true } },
-            _count: { select: { items: true } },
-          },
-        },
-        _count: { select: { results: true, settlements: true, restrictedNumbers: true, capOverrides: true } },
-      },
-    });
-    if (!draw) throw new NotFoundError("ไม่พบงวด");
+/**
+ * ลบงวดและข้อมูลลูกทั้งหมดใน batch เดียว (Phase 3)
+ *
+ * audit อยู่เป็นคำสั่งแรกหลังจองงวด และนับจำนวนที่จะลบใน SQL ณ ตอนนั้น จำนวนจึงตรงกับที่ลบจริงใน batch
+ * เดียวกัน (เดิมนับจากการอ่านก่อนลบ บิลที่สร้างระหว่างนั้นจะไม่ถูกนับ) ลูกทุกตารางลบด้วย drawId ไม่ใช่
+ * รายการ id ที่อ่านมา จึงไม่มีแถวที่เพิ่มขึ้นระหว่างนั้นค้างจนลบงวดไม่ได้
+ */
+async function deleteDrawInTransaction(actor: Actor, drawId: string) {
+  const draw = await prisma.draw.findFirst({
+    where: { id: drawId, ...orgScope(actor) },
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      writeToken: true,
+      laoFamilyId: true,
+      opensAt: true,
+      cutoffAt: true,
+      bills: { select: { attachments: { select: { storageKey: true } } } },
+    },
+  });
+  if (!draw) throw new NotFoundError("ไม่พบงวด");
 
-    const storageKeys = draw.bills.flatMap((bill) => bill.attachments.map((item) => item.storageKey));
-    const billIds = draw.bills.map((bill) => bill.id);
-    const attachmentsDeleted = storageKeys.length;
-    const billItemsDeleted = draw.bills.reduce((sum, bill) => sum + bill._count.items, 0);
-    const paymentsDeleted = draw.bills.reduce((sum, bill) => sum + (bill.payment ? 1 : 0), 0);
-
-    const settlements = await tx.settlement.deleteMany({ where: { drawId: draw.id } });
-    const results = await tx.result.deleteMany({ where: { drawId: draw.id } });
-    await tx.restrictedNumber.deleteMany({ where: { drawId: draw.id } });
-    await tx.numberCapOverride.deleteMany({ where: { drawId: draw.id } });
-    await tx.billAttachment.deleteMany({ where: { billId: { in: billIds } } });
-    await tx.billPayment.deleteMany({ where: { billId: { in: billIds } } });
-    await tx.billItem.deleteMany({ where: { billId: { in: billIds } } });
-    await tx.bill.deleteMany({ where: { id: { in: billIds } } });
-    await tx.draw.delete({ where: { id: draw.id } });
-    if (draw.laoFamilyId) {
-      // ถ้าลบเพียงฝั่งเดียว อีกฝั่งต้องกลับเป็นงวดเดี่ยว ไม่แสดงหรือทำงานเหมือนยังมีคู่
-      await tx.draw.updateMany({
-        where: { organizationId: actor.organizationId, laoFamilyId: draw.laoFamilyId },
-        data: { laoFamilyId: null },
-      });
-    }
-
-    await writeAudit(tx, {
+  const storageKeys = draw.bills.flatMap((bill) => bill.attachments.map((item) => item.storageKey));
+  const now = new Date();
+  const billsOfDraw = Prisma.sql`SELECT b."id" FROM ${table("bills")} b WHERE b."drawId" = ${draw.id}`;
+  const count = (sql: Prisma.Sql) => Prisma.sql`CAST((${sql}) AS TEXT)`;
+  /*
+   * จองแถวงวดด้วย UPDATE (ไม่ใช่แค่ตรวจว่ามีอยู่) เพราะ UPDATE ล็อกแถว คำขอลบพร้อมกันคำขอถัดไปจะรอ
+   * แล้วพบว่างวดถูกลบไปแล้ว การจองไม่สำเร็จและ batch ย้อน guard ที่อ่านอย่างเดียวไม่ล็อก คำขอพร้อมกัน
+   * จึงผ่านได้ทุกคำขอและเขียน audit การลบซ้ำ
+   */
+  const token = newToken();
+  const statements: BatchStatement[] = [
+    execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "writeToken" = ${token}
+       WHERE "id" = ${draw.id} AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}`),
+    guardClaimed("draws", draw.id, token),
+    auditStatement({
       organizationId: actor.organizationId,
       actorId: actor.userId,
       requestId: actor.requestId,
@@ -534,38 +546,57 @@ function deleteDrawInTransaction(actor: Actor, drawId: string) {
       action: "DELETE",
       entityType: "Draw",
       entityId: draw.id,
-      before: {
-        name: draw.name,
-        status: draw.status,
-        laoFamilyId: draw.laoFamilyId,
-        opensAt: draw.opensAt.toISOString(),
-        cutoffAt: draw.cutoffAt.toISOString(),
-        bills: billIds.length,
-        billItems: billItemsDeleted,
-        attachments: attachmentsDeleted,
-        payments: paymentsDeleted,
-        results: draw._count.results,
-        settlements: draw._count.settlements,
-        restrictedNumbers: draw._count.restrictedNumbers,
-        capOverrides: draw._count.capOverrides,
-      },
+      before: jsonTextSql([
+        `{"name":${JSON.stringify(draw.name)},"status":${JSON.stringify(draw.status)},"laoFamilyId":${JSON.stringify(draw.laoFamilyId)},`
+          + `"opensAt":${JSON.stringify(draw.opensAt.toISOString())},"cutoffAt":${JSON.stringify(draw.cutoffAt.toISOString())},"bills":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("bills")} WHERE "drawId" = ${draw.id}`),
+        `,"billItems":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("bill_items")} WHERE "billId" IN (${billsOfDraw})`),
+        `,"attachments":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("bill_attachments")} WHERE "billId" IN (${billsOfDraw})`),
+        `,"payments":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("bill_payments")} WHERE "billId" IN (${billsOfDraw})`),
+        `,"results":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("results")} WHERE "drawId" = ${draw.id}`),
+        `,"settlements":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("settlements")} WHERE "drawId" = ${draw.id}`),
+        `,"restrictedNumbers":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("restricted_numbers")} WHERE "drawId" = ${draw.id}`),
+        `,"capOverrides":`,
+        count(Prisma.sql`SELECT COUNT(*) FROM ${table("number_cap_overrides")} WHERE "drawId" = ${draw.id}`),
+        "}",
+      ]),
       reason: "Owner ลบงวดและข้อมูลที่ผูกกับงวดถาวร",
-    });
-
-    return {
-      storageKeys,
-      result: {
-        drawId: draw.id,
-        drawName: draw.name,
-        billsDeleted: billIds.length,
-        billItemsDeleted,
-        attachmentsDeleted,
-        paymentsDeleted,
-        resultsDeleted: results.count,
-        settlementsDeleted: settlements.count,
-      },
-    };
-  });
+    }, now),
+    execute(Prisma.sql`DELETE FROM ${table("settlements")} WHERE "drawId" = ${draw.id}`),
+    execute(Prisma.sql`DELETE FROM ${table("results")} WHERE "drawId" = ${draw.id}`),
+    execute(Prisma.sql`DELETE FROM ${table("restricted_numbers")} WHERE "drawId" = ${draw.id}`),
+    execute(Prisma.sql`DELETE FROM ${table("number_cap_overrides")} WHERE "drawId" = ${draw.id}`),
+    execute(Prisma.sql`DELETE FROM ${table("bill_attachments")} WHERE "billId" IN (${billsOfDraw})`),
+    execute(Prisma.sql`DELETE FROM ${table("bill_payments")} WHERE "billId" IN (${billsOfDraw})`),
+    execute(Prisma.sql`DELETE FROM ${table("bill_items")} WHERE "billId" IN (${billsOfDraw})`),
+    execute(Prisma.sql`DELETE FROM ${table("bills")} WHERE "drawId" = ${draw.id}`),
+    execute(Prisma.sql`DELETE FROM ${table("draws")} WHERE "id" = ${draw.id}`),
+    // ถ้าลบเพียงฝั่งเดียว อีกฝั่งต้องกลับเป็นงวดเดี่ยว ไม่แสดงหรือทำงานเหมือนยังมีคู่
+    ...(draw.laoFamilyId ? [execute(Prisma.sql`
+      UPDATE ${table("draws")} SET "laoFamilyId" = NULL, "updatedAt" = ${now}
+       WHERE "organizationId" = ${actor.organizationId} AND "laoFamilyId" = ${draw.laoFamilyId}`)] : []),
+  ];
+  const results = await runBatch(statements);
+  const deleted = (index: number) => Number(results[index] ?? 0);
+  return {
+    storageKeys,
+    result: {
+      drawId: draw.id,
+      drawName: draw.name,
+      billsDeleted: deleted(10),
+      billItemsDeleted: deleted(9),
+      attachmentsDeleted: deleted(7),
+      paymentsDeleted: deleted(8),
+      resultsDeleted: deleted(4),
+      settlementsDeleted: deleted(3),
+    },
+  };
 }
 
 /**
