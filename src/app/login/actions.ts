@@ -8,6 +8,7 @@ import { login } from "@/lib/auth/login";
 import { SESSION_COOKIE_NAME, sessionCookieOptions } from "@/lib/auth/session";
 import { REQUEST_ID_HEADER } from "@/lib/requestId";
 import { logger } from "@/lib/logger";
+import { isReadOnlyMaintenance, MaintenanceError } from "@/lib/maintenance";
 
 const LoginInput = z.object({
   login: z.string().trim().min(1, "กรุณากรอกชื่อผู้ใช้").max(64),
@@ -38,6 +39,9 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "ข้อมูลไม่ถูกต้อง" };
   }
+
+  // ปิดปรับปรุงระหว่างย้ายข้อมูล: เข้าระบบต้องสร้าง session (เขียน) จึงเข้าใหม่ไม่ได้ ผู้ที่เข้าอยู่แล้วยังดูข้อมูลได้
+  if (isReadOnlyMaintenance()) return { error: new MaintenanceError().message };
 
   const organizationId = await resolveOrganizationId();
   if (!organizationId) {

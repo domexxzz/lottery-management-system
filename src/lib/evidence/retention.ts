@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { assertWritable, isReadOnlyMaintenance } from "@/lib/maintenance";
 import { rawRows } from "@/lib/raw-rows";
 import { prisma } from "@/lib/db";
 import { auditStatement, BatchGuardError, chunked, execute, guard, runBatch, table } from "@/lib/batch";
@@ -175,6 +176,8 @@ export async function purgeExpiredEvidence(
   now: Date = new Date(),
   options: { maxRows?: number; storage?: PrivateObjectStorage } = {},
 ): Promise<{ deleted: number }> {
+  // ตรวจก่อนแตะ storage: ปิดปรับปรุงแล้วลบไฟล์ได้แต่ลบแถวไม่ได้ จะเหลือแถวที่ชี้ไฟล์ที่หายไป (ดู maintenance.ts)
+  assertWritable();
   const storage = options.storage ?? getStorageProvider();
   const maxRows = options.maxRows ?? Number.POSITIVE_INFINITY;
   const cutoff = evidenceCutoff(now);
@@ -198,6 +201,8 @@ let lastOpportunisticRun = 0;
  * กันไว้กรณียังไม่ได้ตั้ง job ตามเวลา ถ้าพังก็แค่บันทึก log ไม่ทำให้หน้าเปิดไม่ได้
  */
 export async function purgeExpiredEvidenceSoon(): Promise<void> {
+  // ปิดปรับปรุง: ไม่ลบอะไร (ไม่นับเป็นรอบที่ทำแล้ว เปิดระบบแล้วรอบถัดไปลบตามปกติ)
+  if (isReadOnlyMaintenance()) return;
   if (Date.now() - lastOpportunisticRun < 60 * 60_000) return;
   lastOpportunisticRun = Date.now();
   try {

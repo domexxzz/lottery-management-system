@@ -1,6 +1,7 @@
 import { AuditAction, Prisma } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 import { DIALECT_SWITCH_MARKER, SQL_DIALECT } from "@/lib/sql-dialect";
+import { assertWritable } from "@/lib/maintenance";
 import { D1BatchError, runD1Batch, type D1DatabaseLike } from "@/lib/d1/batch";
 
 /**
@@ -101,6 +102,8 @@ function d1Binding(): D1DatabaseLike {
 /** รันทุกคำสั่งแบบอะตอม คืนผลของแต่ละคำสั่งตามลำดับ */
 export async function runBatch(statements: readonly BatchStatement[]): Promise<unknown[]> {
   if (statements.length === 0) return [];
+  // โหมดปิดปรับปรุงระหว่างย้ายข้อมูล: ไม่เขียนอะไรเลย (ดู maintenance.ts)
+  assertWritable();
   recordBatchStats(statements);
   if (SQL_DIALECT === "sqlite") {
     // D1 batch() เป็น transaction ของ SQLite ทั้งก้อน ข้อความ error ของ D1BatchError มีชื่อ constraint ให้ classify

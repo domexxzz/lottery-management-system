@@ -2,6 +2,7 @@ import { PrismaD1 } from "@prisma/adapter-d1";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { SQL_DIALECT } from "@/lib/sql-dialect";
+import { isReadOnlyMaintenance, MaintenanceError, PRISMA_CLIENT_WRITE_METHODS, PRISMA_WRITE_METHODS } from "@/lib/maintenance";
 
 // เพิ่มเลขนี้ทุกครั้งที่ schema เปลี่ยน เพื่อให้ next dev ทิ้ง Prisma Client
 // ที่ cache ไว้จาก generated client รุ่นก่อนหน้า
@@ -283,6 +284,16 @@ function recordSql(method: string, args: unknown[]): void {
   }
 }
 
+/** model ของ Prisma (prisma.bill ฯลฯ) ที่อ่านได้อย่างเดียว เมธอดเขียนคืน MaintenanceError */
+function readOnlyDelegate(delegate: object): object {
+  return new Proxy(delegate, {
+    get(target, method, receiver) {
+      if (typeof method === "string" && PRISMA_WRITE_METHODS.has(method)) return () => Promise.reject(new MaintenanceError());
+      return Reflect.get(target, method, receiver) as unknown;
+    },
+  });
+}
+
 /**
  * เลื่อนการสร้าง client ไปจนถึงตอน query แรก ตอนนั้น OpenNext ได้ใส่
  * Hyperdrive binding ลงใน request context แล้ว การสร้าง client ตอน import
@@ -292,6 +303,11 @@ export const prisma = new Proxy({} as PrismaClient, {
   get(_target, property) {
     const client = currentClient();
     const value = Reflect.get(client, property, client) as unknown;
+    if (isReadOnlyMaintenance() && typeof property === "string") {
+      // โหมดปิดปรับปรุง: บล็อกการเขียนที่ชั้นนี้ ทุกเส้นทางที่เขียนผ่าน Prisma จึงหยุดหมด (ดู maintenance.ts)
+      if (PRISMA_CLIENT_WRITE_METHODS.has(property)) return () => Promise.reject(new MaintenanceError());
+      if (value !== null && typeof value === "object" && !property.startsWith("$")) return readOnlyDelegate(value);
+    }
     if (typeof value !== "function") return value;
     const method = value.bind(client) as (...args: unknown[]) => unknown;
     if (!process.env.CAPTURE_SQL_PATH || typeof property !== "string") return method;

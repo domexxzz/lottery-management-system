@@ -64,3 +64,13 @@ if (storageHost !== "localhost" && storageHost !== "127.0.0.1" && storageHost !=
     `integration test ต้องใช้ที่เก็บไฟล์ในเครื่องเท่านั้น แต่ STORAGE_ENDPOINT ชี้ไป ${storageHost}`,
   );
 }
+
+/**
+ * ห้าม integration test ใดถึงบอท Telegram จริง
+ *
+ * .env ของเครื่องพัฒนามี token และ chat id จริง เทสที่เรียกงานแจ้งเตือนโดยอ้อม (cutoff, job route) จะส่งข้อความ
+ * เข้ากลุ่มจริงและอ่านคิวการกดปุ่มของบอทจริง (การกดของผู้ใช้จริงหายได้) เทสที่ทดสอบ Telegram ตั้งค่าปลอมและ stub fetch เอง
+ */
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith("TELEGRAM_")) delete process.env[key];
+}

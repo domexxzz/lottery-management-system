@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { isReadOnlyMaintenance } from "@/lib/maintenance";
 import { NextResponse, type NextRequest } from "next/server";
 import { lockDueDraws } from "@/lib/draws/service";
 
@@ -33,6 +34,9 @@ export async function POST(request: NextRequest) {
   if (!tokenMatches(provided, expected)) {
     return NextResponse.json({ error: "ไม่ได้รับอนุญาต" }, { status: 401 });
   }
+
+  // ปิดปรับปรุงระหว่างย้ายข้อมูล: ไม่ปิดงวด งานรอบถัดไปหลังเปิดระบบจะปิดงวดที่ถึงเวลาให้เอง
+  if (isReadOnlyMaintenance()) return NextResponse.json({ error: "ระบบปิดปรับปรุง" }, { status: 503 });
 
   const result = await lockDueDraws();
 

@@ -1,0 +1,9 @@
+# ตัวแปรของ wrangler dev / opennextjs-cloudflare preview ในเครื่อง
+#
+# ทำไมต้องมีไฟล์นี้: ถ้าไม่มี .dev.vars wrangler อ่าน .env แทน ซึ่งมี secret จริง (Telegram bot token, storage key)
+# worker ในเครื่องจะส่งข้อความเข้ากลุ่ม Telegram จริงและอ่านคิวปุ่มของบอทจริง (เคยเกิดตอนทดสอบ cron: ส่งสรุปรายวัน
+# ที่เป็นข้อมูลทดสอบเข้ากลุ่มจริงหนึ่งครั้ง 2026-11-30) คัดลอกเป็น .dev.vars ก่อนรัน preview/dev ของ worker
+#
+# ห้ามใส่ token จริงของ Telegram ที่นี่ ถ้าต้องทดสอบ Telegram ให้ใช้บอทแยกสำหรับทดสอบ
+CUTOFF_JOB_TOKEN=local-cron-test
+NOTIFY_JOB_TOKEN=local-notify-test

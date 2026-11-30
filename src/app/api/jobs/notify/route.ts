@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { runDailySummary } from "@/lib/notify/daily-summary";
 import { runEvidenceAlerts } from "@/lib/notify/evidence-alerts";
 import { runPromotionExpiryAlerts } from "@/lib/notify/promotion-expiry";
+import { isReadOnlyMaintenance } from "@/lib/maintenance";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,9 @@ export async function POST(request: NextRequest) {
   if (!tokenMatches(provided, expected)) {
     return NextResponse.json({ error: "ไม่ได้รับอนุญาต" }, { status: 401 });
   }
+
+  // ปิดปรับปรุง: งานแจ้งเตือนบันทึก audit กันส่งซ้ำ บันทึกไม่ได้ = ส่งซ้ำทุกรอบ จึงไม่ส่งเลยจนกว่าจะเปิดระบบ
+  if (isReadOnlyMaintenance()) return NextResponse.json({ error: "ระบบปิดปรับปรุง" }, { status: 503 });
 
   /*
    * ทำทุกงานแจ้งเตือนในการเรียกครั้งเดียว

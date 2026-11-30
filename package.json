@@ -33,6 +33,8 @@
     "d1:schema": "tsx scripts/d1/build-schema.ts && prisma generate --schema prisma/d1/schema.prisma --generator d1local",
     "test:d1": "vitest run --config vitest.d1.config.mts",
     "d1:measure": "tsx scripts/d1/measure-limits.ts",
+    "d1:cutover": "tsx scripts/d1/cutover.ts",
+    "d1:go-live": "tsx scripts/d1/go-live.ts",
     "d1:probe": "tsx scripts/d1/probe-storage.ts",
     "benchmark:seed": "tsx scripts/benchmark-seed.ts",
     "benchmark:queries": "tsx scripts/benchmark-queries.ts",

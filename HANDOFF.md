@@ -28,7 +28,7 @@
 
 ## 1. สถานะปัจจุบัน (2026-11-30)
 
-**สาขา:** `phase-2c-satang` (ยังไม่ push ยังไม่ merge เข้า main ยังไม่ deploy)
+**สาขา:** `phase-2c-satang` (push ขึ้น origin แล้ว 2026-11-30 · ยังไม่ merge เข้า main · ยังไม่สลับ production ไป D1)
 hotfix ที่ต้องขึ้น production ก่อนอยู่ที่สาขา `hotfix/production-money-fixes` (push แล้ว เจ้าของเปิด PR เอง ดู Phase 4)
 
 ```
@@ -49,10 +49,10 @@ e286675  feat: Phase 3 หวยลาว ประเภทรางวัล �
 | `npx tsc --noEmit` | 0 error |
 | `npx eslint .` | 0 error · 0 warning |
 | unit (`npm test`) | 601/601 ผ่าน |
-| integration บน Postgres (`npm run test:integration`) | **569 ผ่าน + 1 ข้ามเฉพาะ D1 · ไม่เหลือ test.fails** |
-| integration บน D1 (`npm run test:d1`) | **525 ผ่าน + 2 ข้ามพร้อมเหตุผล** (ชุดเดียวกับ Postgres ตัด 4 ไฟล์ที่ตัวเทสใช้ SQL ของ Postgres) |
-| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 0 ประโยคที่ SQLite ไม่รับ** (359 รับ · 3 ใช้ตัวช่วยที่สลับตาม dialect ตรวจแยก) · SQL ของเทส 43 แยกรายงาน |
-| D1 จริง (`npm run d1:probe`) | 24/24 (Miniflare ในเครื่อง ดู Phase 5) · `npm run d1:measure` งวดขนาดจริงอยู่ในขีดจำกัดทุกข้อ |
+| integration บน Postgres (`npm run test:integration`) | **579 ผ่าน + 1 ข้ามเฉพาะ D1** |
+| integration บน D1 (`npm run test:d1`) | **535 ผ่าน + 2 ข้ามพร้อมเหตุผล** (ชุดเดียวกับ Postgres ตัด 4 ไฟล์ที่ใช้ Postgres โดยตรง เหตุผลใน `vitest.d1.config.mts`) |
+| SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 0 ประโยคที่ SQLite ไม่รับ** (401 ไม่ซ้ำ · 362 รับ · 36 SQL ของเทสเอง · 3 ใช้ตัวช่วยที่สลับตาม dialect) |
+| D1 จริง (`npm run d1:probe`) | 24/24 (Miniflare) · `npm run d1:measure` งวดขนาดจริงอยู่ในขีดจำกัด · ซ้อม go-live ครบทุกขั้น · bundle 14,882 KiB (ขีดจำกัด 64 MiB) |
 
 **Phase ที่เสร็จ:** 1, 2a, 2b, 2c, 2d, 3 (ไม่เหลือ `prisma.$transaction` ในโค้ดแอป), 4 (เขียนและรันครบ ยกเว้น parity กับ production)
 **Phase 5:** ส่วนที่ทำในเครื่องได้เสร็จ (adapter, schema/migration ของ D1, ตรวจรูปแบบการเก็บบน D1 จริง, runBatch ไป D1,
@@ -413,23 +413,42 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
     เข้าระบบ ภาพรวมผู้บริหาร (ยอดตรงที่คำนวณมือ) รายงาน วิเคราะห์ ประวัติบิล (รวมค้นชื่อไทยยาว) จัดการงวด
     สร้างงวดผ่านหน้าเว็บ (server action → runBatch → D1 batch พร้อม audit) ผ่านทั้งหมด
 
-**ยังไม่ทำ (ต้องมี resource จริงหรือการอนุมัติ)**
+14. **ย้ายข้อมูลและสลับระบบในคำสั่งเดียว** `npm run d1:go-live` — วิธีใช้และผลซ้อมอยู่ใน [scripts/d1/CUTOVER.md](scripts/d1/CUTOVER.md)
+    build → หน้าปิดปรับปรุงทับ lottery789 → `npm run d1:cutover` (verify:satang · dump · migrate บนสำเนาในเครื่อง · เงินทุกค่า ·
+    จำนวนแถวทุกตาราง · ยอดต่อเลข · parity) → deploy env `d1-production` → health · ขั้นไหนล้มย้อน lottery789 กลับ version เดิม
+    ซ้อมครบทุกขั้นด้วย `GO_LIVE_DRY_RUN=1` กับฐานจำลอง production (schema ของ main ข้อมูลจากโค้ดของ main) ผ่าน
+    และยอดบนหน้าเว็บของแอปบน D1 ตรงกับที่โค้ดของ production คำนวณทุกสตางค์
+15. **โหมดปิดปรับปรุงอ่านอย่างเดียว** `MAINTENANCE_READ_ONLY=1` (`src/lib/maintenance.ts`) ปิดการเขียนทุกทางที่ชั้นฐานข้อมูล
+    (Prisma ทุกเมธอดเขียน, `$executeRaw`, `runBatch`) ลบหลักฐานตามอายุไม่แตะ storage แถบสถานะขึ้น "ปิดปรับปรุง" เข้าระบบใหม่ไม่ได้
+    (สำหรับปิดเขียนบน D1 ในอนาคต ตอนย้ายครั้งแรกใช้หน้าปิดปรับปรุงแยกเพราะ production ยังเป็นโค้ดของ main)
+16. **`verify:satang` ใช้กับ production ได้จริงแล้ว** เดิมอ่านผ่าน Prisma client ของสาขานี้ (เงินเป็น BigInt) อ่าน numeric ของ production
+    ไม่ได้ และรายการคอลัมน์ที่ตรวจว่างเปล่า (รายงาน "ทั้ง 0 คอลัมน์ผ่าน") — เจอตอนซ้อม เขียนใหม่ให้อ่านด้วย pg ตรงแบบอ่านอย่างเดียว
+    ตรวจครบ 31 คอลัมน์ และปฏิเสธฐานที่ไม่ใช่ schema เดิมแทนการบอกว่าผ่าน
+17. **งานตามเวลาไม่พึ่ง Render** จุดเข้า worker `cloudflare/worker.ts` (env `d1-production`) มี Cron Trigger ทุกนาที เรียก
+    `/api/jobs/cutoff` (ปิดงวดที่ถึงเวลา) `/api/jobs/telegram-inbox` (อ่านการกดปุ่มบอทรอบเดียว ไม่ค้างสาย — route ใหม่) และ
+    `/api/jobs/notify` ผ่าน `fetch` ของแอปเอง ด้วย token เดิม แทน `lottery-cutoff` และ `lottery-notify` บน Render
+    ทุก route: ไม่ตั้ง token = 503 · token ผิด = 401 · ปิดปรับปรุง = 503 ไม่แตะข้อมูล (`jobs-routes.integration.test.ts` ทั้งสองฐาน)
+    การยืนยันบิลตรวจ cutoffAt ใน SQL อยู่แล้ว cron ล่าช้าไม่ทำให้รับบิลหลังปิด
+18. **backup ของ production เก็บถาวร** `d1:cutover` เก็บ dump ต้นทางที่ `~/lottery-backups/<เวลา>/` (นอก repo) พร้อม SHA-256
+    bookmark ของ D1 Time Travel ก่อนคัดลอก · export ของ D1 หลังคัดลอก · `manifest.json` จำนวนแถวทุกตาราง วิธีกู้คืนใน CUTOVER.md
+19. **go-live ตั้ง token ของ cron เอง** (ค่าสุ่ม ไม่พิมพ์) · ตรวจหน้า login redirect และ static หลัง deploy · รายงานชื่อ secret ที่ขาด ·
+    บังคับ `RENDER_JOBS_STOPPED=1` (งานบน Render ต้องหยุดก่อน ไม่งั้นตัวเฝ้า Telegram แย่งการกดปุ่มไปลงฐานเก่า)
+20. **ขนาด worker ผ่าน** 14,882 KiB ไม่บีบอัด (ขีดจำกัด 64 MiB ทุกแผนตั้งแต่ ก.ย. 2569 เลิกนับ gzip แล้ว)
+21. **Render เป็น legacy** `render.yaml` `docs/DEPLOY_RENDER.md` `RENDER_DATABASE_URL` ใน `.env.example` ติดป้าย legacy ไม่ลบ
+    (ยังเป็นระบบที่รันอยู่จนกว่าจะสลับ) · โค้ดแอปไม่อ้าง Render เลย · CI ไม่ deploy ไป Render
 
-- remote mode ของ verify-parity / copy-to-d1 ทดสอบไม่ได้จากเครื่องนี้ (ต้อง `wrangler login` ด้วยบัญชีเจ้าของ)
-- ขีดจำกัดที่วัดได้มาจาก D1 ของ Miniflare (workerd ตัวเดียวกับ production) ควรรัน `npm run d1:probe` ซ้ำกับ D1 จริงหลังสร้าง binding
-- **ก่อนคัดลอกข้อมูลจริง:** `number_usage_within_cap` บน Postgres เป็น NOT VALID (แถวเก่าอาจเกินเพดาน) แต่ D1 ตรวจทุกแถวที่ใส่
-  แถวที่เกินจะทำให้คัดลอกล้ม (ล้มดัง ไม่เพี้ยนเงียบ) ตรวจก่อนด้วย `SELECT COUNT(*) FROM number_usage WHERE "capStake" IS NOT NULL AND "usedStake" > "capStake"`
+**ยังไม่ทำ — รอเจ้าของระบบ (ผมทำแทนไม่ได้)**
+
+- **รันจริง** `npm run d1:go-live` ต้องใช้ External Database URL ของ Render (เครื่องนี้ไม่มี รหัสอยู่ใน Hyperdrive บน Cloudflare เท่านั้น)
+  และเลือกช่วงเวลาปิดปรับปรุงที่ไม่มีคนใช้ ทั้งสองอย่างเป็นการตัดสินใจของเจ้าของ
+- remote mode ของ verify-parity / copy-to-d1 ทดสอบจากเครื่องนี้ไม่ได้จนกว่าจะรันจริง (go-live ตรวจ parity กับ D1 จริงให้ในขั้นที่ 3)
+- **หยุด `lottery-notify` และ `lottery-cutoff` บน Render** ก่อนรัน go-live (ตรวจจากเครื่องนี้ไม่ได้ว่ายังมีอยู่ไหม —
+  `lottery-web.onrender.com` ตอบ 404 แล้ว)
+- **secret บน worker lottery789 ว่างทั้งหมด** (ตรวจ 2026-11-30 ระบบที่ใช้งานอยู่ก็ไม่มี) Telegram ที่เก็บหลักฐาน (R2 bucket + R2 API token)
+  และ Typhoon ยังไม่ทำงานบน Cloudflare · ตารางค่าที่ต้องตั้งอยู่ใน CUTOVER.md หัวข้อ secret
+- **ตรวจหลังขึ้นด้วยบัญชีจริง** (login ทุกบทบาท ยอดภาพรวม บิลเก่า Settlement audit) รายการอยู่ใน CUTOVER.md
 - `equalsText` บน D1 เทียบชื่อลูกค้าแบบตรงตัวพิมพ์สำหรับอักษรละติน (Prisma บน SQLite ไม่รองรับ mode) ภาษาไทยไม่ต่าง
 - คำค้นที่ยาวเกิน 50 ไบต์บน D1 ถูกตัด ผลค้นหาครอบคลุมเสมอแต่อาจมีแถวเกินมา
-
-**ลำดับขึ้นจริง**
-
-1. เจ้าของยืนยัน D1 (`c09be0d4-...` ผูกไว้ใน env `d1` แล้ว) สร้าง R2 KV ถ้าจะใช้
-2. `npx wrangler d1 migrations apply DB --env d1 --remote` (เจ้าของรัน ต้อง login) แล้ว `npm run d1:probe` เทียบกับ D1 จริงถ้าต้องการ
-3. `npm run verify:satang` และตรวจ `number_usage` เกินเพดาน กับ production (อ่านอย่างเดียว) ต้องผ่านก่อน
-4. ปิดรับการเขียนบน Render → `scripts/d1/copy-to-d1.ts` (remote ต้องอนุมัติ) → `verify-parity` กับ `PARITY_TARGET_D1=remote` ต้องผ่านทุกแถวทุกยอดรวม
-5. `npm run cf:build:d1` → `npx opennextjs-cloudflare deploy --env d1` (worker แยก ไม่ทับของเดิม) → smoke test → สลับโดเมน
-   ตรวจ backup/recovery · **ห้ามปิดหรือลบ Render PostgreSQL**
 
 **ของที่ต้องให้เจ้าของระบบทำเอง (ผมทำแทนไม่ได้):** สร้าง resource ใน Cloudflare dashboard ·
 กรอก credential/secret · ยืนยันตัวตน · ทดสอบอัปโหลดหลักฐานบนเครื่องจริง (เฉพาะ Safari/iPhone
@@ -442,8 +461,9 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 - **หมุน credential ที่เคยวางในแชท** — Supabase storage secret, `TYPHOON_API_KEY`,
   `TELEGRAM_BOT_TOKEN` ถูกวางเป็นข้อความธรรมดาในการสนทนา ควรถือว่ารั่วแล้วและหมุนทิ้ง
 - **ทดสอบอัปโหลดหลักฐานบน production** โดยเฉพาะ Safari/iPhone (ย่อรูปในเบราว์เซอร์ + ลบ EXIF ที่เซิร์ฟเวอร์)
-- **`npm run verify:satang` กับข้อมูล production** — ยังไม่ได้รัน เป็นเงื่อนไขก่อนย้ายข้อมูลจริง
-- **สาขา `phase-2c-satang` ยังไม่ push** — origin/main อยู่ที่ `6ea4db9` (บรรพบุรุษของสาขานี้) main ในเครื่องอยู่ที่ `51f98fb`
+- **`npm run verify:satang` กับข้อมูล production** — ยังไม่ได้รัน go-live รันให้ในขั้นแรก (ต้องมี URL ของ Render)
+- **เหตุการณ์ 2026-11-30:** ตอนทดสอบ cron ในเครื่อง wrangler อ่าน `.env` (token Telegram จริง) ส่งสรุปรายวันจากข้อมูลจำลองเข้ากลุ่มจริง
+  1 ข้อความ · getUpdates ถูกเรียก 1 ครั้งได้ 0 รายการ (ไม่มีการกดของใครหาย) · แก้แล้ว: `.dev.vars` + `.dev.vars.example` และเทสลบ `TELEGRAM_*`
 
 ---
 
@@ -453,8 +473,9 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 |---|---|
 | Worker | `lottery789` → https://lottery789.aundev169.workers.dev |
 | Hyperdrive | `6243fd332df54545bac458f6cd513788` (ต่อ Render PostgreSQL) |
-| D1 | `c09be0d4-fcda-4154-90da-f5ca552332c9` (ยังไม่ใช้ ยังไม่มี binding ใน `wrangler.jsonc`) |
-| deploy | `npm run cf:deploy` |
+| D1 | `c09be0d4-fcda-4154-90da-f5ca552332c9` (binding `DB` ใน env `d1` และ `d1-production` ของ `wrangler.jsonc` ยังว่าง จนกว่าจะรัน go-live) |
+| deploy | ตอนนี้ `npm run cf:deploy` (Postgres ผ่าน Hyperdrive) · หลังสลับ `npm run cf:build:d1` แล้ว `npx opennextjs-cloudflare deploy --env d1-production` |
+| version ที่ใช้งานอยู่ | `f4c7bbf3-b29e-4017-a279-3fee92731eed` (ตรวจ 2026-11-30 · binding ASSETS + HYPERDRIVE · ไม่มี secret) |
 
 **บน Workers ต้องสร้าง Prisma client ใหม่ทุก request** — Workers ผูก socket ไว้กับ request ที่เปิดมัน
 ถ้า request ถัดไปหยิบ socket เดิมจาก pool runtime จะโยน

@@ -32,3 +32,7 @@ next-env.d.ts
 *.dump
 *.sql.gz
 render-*.dump
+# ค่า local ของ wrangler dev/preview (ใช้แทน .env เพื่อไม่ให้ worker ในเครื่องได้ secret จริง เช่น Telegram)
+.dev.vars
+.dev.vars.*
+!.dev.vars.example

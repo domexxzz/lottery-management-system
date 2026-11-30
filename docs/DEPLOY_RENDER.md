@@ -1,5 +1,10 @@
 # Deploy ขึ้น Render
 
+> **⚠ LEGACY:** ระบบกำลังย้ายไป Cloudflare (Workers + D1) ขั้นตอนอยู่ที่
+> [`scripts/d1/CUTOVER.md`](../scripts/d1/CUTOVER.md) หลังสลับแล้ว เอกสารนี้ใช้เป็นประวัติเท่านั้น
+> งานตามเวลา (cutoff, notify) ย้ายไปเป็น Cron Trigger ของ worker แล้ว ห้ามรันซ้อนกับของ Render
+> ฐานบน Render เก็บไว้เป็น backup ห้ามลบจนกว่าเจ้าของยืนยันว่าระบบบน Cloudflare ใช้ได้สมบูรณ์
+
 Blueprint อยู่ที่ [`render.yaml`](../render.yaml) ที่ราก repo
 เอกสารนี้บอกว่าใครต้องทำอะไร และอะไรที่ยังไม่มีทางทำแทนกันได้
 

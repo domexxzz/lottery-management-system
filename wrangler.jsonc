@@ -29,6 +29,26 @@
    * database_id คือ D1 ที่เจ้าของสร้างไว้ (HANDOFF ข้อ 6) ใช้จริงเมื่อ deploy หรือรันคำสั่งด้วย --remote เท่านั้น
    */
   "env": {
+    /*
+     * สลับ worker ที่ใช้งานจริง (lottery789) ไปใช้ D1 — ใช้ตอนย้ายจริงเท่านั้น (scripts/d1/CUTOVER.md)
+     * ชื่อเดียวกับ worker เดิม secrets เดิมของ worker ยังอยู่ · ย้อนกลับ: npx wrangler rollback --name lottery789
+     * ไม่มี HYPERDRIVE: หลังสลับ worker นี้ไม่ต่อ Render อีก (ฐานบน Render ยังอยู่ครบ ห้ามลบ)
+     */
+    "d1-production": {
+      "name": "lottery789",
+      // จุดเข้าที่เพิ่มงานตามเวลา (cloudflare/worker.ts) แทน cron และ worker บน Render
+      "main": "cloudflare/worker.ts",
+      "triggers": { "crons": ["* * * * *"] },
+      // APP_BASE_URL: ลิงก์ในข้อความ Telegram (ไม่ตั้ง = ชี้ localhost) · เปลี่ยนเมื่อผูกโดเมนของตัวเอง
+      "vars": { "SQL_DIALECT": "sqlite", "APP_BASE_URL": "https://lottery789.aundev169.workers.dev" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_id": "c09be0d4-fcda-4154-90da-f5ca552332c9",
+          "migrations_dir": "prisma/d1/migrations"
+        }
+      ]
+    },
     "d1": {
       "name": "lottery789-d1",
       "vars": { "SQL_DIALECT": "sqlite" },

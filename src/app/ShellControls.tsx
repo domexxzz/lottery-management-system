@@ -83,6 +83,7 @@ export function MobileNavigation({ role }: { role: Role }) {
 const STATUS_LABELS = {
   checking: "กำลังตรวจสถานะ",
   ready: "ระบบพร้อมใช้งาน",
+  maintenance: "ปิดปรับปรุง · ดูได้อย่างเดียว",
   unavailable: "ตรวจสอบสถานะไม่ได้",
   degraded: "ระบบขัดข้องบางส่วน",
   offline: "ไม่มีอินเทอร์เน็ต",
@@ -104,15 +105,15 @@ async function probeHealth(signal: AbortSignal): Promise<HealthStatus> {
   const forward = () => local.abort();
   signal.addEventListener("abort", forward, { once: true });
   let response: Response;
-  let result: { status?: string } | null;
+  let result: { status?: string; maintenance?: boolean } | null;
   try {
     response = await fetch("/api/health", { cache: "no-store", signal: local.signal });
-    result = await response.json().catch(() => null) as { status?: string } | null;
+    result = await response.json().catch(() => null) as { status?: string; maintenance?: boolean } | null;
   } finally {
     window.clearTimeout(timer);
     signal.removeEventListener("abort", forward);
   }
-  if (response.ok && result?.status === "ok") return "ready";
+  if (response.ok && result?.status === "ok") return result.maintenance ? "maintenance" : "ready";
   // 503 + degraded = เว็บตอบได้แต่ฐานข้อมูลล่ม ต่างจากติดต่อเว็บไม่ได้เลย
   if (result?.status === "degraded") return "degraded";
   throw new Error(`health ${response.status}`);

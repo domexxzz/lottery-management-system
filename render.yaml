@@ -1,3 +1,12 @@
+# ⚠ LEGACY — ระบบเดิมก่อนย้ายไป Cloudflare (ดู scripts/d1/CUTOVER.md)
+#   หลังสลับ lottery789 ไปใช้ D1 แล้ว ไม่มีบริการใดในไฟล์นี้ถูกใช้อีก:
+#     lottery-web      → Worker lottery789 บน Cloudflare (main: cloudflare/worker.ts)
+#     lottery-cutoff   → Cron Trigger ของ worker เรียก /api/jobs/cutoff ทุกนาที
+#     lottery-notify   → Cron Trigger เดียวกันเรียก /api/jobs/telegram-inbox และ /api/jobs/notify
+#     lottery-postgres → D1 (lottery789) · ฐานบน Render เก็บไว้เป็น backup ห้ามลบจนกว่าเจ้าของยืนยัน
+#   ต้องหยุด lottery-cutoff และ lottery-notify บน Render ก่อนสลับ (go-live บังคับ RENDER_JOBS_STOPPED=1)
+#   ไม่ลบไฟล์นี้ตอนนี้: ยังเป็นเอกสารของระบบที่รันอยู่จนกว่าจะสลับเสร็จ
+#
 # Blueprint สำหรับ Render — ดูขั้นตอนใช้งานที่ docs/DEPLOY_RENDER.md
 #
 # ทำไมไม่ใช้ Dockerfile ที่มีอยู่

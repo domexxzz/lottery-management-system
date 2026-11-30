@@ -1,0 +1,8 @@
+{
+  // หน้าปิดปรับปรุงระหว่างย้ายข้อมูล (ดู worker.js) ชื่อเดียวกับ worker ที่ใช้งานจริงเพื่อรับคำขอทั้งหมดแทนชั่วคราว
+  // ไม่มี binding ใด ๆ ไม่แตะฐานข้อมูล · ทดสอบในเครื่อง: npx wrangler dev --config scripts/d1/maintenance/wrangler.jsonc
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "lottery789",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-29"
+}

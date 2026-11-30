@@ -290,6 +290,8 @@ body { background: var(--premium-bg); color: var(--premium-text); }
   box-shadow: 0 0 0 4px rgb(119 140 161 / 13%);
 }
 .system-state[data-status="degraded"] .online-dot { background: #c27913; }
+/* ปิดปรับปรุงระหว่างย้ายข้อมูล: สีเตือนเดียวกับ degraded ผู้ใช้ต้องเห็นก่อนกดบันทึก */
+.system-state[data-status="maintenance"] .online-dot { background: #c27913; box-shadow: 0 0 0 4px rgb(194 121 19 / 18%); }
 .account-menu { position: relative; min-width: 0; }
 .account-menu summary,
 .shell-icon-button {
