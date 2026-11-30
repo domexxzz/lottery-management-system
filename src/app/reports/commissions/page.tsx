@@ -95,7 +95,10 @@ export default async function CommissionPayoutPage({ searchParams }: {
           <td data-label="จ่ายรางวัล" className="num">{MONEY.format(row.payout)}</td>
           <td data-label="คอมหวยไทย" className="num">{MONEY.format(row.thaiCommission)}</td>
           <td data-label="คอมหวยลาวและชุด" className="num">{MONEY.format(row.laoCommission)}</td>
-          <td data-label="อัตราที่ใช้" className="num"><CommissionRateNote baseRates={row.baseRates} promotionRates={row.promotionRates} promotionDraws={row.promotionDrawCount} fallbackRate={row.thaiRate} /></td>
+          <td data-label="อัตราที่ใช้" className="num"><div className="commission-rate-types">
+            <span><b>ไทย</b><CommissionRateNote baseRates={row.thaiBaseRates} promotionRates={row.thaiPromotionRates} promotionDraws={row.thaiPromotionDrawCount} fallbackRate={row.thaiRate} /></span>
+            <span><b>ลาว</b><CommissionRateNote baseRates={row.laoBaseRates} promotionRates={row.laoPromotionRates} promotionDraws={row.laoPromotionDrawCount} fallbackRate={row.laoRate} /></span>
+          </div></td>
           <td data-label="ต้องจ่ายรวม" className="num commission-payable"><strong>{MONEY.format(row.commission)}</strong><small>บาท</small></td>
           <td data-label="สุทธิธุรกิจ" className={`num ${row.net < 0 ? "is-loss" : "is-profit"}`}>{row.net < 0 ? "−" : "+"}{MONEY.format(Math.abs(row.net))}</td>
           <td data-label={report.checklistEnabled ? "เช็กการจ่าย" : "สถานะ"}>{report.checklistEnabled && report.period.value

@@ -9,3 +9,4 @@
 
 /* บอกว่ายอดนี้มีงวดที่คิดด้วยเรตโปรโมชั่นปนอยู่ ไม่ใช่เรตปกติทุกงวด */
 .commission-promotion-note{display:block;margin-top:.1rem;color:#12724f;font-size:.6rem;font-weight:700}
+.commission-rate-types{display:grid;gap:.16rem;justify-items:end}.commission-rate-types>span{display:flex;align-items:center;justify-content:flex-end;gap:.25rem}.commission-rate-types>span>b{min-width:1.65rem;color:#315268;font-size:.55rem}.commission-rate-types .commission-rate-note{display:inline-flex;align-items:center;gap:.16rem;color:#526b79;font-size:.58rem}.commission-rate-types .commission-rate-promotion{margin-left:0}

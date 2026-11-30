@@ -73,17 +73,41 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
      * คนจ่ายอธิบายให้ Agent ไม่ได้ว่าทำไมเดือนนี้ได้ไม่เท่าเดือนก่อน
      */
     prisma.settlement.groupBy({
-      by: ["agentId", "commissionRateSnapshot", "commissionPromotionApplied"],
+      by: ["agentId", "drawId", "commissionRateSnapshot", "commissionPromotionApplied"],
       where: baseWhere,
       _count: { _all: true },
     }),
   ]);
 
   const promotionByAgent = new Map(promotionDraws.map((row) => [row.agentId, row._count._all]));
-  const ratesByAgent = new Map<string, { baseRates: Set<number>; promotionRates: Set<number> }>();
+  const thaiDrawIdSet = new Set(thaiDrawIds);
+  const ratesByAgent = new Map<string, {
+    baseRates: Set<number>;
+    promotionRates: Set<number>;
+    thaiBaseRates: Set<number>;
+    thaiPromotionRates: Set<number>;
+    laoBaseRates: Set<number>;
+    laoPromotionRates: Set<number>;
+    thaiPromotionDraws: number;
+    laoPromotionDraws: number;
+  }>();
   for (const row of rateGroups) {
-    const entry = ratesByAgent.get(row.agentId) ?? { baseRates: new Set<number>(), promotionRates: new Set<number>() };
-    (row.commissionPromotionApplied ? entry.promotionRates : entry.baseRates).add(rateDecimal(row.commissionRateSnapshot).toNumber());
+    const entry = ratesByAgent.get(row.agentId) ?? {
+      baseRates: new Set<number>(), promotionRates: new Set<number>(),
+      thaiBaseRates: new Set<number>(), thaiPromotionRates: new Set<number>(),
+      laoBaseRates: new Set<number>(), laoPromotionRates: new Set<number>(),
+      thaiPromotionDraws: 0, laoPromotionDraws: 0,
+    };
+    const rate = rateDecimal(row.commissionRateSnapshot).toNumber();
+    (row.commissionPromotionApplied ? entry.promotionRates : entry.baseRates).add(rate);
+    const isThai = thaiDrawIdSet.has(row.drawId);
+    if (isThai) {
+      (row.commissionPromotionApplied ? entry.thaiPromotionRates : entry.thaiBaseRates).add(rate);
+      if (row.commissionPromotionApplied) entry.thaiPromotionDraws += row._count._all;
+    } else {
+      (row.commissionPromotionApplied ? entry.laoPromotionRates : entry.laoBaseRates).add(rate);
+      if (row.commissionPromotionApplied) entry.laoPromotionDraws += row._count._all;
+    }
     ratesByAgent.set(row.agentId, entry);
   }
   const sortedRates = (values: Set<number> | undefined) => [...(values ?? [])].sort((a, b) => a - b);
@@ -120,6 +144,12 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
       promotionDrawCount: promotionByAgent.get(row.agentId) ?? 0,
       baseRates: sortedRates(ratesByAgent.get(row.agentId)?.baseRates),
       promotionRates: sortedRates(ratesByAgent.get(row.agentId)?.promotionRates),
+      thaiBaseRates: sortedRates(ratesByAgent.get(row.agentId)?.thaiBaseRates),
+      thaiPromotionRates: sortedRates(ratesByAgent.get(row.agentId)?.thaiPromotionRates),
+      thaiPromotionDrawCount: ratesByAgent.get(row.agentId)?.thaiPromotionDraws ?? 0,
+      laoBaseRates: sortedRates(ratesByAgent.get(row.agentId)?.laoBaseRates),
+      laoPromotionRates: sortedRates(ratesByAgent.get(row.agentId)?.laoPromotionRates),
+      laoPromotionDrawCount: ratesByAgent.get(row.agentId)?.laoPromotionDraws ?? 0,
       gross: number(moneyDecimal(row._sum.gross)),
       payout: number(moneyDecimal(row._sum.payout)),
       thaiCommission: thaiByAgent.get(row.agentId) ?? 0,
