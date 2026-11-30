@@ -12,6 +12,15 @@
   "observability": {
     "enabled": true
   },
+  /*
+   * เก็บตัวแปรที่ตั้งใน Dashboard ไว้ตอน deploy (ค่าเริ่มต้นของ wrangler คือลบทิ้งทุกตัวแล้วตั้งเฉพาะที่อยู่ในไฟล์นี้)
+   * ค่า storage/Typhoon/token ตั้งไว้ใน Dashboard ของ lottery789 ไม่มีบรรทัดนี้ deploy ครั้งถัดไปจะลบหมด
+   * top-level เท่านั้น มีผลทุก env · secret ไม่ถูกลบไม่ว่าตั้งค่านี้หรือไม่
+   */
+  "keep_vars": true,
+  // STORAGE_PROVIDER ไม่มีความลับ ใส่ในไฟล์กันลืม ไม่มีค่านี้ getStorageConfig() โยน หน้าบิลและการยืนยันบิลใช้ไม่ได้
+  // vars ไม่สืบทอดไป env ต้องใส่ซ้ำในแต่ละ env
+  "vars": { "STORAGE_PROVIDER": "s3" },
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
@@ -40,7 +49,7 @@
       "main": "cloudflare/worker.ts",
       "triggers": { "crons": ["* * * * *"] },
       // APP_BASE_URL: ลิงก์ในข้อความ Telegram (ไม่ตั้ง = ชี้ localhost) · เปลี่ยนเมื่อผูกโดเมนของตัวเอง
-      "vars": { "SQL_DIALECT": "sqlite", "APP_BASE_URL": "https://lottery789.aundev169.workers.dev" },
+      "vars": { "SQL_DIALECT": "sqlite", "STORAGE_PROVIDER": "s3", "APP_BASE_URL": "https://lottery789.aundev169.workers.dev" },
       "d1_databases": [
         {
           "binding": "DB",
@@ -51,7 +60,7 @@
     },
     "d1": {
       "name": "lottery789-d1",
-      "vars": { "SQL_DIALECT": "sqlite" },
+      "vars": { "SQL_DIALECT": "sqlite", "STORAGE_PROVIDER": "s3" },
       "d1_databases": [
         {
           "binding": "DB",

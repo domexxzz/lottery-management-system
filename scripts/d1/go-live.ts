@@ -54,9 +54,27 @@ function rollback(version: string) {
 }
 
 /** ตั้ง token ของงานตามเวลาบน worker ถ้ายังไม่มี (ค่าสุ่ม ไม่พิมพ์ออกจอ) ไม่มี token = cron ไม่ทำงาน */
+/**
+ * ชื่อตัวแปรทั้งหมดของ version ที่ใช้งานอยู่ (secret และตัวแปรข้อความที่ตั้งใน Dashboard) ไม่อ่านค่า
+ * secret list เห็นแค่ secret ถ้าค่าถูกตั้งเป็นตัวแปรข้อความ แล้ว secret put ชื่อเดียวกันจะชนกับ binding เดิมและล้ม
+ */
+function bindingNames(): { all: Set<string>; plainText: Set<string> } {
+  const status = run("อ่าน binding ของ lottery789 (ชื่อเท่านั้น)", "npx", ["wrangler", "deployments", "status", "--name", WORKER, "--json"], {}, true);
+  const live = (JSON.parse(status.slice(status.indexOf("{"))) as { versions?: { version_id: string; percentage: number }[] })
+    .versions?.find((version) => version.percentage === 100)?.version_id;
+  if (!live) throw new Error("อ่าน version ที่ใช้งานอยู่ไม่ได้");
+  const view = spawnSync("npx", ["wrangler", "versions", "view", live, "--name", WORKER, "--json"], { stdio: ["ignore", "pipe", "inherit"], shell: process.platform === "win32", env: { ...process.env, CI: "1" }, encoding: "utf8" });
+  if (view.status !== 0) throw new Error("อ่าน binding ไม่ได้");
+  const json = JSON.parse(view.stdout.slice(view.stdout.indexOf("{"))) as { resources?: { bindings?: { type: string; name: string }[] } };
+  const bindings = json.resources?.bindings ?? [];
+  return {
+    all: new Set(bindings.filter((binding) => binding.type === "secret_text" || binding.type === "plain_text").map((binding) => binding.name)),
+    plainText: new Set(bindings.filter((binding) => binding.type === "plain_text").map((binding) => binding.name)),
+  };
+}
+
 function ensureJobTokens() {
-  const out = run("ตรวจ secret ของ lottery789 (ชื่อเท่านั้น)", "npx", ["wrangler", "secret", "list", "--name", WORKER, "--format", "json"], {}, true);
-  const names = new Set((JSON.parse(out.slice(out.indexOf("["))) as { name: string }[]).map((secret) => secret.name));
+  const { all: names, plainText } = bindingNames();
   for (const name of ["CUTOFF_JOB_TOKEN", "NOTIFY_JOB_TOKEN"]) {
     if (names.has(name)) { console.log(`  ${name}: มีแล้ว`); continue; }
     const result = spawnSync("npx", ["wrangler", "secret", "put", name, "--name", WORKER], {
@@ -75,6 +93,8 @@ function ensureJobTokens() {
     const missing = keys.filter((key) => !names.has(key));
     console.log(missing.length === 0 ? `  ${feature}: ครบ` : `  ⚠ ${feature}: ยังไม่ได้ตั้ง ${missing.join(", ")} (เจ้าของตั้งด้วย npx wrangler secret put <ชื่อ> --name ${WORKER})`);
   }
+  const exposed = ["STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY", "TYPHOON_API_KEY", "TELEGRAM_BOT_TOKEN", "CUTOFF_JOB_TOKEN", "NOTIFY_JOB_TOKEN"].filter((key) => plainText.has(key));
+  if (exposed.length > 0) console.log(`  ⚠ ตั้งเป็นตัวแปรข้อความ (เห็นค่าใน Dashboard/API) ควรเปลี่ยนเป็น Secret: ${exposed.join(", ")}`);
 }
 
 /** หน้าเว็บที่ไม่ต้อง login ตอบถูก: login 200 · หน้าแรก redirect ไป login · ไฟล์ static ของ Next 200 */

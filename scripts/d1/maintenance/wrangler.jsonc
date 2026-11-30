@@ -4,5 +4,7 @@
   "$schema": "../../../node_modules/wrangler/config-schema.json",
   "name": "lottery789",
   "main": "worker.js",
-  "compatibility_date": "2026-11-29"
+  "compatibility_date": "2026-11-29",
+  // ต้องมี: ไม่มี = deploy หน้านี้ลบตัวแปรที่ตั้งใน Dashboard ของ lottery789 ทั้งหมด แล้ว deploy แอปบน D1 ต่อจากนี้ก็ไม่ได้ค่ากลับมา
+  "keep_vars": true
 }
