@@ -10,10 +10,12 @@ import { prisma } from "@/lib/db";
 import { BET_STATUS_LABEL, betStatusOf } from "@/lib/bills/betting";
 import { customerProfileKey } from "@/lib/customers/profile-key";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
-import { AgentProfileFilter } from "./AgentProfileFilter";
+import { DashboardFilters } from "@/app/DashboardFilters";
+import { dashboardDrawLabel, drawMatchesDashboardCategory, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
+import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import { drawCommission, settlementFactsOf, summarizeCommissionRates, type DrawCommission } from "@/lib/agents/commission-basis";
 import { CommissionRateNote } from "@/components/CommissionRateNote";
-import { drawDay } from "@/lib/draws/range";
+import { drawDay, inRange, parseDay } from "@/lib/draws/range";
 import "./profile.css";
 import { moneyDecimal, rateDecimal } from "@/lib/money";
 
@@ -30,7 +32,7 @@ export default async function AgentProfilePage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ drawId?: string; billPage?: string }>;
+  searchParams: Promise<{ drawId?: string; billPage?: string; lottery?: string; dateFrom?: string; dateTo?: string; showAllDraws?: string }>;
 }) {
   const actor = await getActor();
   if (!actor) redirect("/login");
@@ -61,11 +63,18 @@ export default async function AgentProfilePage({
         user: { select: { id: true, login: true, lastLoginAt: true } },
       },
     }),
-    prisma.draw.findMany({ where: scope, orderBy: { cutoffAt: "desc" }, select: { id: true, name: true, status: true, cutoffAt: true, drawDate: true, lotteryType: true } }),
+    prisma.draw.findMany({ where: scope, orderBy: { cutoffAt: "desc" }, select: { id: true, name: true, status: true, cutoffAt: true, drawDate: true, lotteryType: true, laoFamilyId: true } }),
   ]);
   if (!agent) notFound();
 
-  const selectedDraw = query.drawId ? draws.find((draw) => draw.id === query.drawId) ?? null : null;
+  const drawScope = resolveDashboardDrawScope(draws, query.lottery, query.drawId);
+  const selectedDraw = drawScope.selectedDraw;
+  const from = parseDay(query.dateFrom);
+  const to = parseDay(query.dateTo);
+  const filteredDrawIds = draws
+    .filter((draw) => (drawScope.drawIds === undefined || drawScope.drawIds.includes(draw.id)) && drawMatchesDashboardCategory(draw, drawScope.category) && inRange(drawDay(draw), from, to))
+    .map((draw) => draw.id);
+  const hasDrawFilter = drawScope.drawIds !== undefined || Boolean(from || to);
   const requestedBillPage = Number.parseInt(query.billPage ?? "1", 10);
   const billPage = selectedDraw && Number.isFinite(requestedBillPage) && requestedBillPage > 0
     ? Math.min(requestedBillPage, 100_000)
@@ -75,12 +84,12 @@ export default async function AgentProfilePage({
     ...scope,
     agentId: agent.id,
     status: { in: COUNTED_STATUSES },
-    ...(selectedDraw ? { drawId: selectedDraw.id } : {}),
+    ...(hasDrawFilter ? { drawId: { in: filteredDrawIds } } : {}),
   };
   const settlementWhere: Prisma.SettlementWhereInput = {
     ...scope,
     agentId: agent.id,
-    ...(selectedDraw ? { drawId: selectedDraw.id } : {}),
+    ...(hasDrawFilter ? { drawId: { in: filteredDrawIds } } : {}),
   };
 
   const [billTotals, itemTotals, winningCustomers, recentBills, billsByDraw, prizeGroups, winningItems, settlements] = await Promise.all([
@@ -127,6 +136,8 @@ export default async function AgentProfilePage({
     return { commission: amount, basis, estimated: basis.estimated, net: drawNet, payout: drawPayout, profit: drawNet - drawPayout };
   };
   const performanceRows = billsByDraw.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber(), settlement: settlementByDraw.get(row.drawId), money: moneyOf(row.drawId, moneyDecimal(row._sum.totalStake).toNumber(), moneyDecimal(row._sum.totalPayout).toNumber()) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  const showAllPerformance = query.showAllDraws === "1" || Boolean(selectedDraw);
+  const visiblePerformanceRows = showAllPerformance ? performanceRows : performanceRows.slice(0, 5);
   // ยอดรวมของทุกงวดในขอบเขตที่เลือก: ยอดสุทธิ = ยอดขาย − ค่าคอม · กำไร/ขาดทุน = ยอดสุทธิ − จ่ายรางวัล
   const thaiRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType === "THAI_GOVERNMENT").map((row) => row.money.basis));
   const laoRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType !== "THAI_GOVERNMENT").map((row) => row.money.basis));
@@ -146,21 +157,37 @@ export default async function AgentProfilePage({
   const prizeById = new Map(prizeTypes.map((row) => [row.id, row]));
   const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: moneyDecimal(row._sum.stake).toNumber(), payout: moneyDecimal(row._sum.payout).toNumber() })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
   const maxPrizeStake = Math.max(...topPrizes.map((row) => row.stake), 1);
-  const selectedLabel = selectedDraw?.name ?? "ข้อมูลทั้งหมด";
+  const selectedLabel = selectedDraw ? `${reportCategoryLabel(selectedDraw.category)} · ${dashboardDrawLabel(selectedDraw)}` : drawScope.category === "ALL" ? "ข้อมูลทั้งหมด" : `รวมทุกงวด ${reportCategoryLabel(drawScope.category)}`;
   const billPageCount = Math.max(Math.ceil(billCount / billPageSize), 1);
   if (selectedDraw && billCount > 0 && billPage > billPageCount) {
-    redirect(`/agents/${agent.id}?drawId=${selectedDraw.id}&billPage=${billPageCount}#agent-bills`);
+    const params = new URLSearchParams({ drawId: selectedDraw.id, billPage: String(billPageCount) });
+    if (drawScope.category !== "ALL") params.set("lottery", drawScope.category);
+    redirect(`/agents/${agent.id}?${params}#agent-bills`);
   }
   const billPageHref = (page: number) => {
     const params = new URLSearchParams();
     if (selectedDraw) params.set("drawId", selectedDraw.id);
+    if (drawScope.category !== "ALL") params.set("lottery", drawScope.category);
+    if (from) params.set("dateFrom", from);
+    if (to) params.set("dateTo", to);
+    if (showAllPerformance) params.set("showAllDraws", "1");
     if (page > 1) params.set("billPage", String(page));
     const search = params.toString();
     return `/agents/${agent.id}${search ? `?${search}` : ""}#agent-bills`;
   };
+  const performanceHref = (showAll: boolean) => {
+    const params = new URLSearchParams();
+    if (selectedDraw) params.set("drawId", selectedDraw.id);
+    if (drawScope.category !== "ALL") params.set("lottery", drawScope.category);
+    if (from) params.set("dateFrom", from);
+    if (to) params.set("dateTo", to);
+    if (showAll) params.set("showAllDraws", "1");
+    const search = params.toString();
+    return `/agents/${agent.id}${search ? `?${search}` : ""}#agent-performance`;
+  };
 
   return <main className="agent-profile-page">
-    <p className="agent-profile-back"><Link href={selectedDraw ? `/draws/${selectedDraw.id}` : "/agents"}>{selectedDraw ? `← กลับไปงวด ${selectedDraw.name}` : "← กลับหน้าจัดการ Agent"}</Link></p>
+    <p className="agent-profile-back"><Link href={selectedDraw ? `/draws/${selectedDraw.memberIds[0]}` : "/agents"}>{selectedDraw ? `← กลับไปงวด ${selectedDraw.name}` : "← กลับหน้าจัดการ Agent"}</Link></p>
     <header className="agent-profile-hero">
       <div className="agent-profile-person"><span>{agent.code.slice(0, 2)}</span><div><p>Agent Intelligence Profile</p><h1>{agent.code} · {agent.name}</h1><div><b className={`profile-status status-${agent.status.toLowerCase()}`}>{AGENT_STATUS[agent.status]}</b><small>{agent.user ? `บัญชี ${agent.user.login}` : "ยังไม่ผูกบัญชีผู้ใช้"}</small></div></div></div>
       <div className="agent-profile-hero-actions">
@@ -174,9 +201,16 @@ export default async function AgentProfilePage({
             )}
           </div>
         )}
-        <AgentProfileFilter draws={draws.map((draw) => ({ id: draw.id, name: draw.name, lotteryType: draw.lotteryType }))} />
       </div>
     </header>
+
+    <section className="agent-profile-search" aria-label="ค้นหาและกรองประวัติ Agent">
+      <DashboardFilters
+        draws={drawScope.logicalDraws.map((draw) => ({ id: draw.id, label: `${reportCategoryLabel(draw.category)} · ${dashboardDrawLabel(draw)}`, lotteryType: draw.lotteryType, category: draw.category, status: draw.status }))}
+        category={drawScope.category}
+        selectedDrawId={selectedDraw?.id}
+      />
+    </section>
 
     <p className="agent-profile-accounting"><Link href={`/reports/accounting?period=month&agentId=${agent.id}`}>ดูสรุปบัญชีของ Agent นี้ รายงวด / รายเดือน / รายปี →</Link></p>
     <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(moneyDecimal(agent.creditLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(moneyDecimal(agent.perNumberLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
@@ -191,7 +225,7 @@ export default async function AgentProfilePage({
     </section>
 
     <section className="agent-profile-grid">
-      <article className="agent-profile-panel performance-panel"><header><div><p>Round Performance</p><h2>ผลงานแยกตามงวด</h2></div><span>{performanceRows.length} งวด</span></header>{performanceRows.length === 0 ? <p className="profile-empty">ยังไม่มีข้อมูลในงวดที่เลือก</p> : <div className="profile-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดขาย</th><th className="num">ค่าคอม</th><th className="num">ยอดสุทธิ</th><th className="num">จ่ายรางวัล</th><th className="num">กำไร/ขาดทุน</th><th>Settlement</th></tr></thead><tbody>{performanceRows.map((row) => <tr key={row.draw!.id}><td><Link href={`/draws/${row.draw!.id}`}>{row.draw!.name}</Link><small>{DATE_TIME.format(row.draw!.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className="num">{MONEY.format(row.money.commission)}<small className="agent-profile-rate">{Number(row.money.basis.rate).toLocaleString("th-TH", { maximumFractionDigits: 2 })}%{row.money.basis.promotionApplied && <b> โปรฯ</b>}{row.money.estimated && " ประมาณการ"}</small></td><td className="num">{MONEY.format(row.money.net)}</td><td className="num">{row.settlement ? MONEY.format(row.payout) : "รอผล"}</td><td className={`num ${row.money.profit < 0 ? "negative-value" : "positive-value"}`}>{row.settlement ? `${row.money.profit < 0 ? "−" : "+"}${MONEY.format(Math.abs(row.money.profit))}` : "รอผล"}</td><td><b className={`profile-settlement ${row.settlement ? "ready" : "pending"}`}>{row.settlement ? SETTLEMENT_STATUS[row.settlement.status] : "ยังไม่คำนวณ"}</b></td></tr>)}</tbody></table></div>}</article>
+      <article className="agent-profile-panel performance-panel" id="agent-performance"><header><div><p>Round Performance</p><h2>ผลงานแยกตามงวด</h2></div><div className="performance-panel-actions"><span>{showAllPerformance ? `ทั้งหมด ${performanceRows.length} งวด` : `${Math.min(performanceRows.length, 5)} งวดล่าสุด`}</span>{performanceRows.length > 5 && <Link href={performanceHref(!showAllPerformance)}>{showAllPerformance ? "แสดง 5 งวดล่าสุด" : "ดูเพิ่มเติม"}</Link>}</div></header>{performanceRows.length === 0 ? <p className="profile-empty">ยังไม่มีข้อมูลในงวดที่เลือก</p> : <div className="profile-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดขาย</th><th className="num">ค่าคอม</th><th className="num">ยอดสุทธิ</th><th className="num">จ่ายรางวัล</th><th className="num">กำไร/ขาดทุน</th><th>Settlement</th></tr></thead><tbody>{visiblePerformanceRows.map((row) => <tr key={row.draw!.id}><td><Link href={`/draws/${row.draw!.id}`}>{row.draw!.name}</Link><small>{DATE_TIME.format(row.draw!.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className="num">{MONEY.format(row.money.commission)}<small className="agent-profile-rate">{Number(row.money.basis.rate).toLocaleString("th-TH", { maximumFractionDigits: 2 })}%{row.money.basis.promotionApplied && <b> โปรฯ</b>}{row.money.estimated && " ประมาณการ"}</small></td><td className="num">{MONEY.format(row.money.net)}</td><td className="num">{row.settlement ? MONEY.format(row.payout) : "รอผล"}</td><td className={`num ${row.money.profit < 0 ? "negative-value" : "positive-value"}`}>{row.settlement ? `${row.money.profit < 0 ? "−" : "+"}${MONEY.format(Math.abs(row.money.profit))}` : "รอผล"}</td><td><b className={`profile-settlement ${row.settlement ? "ready" : "pending"}`}>{row.settlement ? SETTLEMENT_STATUS[row.settlement.status] : "ยังไม่คำนวณ"}</b></td></tr>)}</tbody></table></div>}</article>
 
       <article className="agent-profile-panel prize-panel"><header><div><p>Sales Mix</p><h2>ประเภทรางวัลที่ขายดี</h2></div><span>Top 5</span></header>{topPrizes.length === 0 ? <p className="profile-empty">ยังไม่มีรายการขาย</p> : <div className="profile-prize-list">{topPrizes.map((row, index) => <div key={row.prize!.id}><b>{index + 1}</b><div><strong>{row.prize!.code}. {row.prize!.name}</strong><span><i style={{ width: `${row.stake / maxPrizeStake * 100}%` }} /></span><small>{row.count} รายการ · จ่าย {MONEY.format(row.payout)}</small></div><em>{MONEY.format(row.stake)}</em></div>)}</div>}</article>
     </section>

@@ -44,6 +44,8 @@ export function DashboardLotteryDrawFilter({
   function navigate(nextCategory: DashboardLotteryCategory, drawId?: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.delete("page");
+    params.delete("billPage");
+    params.delete("showAllDraws");
     params.delete("draw");
     if (nextCategory === "ALL") params.delete("lottery");
     else params.set("lottery", nextCategory);
