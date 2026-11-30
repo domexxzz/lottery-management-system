@@ -97,12 +97,29 @@ deploy ทั้งสองครั้งเป็น `wrangler deploy --dry-r
 | สถานการณ์ | ทำ |
 |---|---|
 | go-live ล้มกลางทาง | สคริปต์ย้อน `lottery789` กลับ version เดิมเอง (ระบบเดิมบน Render กลับมา ข้อมูลบน Render ไม่ถูกแตะ) |
-| หลังสลับแล้วพบปัญหา ยังไม่มีข้อมูลใหม่ | `npx wrangler rollback <version เดิม> --name lottery789` แล้วเปิดงานบน Render กลับ |
+| หลังสลับแล้วพบปัญหา ยังไม่มีข้อมูลใหม่ | `npx wrangler rollback <version เดิม> --name lottery789` แล้ว Resume `lottery-web` `lottery-notify` `lottery-cutoff` บน Render (Dashboard → บริการ → Settings → Resume) |
 | หลังสลับแล้วมีข้อมูลใหม่บน D1 | ข้อมูลใหม่ไม่อยู่บน Render · ห้าม rollback ทันที ปิดปรับปรุงก่อน (`npx wrangler deploy --config scripts/d1/maintenance/wrangler.jsonc`) แล้วตัดสินใจว่าจะแก้บน D1 หรือย้ายรายการใหม่กลับ |
 | ข้อมูลบน D1 เสีย | `npx wrangler d1 time-travel restore DB --env d1 --bookmark <bookmark ใน manifest.json>` (ย้อนไปก่อนคัดลอก) หรือ timestamp ที่ต้องการ · Free เก็บ 7 วัน Paid 30 วัน |
 | ต้องการฐาน Postgres กลับมาจาก backup | `pg_restore --no-owner --dbname <ฐานใหม่> ~/lottery-backups/<เวลา>/<ชื่อฐานต้นทาง>.dump` (ตรวจ SHA-256 กับ manifest ก่อน) |
 
 โค้ดกับฐาน: version เดิมของ `lottery789` ต่อ Render ผ่าน Hyperdrive (schema เดิม) · version ใหม่ต่อ D1 อย่างเดียว ไม่มี version ใดเขียนทั้งสองฐาน
+version เดิม backup และ bookmark ของการย้ายจริงอยู่ใน `manifest.json` และ `README-cutover.md` ในโฟลเดอร์สำรองของเครื่องเจ้าของ (ไม่อยู่ใน git)
+
+## ตรวจงานตามเวลาบน production
+
+- Cron เริ่มรันจริงประมาณ 10 นาทีหลัง deploy (Cloudflare ต้องกระจาย trigger) ไม่ใช่ทันที
+- ดู log สด: `npx wrangler tail lottery789 --format pretty` ทุกนาทีต้องเห็น `/api/jobs/cutoff: 200` `/api/jobs/telegram-inbox: 200` `/api/jobs/notify: 200`
+- ประวัติการรัน: GraphQL dataset `workersInvocationsScheduled` (ตัวกรอง `scriptName` ของ dataset นี้คืนค่าว่าง ให้กรองชื่อเองหลังดึง)
+
+## ตั้ง Telegram (ทดสอบกับบอทและกลุ่มทดสอบก่อน)
+
+1. สร้างบอททดสอบกับ @BotFather และกลุ่มทดสอบที่มีแค่เจ้าของ เพิ่มบอทเข้ากลุ่ม (ถ้าใช้หัวข้อ เปิด Topics แล้วสร้างหัวข้อ)
+2. หา chat id ของกลุ่มทดสอบ: ส่งข้อความในกลุ่ม แล้วเปิด `https://api.telegram.org/bot<token>/getUpdates` ในเบราว์เซอร์ของตัวเอง
+3. ตั้งค่าบน worker (พิมพ์ค่าตอนถาม ไม่ใส่ในคำสั่ง): `npx wrangler secret put TELEGRAM_BOT_TOKEN --name lottery789` และ `TELEGRAM_CHAT_ID`
+   (ถ้าใช้หัวข้อ: `TELEGRAM_TOPIC_EVIDENCE` `TELEGRAM_TOPIC_DAILY_SUMMARY`)
+4. ทดสอบ: ลูกค้าแนบหลักฐานในบิลทดสอบ → ภายใน 1–2 นาทีต้องมีข้อความในกลุ่มทดสอบ กดปุ่มยืนยัน → นาทีถัดไป telegram-inbox ต้องรายงาน `verified: 1`
+5. ผ่านแล้วเปลี่ยน `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` เป็นของกลุ่มจริงด้วยคำสั่งเดิม (ค่าใหม่ทับค่าเดิม)
+   ถ้าใช้บอทเดิมของ Render: Render ถูก Suspend แล้วจึงไม่มีตัวแย่งอ่านคิวปุ่ม แต่ token เคยถูกวางในแชท ควรออก token ใหม่ (BotFather → /revoke)
 
 ## ห้ามใช้ .env กับ worker ในเครื่อง
 
