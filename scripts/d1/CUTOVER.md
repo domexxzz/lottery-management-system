@@ -75,7 +75,7 @@ deploy ทั้งสองครั้งเป็น `wrangler deploy --dry-r
 แปลว่าบน Cloudflare วันนี้ Telegram ที่เก็บหลักฐาน และผู้ช่วย AI ยังไม่ทำงานอยู่แล้ว ไม่ใช่ผลของการย้าย
 
 อัปเดต 2026-11-30 (version `981fb340`): เจ้าของตั้งค่าใน Dashboard แล้ว 20 ตัว เป็น **ตัวแปรข้อความ** ทั้งหมด ยังขาด
-`STORAGE_PROVIDER` (ใส่ใน `wrangler.jsonc` แล้ว มีผลตอน deploy ครั้งถัดไป — ก่อนนั้นต้องเพิ่มใน Dashboard เอง ไม่งั้นหน้าบิลใช้ไม่ได้)
+`STORAGE_PROVIDER` (เพิ่มให้แล้ว version `5254939c` สืบทอด binding เดิมทุกตัว · ค่าทั้งหมดผ่าน getStorageConfig() · อยู่ใน `wrangler.jsonc` ด้วย)
 และ `TELEGRAM_BOT_TOKEN` `TELEGRAM_CHAT_ID` · ค่าที่เป็นความลับ (`STORAGE_ACCESS_KEY` `STORAGE_SECRET_KEY` `TYPHOON_API_KEY`
 `CUTOFF_JOB_TOKEN` `NOTIFY_JOB_TOKEN`) ควรเปลี่ยนชนิดเป็น Secret ใน Dashboard · `NODE_ENV` ตั้งเป็น development ควรลบ
 (โค้ดแอปถูกแทนค่าตอน build แล้วจึงไม่มีผล แต่ทำให้สับสน) · `SEED_MUST_CHANGE_PASSWORD` แอปไม่ได้ใช้
