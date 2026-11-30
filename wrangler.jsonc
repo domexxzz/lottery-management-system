@@ -53,7 +53,8 @@
       "d1_databases": [
         {
           "binding": "DB",
-          "database_id": "c09be0d4-fcda-4154-90da-f5ca552332c9",
+          // lottery789-prod (APAC) · D1 เดิม c09be0d4 มีสำเนาทดลองจากสาขา codex ไม่ใช้
+          "database_id": "b8b5fd09-c67d-4400-958c-9daefa17ab0a",
           "migrations_dir": "prisma/d1/migrations"
         }
       ]
@@ -64,7 +65,8 @@
       "d1_databases": [
         {
           "binding": "DB",
-          "database_id": "c09be0d4-fcda-4154-90da-f5ca552332c9",
+          // lottery789-prod (APAC) · D1 เดิม c09be0d4 มีสำเนาทดลองจากสาขา codex ไม่ใช้
+          "database_id": "b8b5fd09-c67d-4400-958c-9daefa17ab0a",
           "migrations_dir": "prisma/d1/migrations"
         }
       ]
