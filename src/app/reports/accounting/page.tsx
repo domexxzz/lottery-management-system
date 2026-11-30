@@ -281,6 +281,8 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
                   drawId: draw.drawId,
                   lotteryType: draw.lotteryType,
                   title: `${reportCategoryLabel(draw.category)} งวด ${drawDateLabel(draw)}`,
+                  // ล่าสุดตามวันออกผล (cutoffAt เปลี่ยนได้เมื่อเปิดงวดใหม่ จึงไม่ใช้เรียง)
+                  sortTime: (draw.drawDate ?? draw.cutoffAt).getTime(),
                   settled: draw.settled,
                   bills: draw.bills,
                   winners: draw.winners,

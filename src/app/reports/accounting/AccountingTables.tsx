@@ -16,6 +16,8 @@ export type DrawTableRow = {
   drawId: string;
   lotteryType: string;
   title: string;
+  /** วันออกผลของงวด (ms) ใช้เรียงใหม่ → เก่า และเลือก 5 งวดล่าสุด */
+  sortTime: number;
   settled: boolean;
   bills: number;
   winners: number;
@@ -61,16 +63,40 @@ export type AgentTableRow = {
   pendingDraws: number;
 };
 
+/** จำนวนงวดที่แสดงตอนเปิดหน้า ที่เหลือกด "ดูทั้งหมด" */
+export const LATEST_DRAW_COUNT = 5;
+
 /**
  * ตารางรายงวด: จอใหญ่เป็นตาราง กดงวดแล้วรายละเอียดราย Agent เปิดเป็นแถวเต็มความกว้างใต้งวดนั้น
  * มือถือเป็นการ์ดที่เห็นยอดขายกับกำไรก่อน กด "ดูรายละเอียด" เพื่อดูที่เหลือ
+ *
+ * เรียงตามวันออกผล ใหม่ → เก่า แสดง 5 งวดล่าสุดก่อน กด "ดูทั้งหมด" เพื่อแสดงงวดที่เก่ากว่าต่อด้านล่าง
+ * แถวรวมด้านล่างนับทุกงวดในช่วงเสมอ ไม่ใช่เฉพาะที่แสดง ข้อความเหนือตารางบอกไว้กันเข้าใจผิด
  */
 export function DrawTable({ rows, totals }: {
   rows: DrawTableRow[];
   totals: { draws: number; gross: number; winners: number; payout: number; commission: number; net: number; profit: number; settledDraws: number };
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const ordered = [...rows].sort((a, b) => b.sortTime - a.sortTime || a.title.localeCompare(b.title, "th"));
+  const hiddenCount = Math.max(0, ordered.length - LATEST_DRAW_COUNT);
+  const visibleRows = showAll || hiddenCount === 0 ? ordered : ordered.slice(0, LATEST_DRAW_COUNT);
   return (
+    <>
+    {hiddenCount > 0 && (
+      <div className="acc-draw-limit">
+        <p>
+          {showAll
+            ? `แสดงทั้งหมด ${COUNT_FORMAT.format(rows.length)} งวด`
+            : `แสดง ${LATEST_DRAW_COUNT} งวดล่าสุดจากทั้งหมด ${COUNT_FORMAT.format(rows.length)} งวด`}
+          <small>ยอดรวมท้ายตารางนับทุก {COUNT_FORMAT.format(totals.draws)} งวด</small>
+        </p>
+        <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          {showAll ? `แสดงเฉพาะ ${LATEST_DRAW_COUNT} งวดล่าสุด` : `ดูทั้งหมด (${COUNT_FORMAT.format(rows.length)} งวด)`}
+        </button>
+      </div>
+    )}
     <div className="acc-table-wrap">
       <table className="acc-table acc-draw-table">
         <thead>
@@ -85,7 +111,7 @@ export function DrawTable({ rows, totals }: {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
+          {visibleRows.map((row) => {
             const open = openId === row.drawId;
             return (
               <Fragment key={row.drawId}>
@@ -153,6 +179,7 @@ export function DrawTable({ rows, totals }: {
         </tfoot>
       </table>
     </div>
+    </>
   );
 }
 

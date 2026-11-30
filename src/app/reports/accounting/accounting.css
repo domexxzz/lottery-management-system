@@ -130,6 +130,15 @@
 .acc-row-detail > td { padding: .2rem .6rem .8rem; background: #f7fbff; }
 .acc-detail-mobile { display: none; }
 .acc-detail-link { display: inline-block; margin-top: .4rem; color: #1769e0; font-weight: 800; text-decoration: none; }
+/* แยกรายงวด: แสดง 5 งวดล่าสุดก่อน ปุ่มดูทั้งหมดอยู่เหนือตาราง (งวดที่ซ่อนคืองวดเก่าซึ่งอยู่ด้านบน) */
+.acc-draw-limit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .8rem; margin-bottom: .6rem; padding: .55rem .75rem; border: 1px solid #dbe7f3; border-radius: 12px; background: #f6f9fc; }
+.acc-draw-limit p { display: grid; gap: .1rem; margin: 0; color: #2d4a6b; font-size: .9rem; font-weight: 750; }
+.acc-draw-limit small { color: #5b6976; font-size: .8rem; font-weight: 600; }
+.accounting-page .acc-draw-limit button { display: inline-flex; min-height: 40px; align-items: center; padding: 0 1rem; border: 1px solid #123b62; border-radius: 999px; color: #fff; background: #123b62; box-shadow: none; font-size: .9rem; font-weight: 750; white-space: nowrap; cursor: pointer; }
+.accounting-page .acc-draw-limit button[aria-expanded="true"] { color: #123b62; background: #fff; }
+/* กำหนด hover เองทั้งสองสถานะ: hover กลางของปุ่มทำพื้นเข้ม ตอนกางอยู่ตัวหนังสือเข้มจะจมหาย */
+.accounting-page .acc-draw-limit button:hover { border-color: #0b2239; color: #fff; background: #0b2239; transform: none; }
+.accounting-page .acc-draw-limit button[aria-expanded="true"]:hover { border-color: #123b62; color: #123b62; background: #eef4fb; }
 .acc-agent-table { width: 100%; margin: .2rem 0 0; border-collapse: collapse; background: #fff; }
 .acc-agent-table th, .acc-agent-table td { padding: .4rem .6rem; border-top: 1px solid #e6edf2; font-size: .84rem; }
 .acc-agent-table th { color: #526579; background: #f2f7fc; text-align: left; }
