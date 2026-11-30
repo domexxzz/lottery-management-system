@@ -47,11 +47,12 @@ e286675  feat: Phase 3 หวยลาว ประเภทรางวัล �
 | ด่าน | ผล |
 |---|---|
 | `npx tsc --noEmit` | 0 error |
-| `npx eslint .` | 0 error (29 warning เดิม มาจาก `src/generated/d1/` ที่ gitignore ไว้ ไม่ใช่โค้ดของสาขานี้) |
-| unit (`npm test`) | 591/591 ผ่าน |
-| integration (`npm run test:integration`) | **565/565 ผ่าน · ไม่เหลือ test.fails** |
+| `npx eslint .` | 0 error · 0 warning |
+| unit (`npm test`) | 601/601 ผ่าน |
+| integration บน Postgres (`npm run test:integration`) | **569 ผ่าน + 1 ข้ามเฉพาะ D1 · ไม่เหลือ test.fails** |
+| integration บน D1 (`npm run test:d1`) | **525 ผ่าน + 2 ข้ามพร้อมเหตุผล** (ชุดเดียวกับ Postgres ตัด 4 ไฟล์ที่ตัวเทสใช้ SQL ของ Postgres) |
 | SQLite dialect (`scripts/check-sqlite-dialect.ts`) | **โค้ดแอป 0 ประโยคที่ SQLite ไม่รับ** (359 รับ · 3 ใช้ตัวช่วยที่สลับตาม dialect ตรวจแยก) · SQL ของเทส 43 แยกรายงาน |
-| D1 จริง (`npm run d1:probe`) | 23/23 (Miniflare ในเครื่อง ดู Phase 5) |
+| D1 จริง (`npm run d1:probe`) | 24/24 (Miniflare ในเครื่อง ดู Phase 5) · `npm run d1:measure` งวดขนาดจริงอยู่ในขีดจำกัดทุกข้อ |
 
 **Phase ที่เสร็จ:** 1, 2a, 2b, 2c, 2d, 3 (ไม่เหลือ `prisma.$transaction` ในโค้ดแอป), 4 (เขียนและรันครบ ยกเว้น parity กับ production)
 **Phase 5:** ส่วนที่ทำในเครื่องได้เสร็จ (adapter, schema/migration ของ D1, ตรวจรูปแบบการเก็บบน D1 จริง, runBatch ไป D1,
@@ -346,7 +347,7 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 
 ### Phase 5 — ตั้งของจริงและขึ้น (ส่วนที่ทำในเครื่องได้เสร็จแล้ว)
 
-**ยืนยันกับ D1 จริงแล้ว** (workerd ของ Miniflare ในเครื่อง ฐานในหน่วยความจำ ไม่แตะ Cloudflare) — `npm run d1:probe` 23/23
+**ยืนยันกับ D1 จริงแล้ว** (workerd ของ Miniflare ในเครื่อง ฐานในหน่วยความจำ ไม่แตะ Cloudflare) — `npm run d1:probe` 24/24
 
 | เรื่อง | ผลที่วัดได้ |
 |---|---|
@@ -359,6 +360,9 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 | Prisma `$transaction` บน D1 | **ไม่อะตอมจริง** คำสั่งแรกค้างเมื่อคำสั่งที่สองล้ม (กฎข้อ 2 ถูก) |
 | `"main"."ตาราง"` | D1 รับ — `databaseSchema()` คืน `main` เมื่อ `SQL_DIALECT=sqlite` ตัวช่วย `table()` ทุกตัวจึงไม่ต้องแก้ |
 | `sqlite_version()` | D1 ไม่อนุญาต ("not authorized") |
+| compound SELECT | **ไม่เกิน 5 term** (6 term ถูกปฏิเสธ "too many terms in compound SELECT" ไม่มีในหน้า limits ของ D1) · VALUES หลายแถวไม่นับ · ด่าน dialect ตรวจให้แล้ว |
+| รูปแบบ LIKE | ไม่เกิน 50 ไบต์ (ภาษาไทยราว 16 ตัว) เกินแล้วทั้งคิวรีล้ม "LIKE or GLOB pattern too complex" — `containsText` / `likeContainsPattern` ใน `src/lib/text-search.ts` |
+| raw query บน D1 | เงินคืนเป็น number boolean เป็น 0/1 — ทุก raw query ที่คืนเงิน/เวลา/boolean อ่านผ่าน `rawRows` (`src/lib/raw-rows.ts`) |
 | โค้ดแอปจริง | `runBatch` + `auditStatement` + `guardClaimed` + `jsonTextSql` + `idListJsonSql` รันบน D1 ผ่าน · Prisma อ่าน audit ที่ runBatch เขียนได้ |
 
 **ทำแล้ว**
@@ -381,28 +385,51 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 6. ตัวคัดลอก Postgres → D1 (`copyToD1` ใน `src/lib/d1/copy.ts`) เรียงตามการอ้างอิงของ foreign key คัดลอกได้เฉพาะลง D1 ว่าง ·
    `d1-parity.integration.test.ts` ซ้อมวงจรเต็มหนึ่งงวด: คัดลอกแล้ว parity ผ่านทุกตาราง ต่างหนึ่งสตางค์/หนึ่งมิลลิวินาที/หนึ่งแถว ถูกจับ
 
-**ยังไม่ทำ (ต้องตัดสินใจหรือต้องมี resource จริง)**
+7. **แอปรันบน D1 ได้แล้ว** `db.ts` สร้าง client ของ D1 (`@prisma/adapter-d1` + binding `DB`) เมื่อ `SQL_DIALECT=sqlite`
+   และล้มทันทีถ้า client ที่ generate ไม่ตรงกับ dialect (ไม่ปล่อยให้พังตอน query แรก) ·
+   build: `npm run cf:build:d1` (`scripts/d1/build-worker.mjs`) ตรวจ `prisma/d1` ว่าตรงกับ schema หลัก → generate client ของ sqlite
+   → build → **ผูก query compiler (WASM) ของ sqlite ไว้ใน `.open-next/prisma-d1`** → generate client ของ Postgres กลับ
+   (ไม่ผูก = worker ได้ compiler ของ Postgres กับ client ของ sqlite "unknown variant `sqlite`" เจอจริงตอนทดสอบ) ·
+   env `d1` ใน `wrangler.jsonc`: worker ชื่อแยก `lottery789-d1` ไม่มี HYPERDRIVE `SQL_DIALECT=sqlite` binding `DB` → D1 ของเจ้าของ
+   (ใช้จริงเฉพาะตอน deploy หรือ `--remote`) · `npm run cf:deploy` ยัง deploy เวอร์ชัน Postgres เหมือนเดิม
+8. **ชุดเทส integration ทั้งชุดรันบน D1** `npm run test:d1` (`vitest.d1.config.mts` + `src/test/setup-d1.ts`) — เทสชุดเดียวกับ Postgres
+   ไม่ใช่ชุดแยก ตัดเฉพาะ 4 ไฟล์ที่ตัวเทสเองใช้ SQL ของ Postgres โดยเจตนา (รายการและเหตุผลใน config) · เทส 1 ข้อข้ามบน D1
+   พร้อมเหตุผล (จำลองแถวเก่าที่เกินเพดานด้วย DDL ของ Postgres ซึ่งเกิดบน D1 ไม่ได้)
+9. **ค่าจาก raw query** `rawRows(sql, { คอลัมน์: "bigint" | "date" | "boolean" | "json" })` ทุก raw query ที่คืนเงิน เวลา boolean
+   (ราว 50 จุด) บน D1 แปลงชนิด บน Postgres นอก production ตรวจว่าประกาศตรงกับที่ฐานคืน (ประกาศผิด = ชุดเทส Postgres ล้ม)
+   **raw query ใหม่ที่คืนเงินต้องใช้ `rawRows`** ไม่งั้น `moneyDecimal` โยนบน D1 (ปลอดภัย ไม่เพี้ยน แต่หน้านั้นล้ม)
+10. **รายการ id ยาว** `inListSql(column, ids)` (`src/lib/sql-in-list.ts`): D1 ส่งทั้งรายการเป็นพารามิเตอร์เดียวผ่าน `json_each`
+    Postgres เป็น `IN (...)` เหมือนเดิม ใช้กับรายการที่โตตามข้อมูลทุกจุด (id งวด id Agent ในรายงาน/วิเคราะห์/ประวัติบิล)
+    · Prisma แบ่ง `in: [...]` ของคิวรีผ่าน model ให้เองบน D1 (adapter ประกาศ `maxBindValues` 98) ·
+    รายการที่มีขอบเขตแน่นอน (สถานะ ประเภทหวย เลขสลับหลัก) ยังใช้ `Prisma.join`
+11. **วัดกับงวดขนาดจริง** `npm run d1:measure` (60 Agent × 15 บิล × 15 รายการ = 900 บิล 11,865 รายการ) ทุกคำสั่งอยู่ในขีดจำกัด:
+    SQL ต่อคำสั่งสูงสุด 2,135 / 100,000 ไบต์ · พารามิเตอร์ 98 / 100 · ผลลัพธ์ 306 KB / 50 MB · batch ใหญ่สุด 43 คำสั่ง ·
+    คิวรีต่อการกระทำสูงสุด 27 (คำนวณ Settlement) จาก 150 ก่อนแก้ (relation ซ้อนของประเภทรางวัล) — **เดิมเกินเพดาน 50 คิวรีต่อ request
+    ของ Workers Free** ตอนนี้อยู่ใต้เพดานทั้ง Free และ Paid (1,000) · ตัวเลขเวลาเป็นของ D1 ในเครื่อง ไม่ใช่ของจริง
+12. **verify-parity ต่อ D1 ได้** `PARITY_TARGET_D1=local` (D1 ในเครื่องของ env d1) หรือ `remote` (D1 จริง ผ่าน remote binding ของ
+    wrangler ต้อง `wrangler login` ใช้ config ชั่วคราว ไม่แก้ wrangler.jsonc) · `scripts/d1/copy-to-d1.ts` คัดลอกลง D1 (remote ต้องตั้ง
+    `COPY_REMOTE_CONFIRM` เป็น database_id) · ทดสอบแล้วกับ D1 ในเครื่อง: คัดลอก → ตรงกัน exit 0 → แก้ค่าหนึ่งช่อง → จับได้ exit 1
+13. **ทดสอบแอปทั้งระบบบน workerd + D1 ในเครื่อง** (`npm run cf:preview:d1` ข้อมูลจาก `scripts/d1/seed-local-preview.ts`):
+    เข้าระบบ ภาพรวมผู้บริหาร (ยอดตรงที่คำนวณมือ) รายงาน วิเคราะห์ ประวัติบิล (รวมค้นชื่อไทยยาว) จัดการงวด
+    สร้างงวดผ่านหน้าเว็บ (server action → runBatch → D1 batch พร้อม audit) ผ่านทั้งหมด
 
-- **แอปยังต่อ Postgres อย่างเดียว** `db.ts` สร้าง PrismaClient ของ Postgres · schema สองฐานเหมือนกันทุกชนิดแล้ว
-  (`Result.values` เป็น Json ทั้งคู่ตั้งแต่ `20261130120000_result_values_json` อ่านผ่าน `storedResultValues` ซึ่งโยนถ้าผิดรูป)
-  ขั้นถัดไป: ให้ `db.ts` สร้าง client ของ D1 (`@prisma/adapter-d1` + binding `DB`) เมื่อ `SQL_DIALECT=sqlite`
-  และย้ายการ generate client ของ D1 เข้า build (ตอนนี้ไป `node_modules/.prisma-d1` ใช้แค่ใน probe)
-- คิวรีอ่านที่ใช้ `IN (${Prisma.join(ids)})` กับรายการยาว และ `where: { id: { in: [...] } }` ของ Prisma บน D1 อาจเกิน 100 พารามิเตอร์
-  (รายงานบัญชีแบ่งก้อนแล้ว ที่อื่นยังไม่ได้ไล่) — ต้องไล่ทุกจุดและยืนยันว่า Prisma แบ่งให้เองหรือไม่บน D1
+**ยังไม่ทำ (ต้องมี resource จริงหรือการอนุมัติ)**
+
+- remote mode ของ verify-parity / copy-to-d1 ทดสอบไม่ได้จากเครื่องนี้ (ต้อง `wrangler login` ด้วยบัญชีเจ้าของ)
+- ขีดจำกัดที่วัดได้มาจาก D1 ของ Miniflare (workerd ตัวเดียวกับ production) ควรรัน `npm run d1:probe` ซ้ำกับ D1 จริงหลังสร้าง binding
 - **ก่อนคัดลอกข้อมูลจริง:** `number_usage_within_cap` บน Postgres เป็น NOT VALID (แถวเก่าอาจเกินเพดาน) แต่ D1 ตรวจทุกแถวที่ใส่
   แถวที่เกินจะทำให้คัดลอกล้ม (ล้มดัง ไม่เพี้ยนเงียบ) ตรวจก่อนด้วย `SELECT COUNT(*) FROM number_usage WHERE "capStake" IS NOT NULL AND "usedStake" > "capStake"`
-- ขีดจำกัดอื่นของ D1 production (ขนาด SQL ต่อคำสั่ง จำนวนคำสั่งต่อ batch ขนาดผลลัพธ์) ยังไม่ได้วัดกับ batch ของงวดจริง —
-  `BATCH_STATS_PATH` + `npm run benchmark:writes` ให้ขนาดฝั่งเรา
-- `scripts/verify-parity.ts` ยังเทียบ Postgres กับ Postgres ปลายทาง D1 remote ต้องได้ binding จาก `getPlatformProxy` ของ wrangler
-  (ต้องมี binding ใน `wrangler.jsonc` ก่อน) แล้วส่งให้ `d1Source`
+- `equalsText` บน D1 เทียบชื่อลูกค้าแบบตรงตัวพิมพ์สำหรับอักษรละติน (Prisma บน SQLite ไม่รองรับ mode) ภาษาไทยไม่ต่าง
+- คำค้นที่ยาวเกิน 50 ไบต์บน D1 ถูกตัด ผลค้นหาครอบคลุมเสมอแต่อาจมีแถวเกินมา
 
 **ลำดับขึ้นจริง**
 
-1. เจ้าของสร้าง/ยืนยัน D1 (`c09be0d4-...` มีแล้ว) R2 KV และเพิ่ม binding `DB` ใน `wrangler.jsonc` (ผมเพิ่มให้ได้เมื่ออนุมัติ)
-2. `wrangler d1 migrations apply` ด้วย `prisma/d1/migrations` (ต้องให้เจ้าของรัน มัน login)
+1. เจ้าของยืนยัน D1 (`c09be0d4-...` ผูกไว้ใน env `d1` แล้ว) สร้าง R2 KV ถ้าจะใช้
+2. `npx wrangler d1 migrations apply DB --env d1 --remote` (เจ้าของรัน ต้อง login) แล้ว `npm run d1:probe` เทียบกับ D1 จริงถ้าต้องการ
 3. `npm run verify:satang` และตรวจ `number_usage` เกินเพดาน กับ production (อ่านอย่างเดียว) ต้องผ่านก่อน
-4. ปิดรับการเขียนบน Render → `copyToD1` (ต้นทางอ่านอย่างเดียว) → parity ต้องผ่านทุกแถวทุกยอดรวม
-5. ตั้ง `SQL_DIALECT=sqlite` → smoke test → ตรวจ backup/recovery · **ห้ามปิดหรือลบ Render PostgreSQL**
+4. ปิดรับการเขียนบน Render → `scripts/d1/copy-to-d1.ts` (remote ต้องอนุมัติ) → `verify-parity` กับ `PARITY_TARGET_D1=remote` ต้องผ่านทุกแถวทุกยอดรวม
+5. `npm run cf:build:d1` → `npx opennextjs-cloudflare deploy --env d1` (worker แยก ไม่ทับของเดิม) → smoke test → สลับโดเมน
+   ตรวจ backup/recovery · **ห้ามปิดหรือลบ Render PostgreSQL**
 
 **ของที่ต้องให้เจ้าของระบบทำเอง (ผมทำแทนไม่ได้):** สร้าง resource ใน Cloudflare dashboard ·
 กรอก credential/secret · ยืนยันตัวตน · ทดสอบอัปโหลดหลักฐานบนเครื่องจริง (เฉพาะ Safari/iPhone

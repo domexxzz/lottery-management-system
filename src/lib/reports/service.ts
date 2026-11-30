@@ -1,4 +1,7 @@
 import { Prisma } from "@prisma/client";
+import { containsText } from "@/lib/text-search";
+import { rawRows } from "@/lib/raw-rows";
+import { inListSql } from "@/lib/batch";
 import type { BillStatus } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -108,7 +111,7 @@ export async function drawSummary(actor: Actor, drawId?: string): Promise<DrawSu
       _sum: { commission: true, net: true },
     }),
     draw ? prisma.settlement.count({ where: settlementWhere }) : Promise.resolve(0),
-    draw ? Promise.resolve([] as PendingRow[]) : prisma.$queryRaw<PendingRow[]>(Prisma.sql`
+    draw ? Promise.resolve([] as PendingRow[]) : rawRows<PendingRow>(Prisma.sql`
       SELECT EXISTS (
         SELECT 1
         FROM ${reportTable("bills")} b
@@ -121,7 +124,7 @@ export async function drawSummary(actor: Actor, drawId?: string): Promise<DrawSu
               ${actor.role === "AGENT" ? Prisma.sql`AND s."agentId" = ${actor.agentId ?? "__no_agent__"}` : Prisma.empty}
           )
       ) AS pending
-    `),
+    `, { pending: "boolean" }),
   ]);
 
   const gross = moneyDecimal(billAgg._sum.totalStake);
@@ -174,7 +177,7 @@ export async function byAgent(actor: Actor, drawId?: string): Promise<AgentRow[]
     net: bigint | null;
   };
 
-  const rows = await prisma.$queryRaw<Row[]>(Prisma.sql`
+  const rows = await rawRows<Row>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."agentId",
              CAST(COUNT(*) AS INTEGER) AS "billCount",
@@ -214,7 +217,7 @@ export async function byAgent(actor: Actor, drawId?: string): Promise<AgentRow[]
     LEFT JOIN item_agg ia ON ia."agentId" = ba."agentId"
     LEFT JOIN settlement_agg sa ON sa."agentId" = ba."agentId"
     ORDER BY a.code
-  `);
+  `, { gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
 
   return rows.map((row) => ({
     ...row,
@@ -347,22 +350,22 @@ export async function chartMatrix(actor: Actor, input: ChartMatrixFilters = {}):
     gross: bigint | null; payout: bigint | null;
     commission: bigint | null; net: bigint | null;
   };
-  const rows = await prisma.$queryRaw<MatrixRow[]>(Prisma.sql`
+  const rows = await rawRows<MatrixRow>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."drawId", b."agentId", CAST(COUNT(*) AS INTEGER) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS gross,
              COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
       FROM ${reportTable("bills")} b
-      WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(draws.map((draw) => draw.id))})
-        ${agentIds.length ? Prisma.sql`AND b."agentId" IN (${Prisma.join(agentIds)})` : Prisma.empty}
+      WHERE ${reportBillSql(actor)} AND ${inListSql(Prisma.sql`b."drawId"`, draws.map((draw) => draw.id))}
+        ${agentIds.length ? Prisma.sql`AND ${inListSql(Prisma.sql`b."agentId"`, agentIds)}` : Prisma.empty}
       GROUP BY b."drawId", b."agentId"
     ), item_agg AS (
       SELECT b."drawId", b."agentId", CAST(COUNT(i.id) AS INTEGER) AS items,
              CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS winners
       FROM ${reportTable("bills")} b
       JOIN ${reportTable("bill_items")} i ON i."billId" = b.id
-      WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(draws.map((draw) => draw.id))})
-        ${agentIds.length ? Prisma.sql`AND b."agentId" IN (${Prisma.join(agentIds)})` : Prisma.empty}
+      WHERE ${reportBillSql(actor)} AND ${inListSql(Prisma.sql`b."drawId"`, draws.map((draw) => draw.id))}
+        ${agentIds.length ? Prisma.sql`AND ${inListSql(Prisma.sql`b."agentId"`, agentIds)}` : Prisma.empty}
       GROUP BY b."drawId", b."agentId"
     )
     SELECT ba."drawId", ba."agentId", a.code AS "agentCode", a.name AS "agentName", a.status AS "agentStatus",
@@ -377,7 +380,7 @@ export async function chartMatrix(actor: Actor, input: ChartMatrixFilters = {}):
       AND s."agentId" = ba."agentId" AND s."organizationId" = ${actor.organizationId}
     ORDER BY ba."drawId", a.code
     LIMIT ${rowLimit + 1}
-  `);
+  `, { gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
   const truncated = rows.length > rowLimit;
   const limitedRows = rows.slice(0, rowLimit);
   const drawById = new Map(draws.map((draw) => [draw.id, draw]));
@@ -451,14 +454,14 @@ export async function byDraw(actor: Actor, drawId?: string): Promise<DrawReportR
     commission: bigint | null;
     net: bigint | null;
   };
-  const aggregates = await prisma.$queryRaw<AggregateRow[]>(Prisma.sql`
+  const aggregates = await rawRows<AggregateRow>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."drawId",
              CAST(COUNT(*) AS INTEGER) AS "billCount",
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS gross,
              COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
       FROM ${reportTable("bills")} b
-      WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(drawIds)})
+      WHERE ${reportBillSql(actor)} AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}
       GROUP BY b."drawId"
     ), item_agg AS (
       SELECT b."drawId",
@@ -466,14 +469,14 @@ export async function byDraw(actor: Actor, drawId?: string): Promise<DrawReportR
              CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS "winnerCount"
       FROM ${reportTable("bills")} b
       JOIN ${reportTable("bill_items")} i ON i."billId" = b.id
-      WHERE ${reportBillSql(actor)} AND b."drawId" IN (${Prisma.join(drawIds)})
+      WHERE ${reportBillSql(actor)} AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}
       GROUP BY b."drawId"
     ), settlement_agg AS (
       SELECT s."drawId",
              COALESCE(CAST(SUM(s.commission) AS BIGINT), 0) AS commission,
              COALESCE(CAST(SUM(s.net) AS BIGINT), 0) AS net
       FROM ${reportTable("settlements")} s
-      WHERE ${reportSettlementSql(actor)} AND s."drawId" IN (${Prisma.join(drawIds)})
+      WHERE ${reportSettlementSql(actor)} AND ${inListSql(Prisma.sql`s."drawId"`, drawIds)}
       GROUP BY s."drawId"
     )
     SELECT ba."drawId", ba."billCount",
@@ -485,7 +488,7 @@ export async function byDraw(actor: Actor, drawId?: string): Promise<DrawReportR
     FROM bill_agg ba
     LEFT JOIN item_agg ia ON ia."drawId" = ba."drawId"
     LEFT JOIN settlement_agg sa ON sa."drawId" = ba."drawId"
-  `);
+  `, { gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
   const aggregateByDraw = new Map(aggregates.map((row) => [row.drawId, row]));
 
   return draws.reverse().map((draw) => {
@@ -526,7 +529,7 @@ export async function byPrizeType(actor: Actor, drawId?: string): Promise<PrizeT
     gross: bigint | null;
     payout: bigint | null;
   };
-  const rows = await prisma.$queryRaw<Row[]>(Prisma.sql`
+  const rows = await rawRows<Row>(Prisma.sql`
     SELECT pt.code,
            pt.name,
            CAST(COUNT(i.id) AS INTEGER) AS "itemCount",
@@ -539,7 +542,7 @@ export async function byPrizeType(actor: Actor, drawId?: string): Promise<PrizeT
     WHERE ${reportBillSql(actor, drawId)}
     GROUP BY pt.id, pt.code, pt.name
     ORDER BY pt.code
-  `);
+  `, { gross: "bigint", payout: "bigint" });
 
   return rows.map((row) => ({
     ...row,
@@ -583,8 +586,8 @@ export async function searchBills(actor: Actor, filter: BillSearchFilter) {
       ...(query !== undefined &&
         query !== "" && {
           OR: [
-            { billNumber: { contains: query, mode: "insensitive" as const } },
-            { title: { contains: query, mode: "insensitive" as const } },
+            { billNumber: containsText(query) },
+            { title: containsText(query) },
           ],
         }),
     },

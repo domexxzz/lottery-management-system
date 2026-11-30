@@ -1,4 +1,5 @@
 import { moneyDecimal, moneyText } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -157,7 +158,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     };
   }
 
-  const totals = await prisma.$queryRaw<{ stake: bigint | null; max_payout: bigint | null }[]>`
+  const totals = await rawRows<{ stake: bigint | null; max_payout: bigint | null }>(Prisma.sql`
     SELECT COALESCE(CAST(SUM(bi."stake") AS BIGINT), 0) AS stake,
            -- เงินรางวัลต่อรายการ = stake(สตางค์) * rate(หน่วยหนึ่งในหมื่น) / 10000
            -- หารด้วยจำนวนเต็มแบบปัดครึ่งขึ้นทีละแถวก่อนรวม ให้ตรงกับ
@@ -169,17 +170,15 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     WHERE bi."organizationId" = ${actor.organizationId}
       AND b."drawId" = ${draw.id}
       AND b."status" IN (${COUNTED})
-  `;
+  `, { stake: "bigint", max_payout: "bigint" });
 
-  const rows = await prisma.$queryRaw<
-    {
+  const rows = await rawRows<{
       number: string;
       prize_type: string;
       item_count: unknown;
       stake: bigint | null;
       payout_if_wins: bigint | null;
-    }[]
-  >`
+    }>(Prisma.sql`
     SELECT bi."number" AS number,
            pt."name" AS prize_type,
            COUNT(*) AS item_count,
@@ -198,7 +197,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     GROUP BY bi."number", pt."name"
     ORDER BY payout_if_wins DESC, item_count DESC, bi."number" ASC
     LIMIT ${TOP_LIMIT + 1}
-  `;
+  `, { stake: "bigint", payout_if_wins: "bigint" });
 
   const totalStake = moneyDecimal(totals[0]?.stake);
 
@@ -241,14 +240,12 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
   });
   const recentDrawIds = recentDraws.map((draw) => draw.id);
 
-  const summary = await prisma.$queryRaw<
-    {
+  const summary = await rawRows<{
       total_customers: unknown;
       repeat_customers: unknown;
       avg_bills: unknown;
       avg_spend: bigint | null;
-    }[]
-  >`
+    }>(Prisma.sql`
     SELECT COUNT(*) AS total_customers,
            COUNT(*) FILTER (WHERE per_customer.bills > 1) AS repeat_customers,
            COALESCE(AVG(per_customer.bills), 0) AS avg_bills,
@@ -264,7 +261,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
         AND b."status" IN (${COUNTED})
       GROUP BY b."title"
     ) AS per_customer
-  `;
+  `, { avg_spend: "bigint" });
 
   // ลูกค้าที่หายไป = เคยซื้อ แต่ไม่มีบิลในรอบล่าสุดที่ผ่านมาเลย
   const churned =
@@ -284,8 +281,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
           ) AS lapsed
         `;
 
-  const top = await prisma.$queryRaw<
-    {
+  const top = await rawRows<{
       customer_reference: string;
       bills: unknown;
       draws_played: unknown;
@@ -293,8 +289,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
       average_bill: bigint | null;
       total_won: bigint | null;
       last_seen_draw: string | null;
-    }[]
-  >`
+    }>(Prisma.sql`
     SELECT b."title" AS customer_reference,
            COUNT(DISTINCT b."id") AS bills,
            COUNT(DISTINCT b."drawId") AS draws_played,
@@ -319,7 +314,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
     GROUP BY b."organizationId", b."title"
     ORDER BY total_spend DESC, bills DESC, b."title" ASC
     LIMIT ${TOP_LIMIT + 1}
-  `;
+  `, { total_spend: "bigint", average_bill: "bigint", total_won: "bigint" });
 
   return {
     totalCustomers: count(summary[0]?.total_customers),
@@ -346,9 +341,7 @@ const TREND_LIMIT = 12;
 
 /** แนวโน้มยอดขายรายรอบ พร้อมเปอร์เซ็นต์เปลี่ยนแปลงที่คำนวณในฐานข้อมูล */
 async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
-  const rows = await prisma.$queryRaw<
-    { draw_name: string; cutoff_at: Date; bills: unknown; sales: unknown }[]
-  >`
+  const rows = await rawRows<{ draw_name: string; cutoff_at: Date; bills: unknown; sales: unknown }>(Prisma.sql`
     SELECT d."name" AS draw_name,
            d."cutoffAt" AS cutoff_at,
            COUNT(b."id") AS bills,
@@ -361,7 +354,7 @@ async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
     GROUP BY d."id", d."name", d."cutoffAt"
     ORDER BY d."cutoffAt" DESC
     LIMIT ${TREND_LIMIT + 1}
-  `;
+  `, { cutoff_at: "date" });
 
   const truncated = rows.length > TREND_LIMIT;
   // เรียงจากเก่าไปใหม่เพื่อให้เทียบกับรอบก่อนหน้าได้

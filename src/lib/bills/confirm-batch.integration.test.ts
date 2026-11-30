@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
+import { SQL_DIALECT } from "@/lib/sql-dialect";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { confirmBill, createDraftBill, replaceDraftItems, softDeleteBillBeforeCutoff } from "./service";
@@ -174,7 +175,9 @@ describe("แข่งกับการเปลี่ยนแปลงอื�
    * แถวเก่าที่ยอดเกินเพดานอยู่แล้ว (เพดานถูกลดหลังรับยอด ก่อนมี constraint) ต้องยังลบบิลได้
    * constraint ถูกเพิ่มแบบ NOT VALID จึงไม่ตรวจแถวเดิม แต่ตรวจตอนแถวถูกแก้ การคืนยอดต้องผ่าน
    */
-  test("ลบบิลได้แม้ยอดของเลขนั้นเกินเพดานที่ถูกลดลงภายหลัง", async () => {
+  // เฉพาะ Postgres: จำลองแถวเก่าที่เกินเพดานด้วย DDL ของ Postgres (constraint แบบ NOT VALID)
+  // บน D1 แถวแบบนี้เกิดไม่ได้ SQLite ตรวจ CHECK ทุกแถวที่ใส่ และตัวคัดลอกข้อมูลปฏิเสธแถวที่เกินเพดาน
+  test.skipIf(SQL_DIALECT === "sqlite")("ลบบิลได้แม้ยอดของเลขนั้นเกินเพดานที่ถูกลดลงภายหลัง", async () => {
     const billId = await draft("เพดานถูกลด", [bet("123", "100")]);
     await confirmBill(f.actors.AGENT1, billId);
 

@@ -1,4 +1,5 @@
 import { moneyDecimal, moneyDecimalOrNull, toSatang } from "@/lib/money";
+import { rawRows, type RawKinds } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import { databaseSchema } from "@/lib/db";
 
@@ -148,6 +149,10 @@ type RawRow = {
   total_count?: bigint;
 };
 
+/** คอลัมน์ที่ต่างกันระหว่าง Postgres กับ D1 (ดู src/lib/raw-rows.ts) */
+const ROW_KINDS: RawKinds<RawRow> = { used: "bigint", cap: "bigint", remaining: "bigint", percent: "bigint", is_perm: "boolean" };
+const PAGED_ROW_KINDS: RawKinds<RawRow> = { ...ROW_KINDS, total_count: "bigint" };
+
 /** เปอร์เซ็นต์ที่ใช้ไปของเพดาน คิดด้วย Decimal จึงไม่มีเศษหาย */
 function percentOf(used: bigint, cap: bigint | null): number | null {
   if (cap === null || cap === 0n) return null;
@@ -172,7 +177,7 @@ function toRow(row: RawRow): ExposureRow {
 
 /** สรุปจำนวนเลขแยกสถานะ */
 export async function exposureSummary(client: SqlClient, scope: ExposureScope): Promise<ExposureSummary> {
-  const [row] = await client.$queryRaw<{ total: number; normal: number; near: number; full: number; total_stake: bigint | null }[]>(Prisma.sql`
+  const [row] = await rawRows<{ total: number; normal: number; near: number; full: number; total_stake: bigint | null }>(Prisma.sql`
     ${exposureCte(scope)}
     SELECT CAST(COUNT(*) AS INTEGER) AS total,
            CAST(COUNT(*) FILTER (WHERE status = 'normal') AS INTEGER) AS normal,
@@ -180,7 +185,7 @@ export async function exposureSummary(client: SqlClient, scope: ExposureScope): 
            CAST(COUNT(*) FILTER (WHERE status = 'full') AS INTEGER) AS full,
            CAST(SUM(used) AS BIGINT) AS total_stake
     FROM exposure
-  `);
+  `, { total_stake: "bigint" }, client);
   return {
     total: row?.total ?? 0,
     normal: row?.normal ?? 0,
@@ -229,14 +234,14 @@ export async function listExposure(
   `;
   const order = Prisma.raw(`${sort} ${direction} NULLS LAST, used DESC, prize_type_code ASC, num ASC`);
 
-  const run = (page: number) => client.$queryRaw<RawRow[]>(Prisma.sql`
+  const run = (page: number) => rawRows<RawRow>(Prisma.sql`
     ${exposureCte(scope)}
     SELECT *, COUNT(*) OVER () AS total_count
     FROM exposure
     ${where}
     ORDER BY ${order}
     LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
-  `);
+  `, PAGED_ROW_KINDS, client);
 
   let page = requestedPage;
   let raw = await run(page);
@@ -264,10 +269,10 @@ export async function listExposure(
 
 /** ยอดรวมทุกเลขแบบ map คีย์ตาม dedupeKey ("prizeTypeId:เลข") ใช้ตอนตรวจบิล */
 export async function exposureMap(client: SqlClient, scope: ExposureScope): Promise<Map<string, Prisma.Decimal>> {
-  const raw = await client.$queryRaw<{ prize_type_id: string; num: string; used: bigint }[]>(Prisma.sql`
+  const raw = await rawRows<{ prize_type_id: string; num: string; used: bigint }>(Prisma.sql`
     ${exposureCte(scope)}
     SELECT prize_type_id, num, used FROM exposure
-  `);
+  `, { used: "bigint" }, client);
   // used เป็นสตางค์ ผู้เรียกทุกคนคาด Decimal หน่วยบาท จึงแปลงที่นี่
   return new Map(raw.map((row) => [`${row.prize_type_id}:${row.num}`, moneyDecimal(row.used)]));
 }
@@ -279,12 +284,12 @@ export async function exposureByStatus(
   status: ExposureStatus,
   limit?: number,
 ): Promise<ExposureRow[]> {
-  const raw = await client.$queryRaw<RawRow[]>(Prisma.sql`
+  const raw = await rawRows<RawRow>(Prisma.sql`
     ${exposureCte(scope)}
     SELECT * FROM exposure
     WHERE status = ${status}
     ORDER BY remaining ASC NULLS LAST, prize_type_code ASC, num ASC
     ${limit ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}
-  `);
+  `, ROW_KINDS, client);
   return raw.map(toRow);
 }

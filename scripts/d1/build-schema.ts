@@ -6,7 +6,8 @@
  *   สคริปต์นี้แปลงเฉพาะส่วนที่ SQLite ไม่มี แล้วบอกทุกจุดที่แปลง
  *
  * สิ่งที่แปลง
- *   - datasource เป็น sqlite และ generator ส่ง client ไปที่ node_modules/.prisma-d1 (ไม่ทับ client ของ Postgres)
+ *   - datasource เป็น sqlite · generator สองตัว: client (ลง @prisma/client ใช้ตอน build ของ D1 เท่านั้น)
+ *     และ d1local (node_modules/.prisma-d1 ใช้ในเทสบนเครื่อง ไม่ทับ client ของ Postgres)
  *   - ตัด @db.Date / @db.VarChar(n) (SQLite ไม่มีชนิดเหล่านี้ ค่าเก็บแบบเดียวกับ DateTime/String)
  *   - SQLite ไม่มี scalar list (String[] ฯลฯ) ถ้า schema หลักมี สคริปต์หยุด ให้เปลี่ยนเป็น Json ใน schema หลัก
  *     ทั้งสองฐานแทน (แบบที่ทำกับ Result.values ใน 20261130120000_result_values_json) ไม่แปลงเฉพาะฝั่ง D1
@@ -20,7 +21,7 @@
  *   ได้ prisma/d1/schema.prisma และ prisma/d1/migrations/0001_init.sql (รูปแบบของ wrangler d1 migrations)
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(__dirname, "..", "..");
@@ -70,7 +71,9 @@ export function toSqliteSchema(source: string): { schema: string; notes: string[
   const notes: string[] = [];
   let schema = source
     .replace(/datasource db \{[^}]*\}/, `datasource db {\n  provider = "sqlite"\n}`)
-    .replace(/generator client \{[^}]*\}/, `generator client {\n  provider = "prisma-client-js"\n  output   = "../../node_modules/.prisma-d1/client"\n}`);
+    // client: ลง @prisma/client ใช้ใน build ของ Workers สำหรับ D1 เท่านั้น (npm run cf:build:d1)
+    // d1local: client แยกสำหรับเทสและ probe บนเครื่องที่ @prisma/client เป็นของ Postgres (npm run d1:schema)
+    .replace(/generator client \{[^}]*\}/, `generator client {\n  provider = "prisma-client-js"\n}\n\ngenerator d1local {\n  provider = "prisma-client-js"\n  output   = "../../node_modules/.prisma-d1/client"\n}`);
 
   schema = schema.replace(/[ \t]+@db\.[A-Za-z]+(\([^)]*\))?/g, (match) => {
     notes.push(`ตัด ${match.trim()}`);
@@ -104,21 +107,45 @@ export function withChecks(migration: string): string {
   return out;
 }
 
-function main() {
+/** schema และ migration ของ D1 ที่ควรเป็นตาม prisma/schema.prisma ตอนนี้ */
+function expected(): { schema: string; migration: string; notes: string[] } {
   const { schema, notes } = toSqliteSchema(readFileSync(SOURCE, "utf8"));
+  const schemaText = `// สร้างโดย scripts/d1/build-schema.ts จาก prisma/schema.prisma ห้ามแก้ด้วยมือ\n${schema}`;
+  // migrate diff อ่าน schema จากไฟล์ จึงเขียนไฟล์ชั่วคราวข้าง ๆ (ชื่อต่างจากของจริง ไม่ทับ)
   mkdirSync(join(OUT_DIR, "migrations"), { recursive: true });
-  writeFileSync(OUT_SCHEMA, `// สร้างโดย scripts/d1/build-schema.ts จาก prisma/schema.prisma ห้ามแก้ด้วยมือ\n${schema}`);
+  const temp = join(OUT_DIR, ".schema.check.prisma");
+  writeFileSync(temp, schemaText);
+  try {
+    const prismaBin = join(ROOT, "node_modules", "prisma", "build", "index.js");
+    const migration = execFileSync(process.execPath, [prismaBin, "migrate", "diff", "--from-empty", "--to-schema", temp, "--script"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      // migrate diff ไม่ต่อฐาน แต่ prisma.config.ts โหลด DATABASE_URL ให้ค่าว่างพอ
+      env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://unused" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const header = "-- สร้างโดย scripts/d1/build-schema.ts ห้ามแก้ด้วยมือ\n-- CHECK constraint ชื่อเดียวกับ Postgres (batch.ts แยกชนิด error ด้วยชื่อ)\n";
+    return { schema: schemaText, migration: header + withChecks(withQuotedJsonDefaults(migration)), notes };
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
 
-  const prismaBin = join(ROOT, "node_modules", "prisma", "build", "index.js");
-  const migration = execFileSync(process.execPath, [prismaBin, "migrate", "diff", "--from-empty", "--to-schema", OUT_SCHEMA, "--script"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    // migrate diff ไม่ต่อฐาน แต่ prisma.config.ts โหลด DATABASE_URL ให้ค่าว่างพอ
-    env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://unused" },
-  });
-  const header = "-- สร้างโดย scripts/d1/build-schema.ts ห้ามแก้ด้วยมือ\n-- CHECK constraint ชื่อเดียวกับ Postgres (batch.ts แยกชนิด error ด้วยชื่อ)\n";
-  writeFileSync(OUT_MIGRATION, header + withChecks(withQuotedJsonDefaults(migration)));
-
+function main() {
+  const { schema, migration, notes } = expected();
+  if (process.argv.includes("--check")) {
+    // ใช้ก่อน build ของ D1: schema หลักเปลี่ยนแล้วลืม npm run d1:schema = D1 ได้ตารางไม่ตรงกับโค้ด
+    const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").replace(/\r\n/g, "\n") : "");
+    const stale = [[OUT_SCHEMA, schema], [OUT_MIGRATION, migration]].filter(([path, text]) => read(path!) !== text!.replace(/\r\n/g, "\n"));
+    if (stale.length > 0) {
+      console.error(`prisma/d1 ไม่ตรงกับ prisma/schema.prisma (${stale.map(([path]) => path).join(", ")}) — รัน npm run d1:schema แล้ว commit`);
+      process.exit(1);
+    }
+    console.log("prisma/d1 ตรงกับ prisma/schema.prisma");
+    return;
+  }
+  writeFileSync(OUT_SCHEMA, schema);
+  writeFileSync(OUT_MIGRATION, migration);
   for (const note of notes) console.log(`  ${note}`);
   console.log(`เขียน ${OUT_SCHEMA}`);
   console.log(`เขียน ${OUT_MIGRATION}`);

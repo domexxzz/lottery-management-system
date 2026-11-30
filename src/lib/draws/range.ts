@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { inListSql } from "@/lib/sql-in-list";
 
 /**
  * กรองตามช่วงวันที่ของงวด (วันออกรางวัล) ไม่ใช่วันที่สร้างบิล
@@ -42,7 +43,7 @@ export function drawFilterSql(column: Prisma.Sql, filter: DrawFilter): Prisma.Sq
   if (filter === undefined) return Prisma.empty;
   if (typeof filter === "string") return Prisma.sql`AND ${column} = ${filter}`;
   if (filter.length === 0) return Prisma.sql`AND FALSE`;
-  return Prisma.sql`AND ${column} IN (${Prisma.join(filter)})`;
+  return Prisma.sql`AND ${inListSql(Prisma.sql`${column}`, filter)}`;
 }
 
 /** label แบบสั้น "ธ.ค. 69" · name แบบเต็ม "ธันวาคม 2569" */

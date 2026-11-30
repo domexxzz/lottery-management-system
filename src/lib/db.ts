@@ -1,3 +1,4 @@
+import { PrismaD1 } from "@prisma/adapter-d1";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { SQL_DIALECT } from "@/lib/sql-dialect";
@@ -23,7 +24,7 @@ const globalForPrisma = globalThis as unknown as {
 let nodeClient: PrismaClient | undefined;
 
 type CloudflareContext = {
-  env?: { HYPERDRIVE?: { connectionString?: string } };
+  env?: { HYPERDRIVE?: { connectionString?: string }; DB?: object };
   ctx?: object;
 };
 
@@ -76,7 +77,7 @@ const clientsByRequest = new WeakMap<object, PrismaClient>();
 function createClient(connectionString: string, singleUseSockets: boolean): PrismaClient {
   const schema = new URL(connectionString).searchParams.get("schema") ?? undefined;
 
-  return new PrismaClient({
+  const client = new PrismaClient({
     // Prisma 7 driver adapters do not infer `?schema=` from the connection URL.
     // Passing it explicitly keeps development and integration-test schemas isolated.
     adapter: new PrismaPg(
@@ -85,9 +86,73 @@ function createClient(connectionString: string, singleUseSockets: boolean): Pris
     ),
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
+  // client ที่ค้างจาก build ของ D1 (sqlite) ต่อ Postgres ไม่ได้ ล้มทันทีพร้อมบอกวิธีแก้ ไม่ใช่ error แปลก ๆ ตอน query แรก
+  if (providerOf(client) !== "postgresql") {
+    throw new Error(`@prisma/client ถูก generate เป็น ${providerOf(client)} แต่ SQL_DIALECT=postgres — รัน prisma generate ใหม่ (build ของ D1 อาจค้าง)`);
+  }
+  return client;
+}
+
+/*
+ * D1 (SQL_DIALECT=sqlite) — Phase 5
+ *
+ * client ต้อง generate จาก prisma/d1/schema.prisma (provider sqlite) ใช้ client ของ Postgres กับ D1 ไม่ได้
+ *   - build ของ Workers สำหรับ D1 (npm run cf:build:d1) generate client ของ D1 ลง @prisma/client
+ *     bundle จึงมี client ชุดเดียว
+ *   - บนเครื่องพัฒนา @prisma/client เป็นของ Postgres เทสที่รันบน D1 ใช้ client แยกที่ npm run d1:schema
+ *     สร้างไว้ใน node_modules/.prisma-d1 (โหลดตอนรันเท่านั้น bundler จึงไม่ดึงเข้า build)
+ * สอง client ใช้ @prisma/client-runtime-utils ร่วมกัน error class (instanceof) และ Prisma.sql จึงใช้ข้ามกันได้
+ * ชนิดของ model ตรงกันเพราะ schema สองฐานเหมือนกันทุกชนิด (ตรวจโดย scripts/d1/build-schema.ts)
+ */
+type PrismaClientClass = typeof PrismaClient;
+const d1Clients = new WeakMap<object, PrismaClient>();
+let d1ClientClass: PrismaClientClass | undefined;
+
+/** provider ที่ client ถูก generate มา ("postgresql" หรือ "sqlite") */
+function providerOf(client: PrismaClient): string {
+  return String((client as unknown as { _activeProvider?: string })._activeProvider);
+}
+
+function loadD1ClientClass(): PrismaClientClass {
+  if (d1ClientClass) return d1ClientClass;
+  // build ของ D1: @prisma/client คือ client ของ sqlite อยู่แล้ว (Prisma ปฏิเสธ adapter ของ sqlite
+  // ตั้งแต่ตอนสร้างถ้า client เป็นของ Postgres "is not compatible with the provider")
+  try {
+    const probe = new PrismaClient({ adapter: new PrismaD1({} as never) });
+    if (providerOf(probe) === "sqlite") return (d1ClientClass = PrismaClient);
+  } catch (error) {
+    if (!/not compatible with the provider/.test(error instanceof Error ? error.message : String(error))) throw error;
+  }
+  const nodeModule = typeof process !== "undefined" ? process.getBuiltinModule?.("node:module") : undefined;
+  if (!nodeModule) {
+    throw new Error("SQL_DIALECT=sqlite แต่ @prisma/client เป็นของ Postgres — build ของ Workers ต้องใช้ npm run cf:build:d1");
+  }
+  const load = nodeModule.createRequire(`${process.cwd()}/`);
+  try {
+    d1ClientClass = (load("./node_modules/.prisma-d1/client") as { PrismaClient: PrismaClientClass }).PrismaClient;
+  } catch (error) {
+    throw new Error("SQL_DIALECT=sqlite แต่ยังไม่มี client ของ D1 — รัน npm run d1:schema ก่อน", { cause: error });
+  }
+  return d1ClientClass;
+}
+
+function currentD1Client(): PrismaClient {
+  const binding = cloudflareContext()?.env?.DB;
+  if (!binding) throw new Error("SQL_DIALECT=sqlite แต่ไม่พบ D1 binding ชื่อ DB ใน Cloudflare context");
+  const cached = d1Clients.get(binding);
+  if (cached) return cached;
+  const ClientClass = loadD1ClientClass();
+  const client = new ClientClass({
+    adapter: new PrismaD1(binding as never),
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+  });
+  if (providerOf(client) !== "sqlite") throw new Error(`client ของ D1 ต้องเป็น sqlite ได้ ${providerOf(client)}`);
+  d1Clients.set(binding, client);
+  return client;
 }
 
 function currentClient(): PrismaClient {
+  if (SQL_DIALECT === "sqlite") return currentD1Client();
   const context = cloudflareContext();
   const hyperdriveUrl = context?.env?.HYPERDRIVE?.connectionString;
 

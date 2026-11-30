@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
+import { table } from "@/lib/batch";
+import { SQL_DIALECT } from "@/lib/sql-dialect";
 import type { AuditAction, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
@@ -92,26 +95,28 @@ type FingerprintOptions = {
 /**
  * ลายนิ้วมือของทุกตารางธุรกิจ: จำนวนแถวกับ md5 ของทุกแถวเรียงลำดับแน่นอน
  *
- * อ่านรายชื่อตารางจาก information_schema ไม่ใช่รายการที่เขียนมือ ตารางใหม่ที่ใครเพิ่มภายหลัง
+ * อ่านรายชื่อตารางจากฐานข้อมูลเอง (information_schema / sqlite_master) ไม่ใช่รายการที่เขียนมือ ตารางใหม่ที่ใครเพิ่มภายหลัง
  * จึงถูกเทียบด้วยโดยอัตโนมัติ คืนเป็น object ต่อตาราง toEqual จึงชี้ได้ว่าตารางไหนเปลี่ยน
- * ใช้ to_jsonb ลบคอลัมน์ที่ยกเว้นออกก่อน hash เพื่อให้ยกเว้นเฉพาะคอลัมน์ ไม่ใช่ทั้งตาราง
+ * ลบคอลัมน์ที่ยกเว้นออกก่อน hash เพื่อให้ยกเว้นเฉพาะคอลัมน์ ไม่ใช่ทั้งตาราง
+ * hash ใน TS จึงใช้ได้ทั้ง Postgres และ D1 (npm run test:d1) การเทียบเกิดในฐานเดียวกันเสมอ ชนิดที่ไดรเวอร์คืนจึงไม่ต้องตรงข้ามฐาน
  */
 async function fingerprint(options: FingerprintOptions = {}): Promise<Record<string, string>> {
-  const schema = testSchema();
-  const tables = await prisma.$queryRaw<{ name: string }[]>`
-    SELECT table_name AS name FROM information_schema.tables
-     WHERE table_schema = ${schema} AND table_type = 'BASE TABLE'
-     ORDER BY table_name`;
+  const tables = SQL_DIALECT === "sqlite"
+    ? await prisma.$queryRaw<{ name: string }[]>`SELECT "name" FROM sqlite_master WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%' AND "name" NOT LIKE '_cf_%' ORDER BY "name"`
+    : await prisma.$queryRaw<{ name: string }[]>`
+        SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = ${testSchema()} AND table_type = 'BASE TABLE'
+         ORDER BY table_name`;
   const result: Record<string, string> = {};
   for (const { name } of tables) {
     if (NON_BUSINESS_TABLES.has(name) || options.skipTables?.includes(name)) continue;
-    const columns = options.ignoreColumns?.[name] ?? [];
-    if (!/^[a-z_]+$/.test(name) || columns.some((column) => !/^[A-Za-z]+$/.test(column))) throw new Error(`ชื่อไม่ถูกต้อง: ${name}`);
-    const row = `(to_jsonb(t) - ARRAY[${columns.map((column) => `'${column}'`).join(", ")}]::text[])::text`;
-    const [hashed] = await prisma.$queryRawUnsafe<{ rows: bigint; hash: string }[]>(
-      `SELECT COUNT(*) AS rows, md5(COALESCE(string_agg(${row}, '|' ORDER BY ${row}), '')) AS hash FROM "${schema}"."${name}" t`,
-    );
-    result[name] = `${hashed!.rows}:${hashed!.hash}`;
+    const ignored = new Set(options.ignoreColumns?.[name] ?? []);
+    if (!/^[a-z_]+$/.test(name)) throw new Error(`ชื่อไม่ถูกต้อง: ${name}`);
+    const rows = await prisma.$queryRawUnsafe<Record<string, unknown>[]>(`SELECT * FROM ${table(name).sql} t`);
+    const texts = rows.map((row) => JSON.stringify(Object.keys(row).filter((key) => !ignored.has(key)).sort()
+      .map((key) => [key, row[key] instanceof Date ? (row[key] as Date).toISOString() : typeof row[key] === "bigint" ? String(row[key]) : row[key]])));
+    texts.sort();
+    result[name] = `${rows.length}:${createHash("md5").update(texts.join("|")).digest("hex")}`;
   }
   return result;
 }

@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { rawRows } from "@/lib/raw-rows";
 import { prisma } from "@/lib/db";
 import { auditStatement, BatchGuardError, chunked, execute, guard, runBatch, table } from "@/lib/batch";
 import { requirePermission, type Actor } from "@/lib/auth/context";
@@ -120,7 +121,7 @@ export type EvidenceDrawSummary = { drawId: string; drawName: string; drawDate: 
 /** หลักฐานที่มีอยู่ตอนนี้ แยกตามงวด ใช้แสดงในหน้าต่างยืนยันก่อนลบทั้งหมด */
 export async function evidenceSummaryByDraw(actor: Actor): Promise<{ total: number; draws: EvidenceDrawSummary[] }> {
   requirePermission(actor, "evidence.deleteAll");
-  const rows = await prisma.$queryRaw<{ drawId: string; drawName: string; drawDate: Date | null; count: number }[]>(Prisma.sql`
+  const rows = await rawRows<{ drawId: string; drawName: string; drawDate: Date | null; count: number }>(Prisma.sql`
     SELECT d.id AS "drawId", d.name AS "drawName", d."drawDate", CAST(COUNT(a.id) AS INTEGER) AS count
     FROM ${table("bill_attachments")} a
     JOIN ${table("bills")} b ON b.id = a."billId"
@@ -128,7 +129,7 @@ export async function evidenceSummaryByDraw(actor: Actor): Promise<{ total: numb
     WHERE a."organizationId" = ${actor.organizationId}
     GROUP BY d.id, d.name, d."drawDate", d."cutoffAt"
     ORDER BY d."cutoffAt" DESC
-  `);
+  `, { drawDate: "date" });
   return { total: rows.reduce((sum, row) => sum + row.count, 0), draws: rows };
 }
 

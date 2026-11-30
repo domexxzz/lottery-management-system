@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { containsText } from "@/lib/text-search";
 import { basename } from "node:path";
 import { AttachmentStatus, AttachmentType, PaymentVerificationStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -850,10 +851,10 @@ export async function listEvidenceReviewQueue(
     ...(filter.drawIds === undefined ? {} : { drawId: { in: filter.drawIds } }),
     ...(filter.query ? {
       OR: [
-        { billNumber: { contains: filter.query, mode: "insensitive" } },
-        { title: { contains: filter.query, mode: "insensitive" } },
-        { agent: { code: { contains: filter.query, mode: "insensitive" } } },
-        { agent: { name: { contains: filter.query, mode: "insensitive" } } },
+        { billNumber: containsText(filter.query) },
+        { title: containsText(filter.query) },
+        { agent: { code: containsText(filter.query) } },
+        { agent: { name: containsText(filter.query) } },
       ],
     } : {}),
   };

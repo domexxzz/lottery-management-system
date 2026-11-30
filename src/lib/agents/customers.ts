@@ -1,4 +1,5 @@
 import { moneyDecimal } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -24,7 +25,7 @@ function table(name: "agents" | "bills") {
 }
 
 async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter) {
-  const rows = await prisma.$queryRaw<CustomerQueryRow[]>(Prisma.sql`
+  const rows = await rawRows<CustomerQueryRow>(Prisma.sql`
     WITH normalized AS (
       SELECT b."agentId",
              CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
@@ -46,7 +47,7 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
     JOIN ${table("agents")} a ON a.id = n."agentId"
     GROUP BY n."agentId", a.code, a.name, n.key
     ORDER BY a.code, gross DESC, "billCount" DESC, name
-  `);
+  `, { gross: "bigint", payout: "bigint", lastBillAt: "date" });
 
   return rows.map((row) => ({
     agentId: row.agentId,

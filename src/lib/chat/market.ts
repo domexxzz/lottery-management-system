@@ -1,4 +1,5 @@
 import { moneyDecimal, moneyText } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -73,9 +74,7 @@ export type MarketInsight = {
 };
 
 async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"]> {
-  const rows = await prisma.$queryRaw<
-    { prize_type: string; stake: bigint | null; share: unknown; item_count: unknown }[]
-  >`
+  const rows = await rawRows<{ prize_type: string; stake: bigint | null; share: unknown; item_count: unknown }>(Prisma.sql`
     SELECT pt."name" AS prize_type,
            CAST(SUM(bi."stake") AS BIGINT) AS stake,
            100.0 * CAST(SUM(bi."stake") AS BIGINT) / NULLIF(SUM(CAST(SUM(bi."stake") AS BIGINT)) OVER (), 0) AS share,
@@ -88,7 +87,7 @@ async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"
     GROUP BY pt."name"
     ORDER BY CAST(SUM(bi."stake") AS BIGINT) DESC
     LIMIT 9
-  `;
+  `, { stake: "bigint" });
   return {
     detailsTruncated: rows.length > 8,
     details: rows.slice(0, 8).map((row, index) => ({
@@ -102,9 +101,7 @@ async function buildProductMix(actor: Actor): Promise<MarketInsight["productMix"
 }
 
 async function buildChannelMix(actor: Actor): Promise<MarketInsight["channelMix"]> {
-  const rows = await prisma.$queryRaw<
-    { code: string; sales: bigint | null; share: unknown; customers: unknown }[]
-  >`
+  const rows = await rawRows<{ code: string; sales: bigint | null; share: unknown; customers: unknown }>(Prisma.sql`
     SELECT a."code" AS code,
            CAST(SUM(b."totalStake") AS BIGINT) AS sales,
            100.0 * CAST(SUM(b."totalStake") AS BIGINT) / NULLIF(SUM(CAST(SUM(b."totalStake") AS BIGINT)) OVER (), 0) AS share,
@@ -116,7 +113,7 @@ async function buildChannelMix(actor: Actor): Promise<MarketInsight["channelMix"
     GROUP BY a."code"
     ORDER BY CAST(SUM(b."totalStake") AS BIGINT) DESC
     LIMIT 10
-  `;
+  `, { sales: "bigint" });
   return {
     activeAgents: rows.length,
     details: rows.map((row, index) => ({
@@ -175,7 +172,7 @@ async function buildConcentration(
 async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
   /* หนึ่งแถวต่องวด แล้วรวมเป็นเดือนฝั่ง TS แทน TO_CHAR ที่ SQLite ไม่มี
      ดู utc-month.ts ว่าทำไมเป็นเดือนแบบ UTC */
-  const perDraw = await prisma.$queryRaw<{ cutoff_at: RawInstant; sales: bigint | null }[]>`
+  const perDraw = await rawRows<{ cutoff_at: RawInstant; sales: bigint | null }>(Prisma.sql`
     SELECT d."cutoffAt" AS cutoff_at,
            COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
     FROM ${table("draws")} d
@@ -184,7 +181,7 @@ async function buildGrowth(actor: Actor): Promise<MarketInsight["growth"]> {
      AND b."status" IN (${COUNTED})
     WHERE d."organizationId" = ${actor.organizationId}
     GROUP BY d."id", d."cutoffAt"
-  `;
+  `, { sales: "bigint" });
   const months = groupByUtcMonth(perDraw, (row) => row.cutoff_at)
     .slice(0, 2)
     .map(({ period, rows }) => ({ period, sales: rows.reduce((sum, row) => sum + (row.sales ?? 0n), 0n) }));

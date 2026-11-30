@@ -18,5 +18,27 @@
       "id": "6243fd332df54545bac458f6cd513788",
       "remote": true
     }
-  ]
+  ],
+  /*
+   * D1 (Phase 5) — ยังไม่ใช่ค่าเริ่มต้น `npm run cf:deploy` ยัง deploy เวอร์ชัน Postgres (Hyperdrive) เหมือนเดิม
+   *
+   * worker ชื่อแยก (lottery789-d1) deploy env นี้แล้วไม่ทับ worker ที่ใช้งานจริง
+   * binding ของ env ไม่สืบจากด้านบน env นี้จึงไม่มี HYPERDRIVE ไม่มีทางต่อ Postgres production
+   * build ต้องใช้ `npm run cf:build:d1` (client ของ Prisma ต้องเป็นของ sqlite) ไม่ใช่ cf:build
+   * ทดสอบในเครื่อง: `npm run cf:preview:d1` (D1 ในเครื่องที่ .wrangler/state ไม่แตะ D1 จริง)
+   * database_id คือ D1 ที่เจ้าของสร้างไว้ (HANDOFF ข้อ 6) ใช้จริงเมื่อ deploy หรือรันคำสั่งด้วย --remote เท่านั้น
+   */
+  "env": {
+    "d1": {
+      "name": "lottery789-d1",
+      "vars": { "SQL_DIALECT": "sqlite" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_id": "c09be0d4-fcda-4154-90da-f5ca552332c9",
+          "migrations_dir": "prisma/d1/migrations"
+        }
+      ]
+    }
+  }
 }

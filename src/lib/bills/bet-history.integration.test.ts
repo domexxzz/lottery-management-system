@@ -295,6 +295,21 @@ describe("listBetBills — ตัวกรองอื่น", () => {
     expect(result.bills.map((bill) => bill.id)).toEqual([ids.partiallyCancelled]);
   });
 
+  /*
+   * D1 จำกัดรูปแบบ LIKE ไว้ 50 ไบต์ ภาษาไทยตัวละ 3 ไบต์ ชื่อ 22 ตัวเคยทำให้หน้าประวัติบิลล้มทั้งหน้าบน D1
+   * ("LIKE or GLOB pattern too complex") ตอนนี้ตัดคำค้นให้พอดี ผลยังมีบิลที่ชื่อตรงเสมอ (เทสนี้รันทั้งสองฐาน)
+   */
+  test("ค้นด้วยชื่อลูกค้าภาษาไทยยาว ไม่ล้มและยังเจอบิลที่ชื่อตรง", async () => {
+    const name = "สมชายใจดีมีเงินเยอะมากที่สุด";
+    const id = await slip(name, [{ status: "CONFIRMED", stake: 100, payout: 0 }]);
+    await slip("ลูกค้าอื่น", [{ status: "CONFIRMED", stake: 50, payout: 0 }]);
+
+    const result = await listBetBills(f.actors.AGENT1, { tab: "ALL", pageSize: 50, query: name });
+
+    expect(result.bills.map((bill) => bill.id)).toContain(id);
+    expect(result.bills.every((bill) => bill.title.startsWith("สมชาย"))).toBe(true);
+  });
+
   test("ค้นตามเลขบิล", async () => {
     await slip("รอผลใบเดียว", [{ status: "CONFIRMED", stake: 100, payout: 0 }]);
 

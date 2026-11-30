@@ -1,4 +1,5 @@
 import { moneyDecimal } from "@/lib/money";
+import { equalsText } from "@/lib/text-search";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { BillStatus, Prisma } from "@prisma/client";
@@ -27,7 +28,7 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
 
   const customerWhere: Prisma.BillWhereInput = {
     ...billScope(actor),
-    title: { equals: customerName, mode: "insensitive" },
+    title: equalsText(customerName),
     status: { in: COUNTED_STATUSES },
   };
 

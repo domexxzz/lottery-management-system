@@ -1,4 +1,5 @@
 import { Prisma, type BillStatus, type SettlementStatus } from "@prisma/client";
+import { inListSql } from "@/lib/batch";
 import type { Actor } from "@/lib/auth/context";
 import { orgScope, requirePermission } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -159,7 +160,7 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
         JOIN ${table("bills")} b ON b.id = i."billId"
         WHERE b."organizationId" = ${actor.organizationId}
           AND b."agentId" = ${agentId}
-          AND b."drawId" IN (${Prisma.join(drawIds)})
+          AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}
           AND CAST(b.status AS TEXT) IN (${Prisma.join(COUNTED_STATUSES)})
         GROUP BY b."drawId"
       `),
@@ -347,7 +348,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
       JOIN ${billsTable} b ON b.id = i."billId"
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."agentId" = ${actor.agentId}
-        AND b."drawId" IN (${Prisma.join(drawIds)})
+        AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}
         AND CAST(b.status AS TEXT) IN (${Prisma.join(COUNTED_STATUSES)})
       GROUP BY b."drawId"
     `),

@@ -1,4 +1,5 @@
 import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -112,7 +113,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
         commissionPromotionLaoRate: true,
       },
     }),
-    prisma.$queryRaw<StatRow[]>(Prisma.sql`
+    rawRows<StatRow>(Prisma.sql`
       WITH bill_agg AS (
         SELECT b."agentId", CAST(COUNT(*) AS INTEGER) AS "billCount",
                COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
@@ -163,8 +164,8 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
       LEFT JOIN settlement_agg sa ON sa."agentId" = a.id
       WHERE a."organizationId" = ${actor.organizationId}
         AND (a."userId" IS NULL OR u."deletedAt" IS NULL)
-    `),
-    prisma.$queryRaw<CustomerRow[]>(Prisma.sql`
+    `, { sales: "bigint", payout: "bigint", thaiCommission: "bigint", laoCommission: "bigint", commission: "bigint", net: "bigint", thaiSettledGross: "bigint", laoSettledGross: "bigint" }),
+    rawRows<CustomerRow>(Prisma.sql`
       WITH normalized_bills AS (
         SELECT b."agentId",
                CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
@@ -192,7 +193,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
       FROM ranked
       WHERE rank <= ${CUSTOMER_PREVIEW_LIMIT}
       ORDER BY "agentId", rank
-    `),
+    `, { gross: "bigint" }),
     /*
      * อัตราค่าคอมที่ใช้จริง หนึ่งแถวต่อ (agent, กลุ่มหวย, เข้าโปรฯ, อัตรา) ที่ไม่ซ้ำกัน
      *
@@ -202,7 +203,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
      * promo แปลงเป็น 0/1 ใน SQL เพราะ SQLite คืน boolean เป็นตัวเลขอยู่แล้ว
      * จะได้ชนิดเดียวกันทั้งสองฐาน
      */
-    prisma.$queryRaw<RateRow[]>(Prisma.sql`
+    rawRows<RateRow>(Prisma.sql`
       SELECT DISTINCT s."agentId",
              CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN 'THAI' ELSE 'LAO' END AS "group",
              CASE WHEN s."commissionPromotionApplied" THEN 1 ELSE 0 END AS promo,
@@ -212,7 +213,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
         ON d.id = s."drawId" AND d."organizationId" = s."organizationId"
       WHERE ${settlementWhere(actor, draws)}
         AND d."lotteryType" IN ('THAI_GOVERNMENT', 'LAO', 'LAO_SET')
-    `),
+    `, { rate: "bigint" }),
   ]);
 
   const ratesByAgent = new Map<string, Record<RateList, MoneyValue[]>>();

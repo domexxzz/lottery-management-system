@@ -3,6 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { DIALECT_SWITCH_MARKER } from "../src/lib/sql-dialect";
 
+/** term สูงสุดของ compound SELECT บน D1 (วัดแล้ว ดู scripts/d1/probe-storage.ts) */
+const D1_MAX_COMPOUND_TERMS = 5;
+
 /**
  * ตรวจว่าคิวรีดิบทุกประโยคที่ระบบยิงจริง SQLite ยอมรับหรือไม่
  *
@@ -177,6 +180,16 @@ async function main() {
       db.prepare(sql);
     } catch (error) {
       failures.push({ reason: reason(error instanceof Error ? error.message : String(error)), sql });
+      continue;
+    }
+    /*
+     * D1 รับ compound SELECT ได้ไม่เกิน 5 term (6 term ถูกปฏิเสธ "too many terms in compound SELECT"
+     * วัดบน D1 ของ Miniflare ดู scripts/d1/probe-storage.ts) แต่ node:sqlite ใช้ค่าเริ่มต้นของ SQLite (500) จึง prepare ผ่าน
+     * นับ UNION/INTERSECT/EXCEPT ทั้งประโยคแบบระวังไว้ก่อน (อาจนับเกินถ้าแยกอยู่คนละ subquery) เกิน 4 = ต้องดู
+     */
+    const compoundOperators = (sql.match(/\b(UNION(\s+ALL)?|INTERSECT|EXCEPT)\b/gi) ?? []).length;
+    if (compoundOperators >= D1_MAX_COMPOUND_TERMS) {
+      failures.push({ reason: `compound SELECT อาจเกิน ${D1_MAX_COMPOUND_TERMS} term ของ D1 (UNION/INTERSECT/EXCEPT ${compoundOperators} ครั้ง)`, sql });
     }
   }
 

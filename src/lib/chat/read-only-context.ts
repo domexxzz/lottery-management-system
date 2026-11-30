@@ -1,4 +1,5 @@
 import type { Actor } from "@/lib/auth/context";
+import { equalsText } from "@/lib/text-search";
 import { orgScope } from "@/lib/auth/context";
 import { Prisma } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -194,7 +195,7 @@ export async function buildReadOnlyBusinessContext(actor: Actor, rawQuery: strin
               ? {
                   OR: [
                     ...(billNumbers.length ? [{ billNumber: { in: billNumbers } }] : []),
-                    ...mentionedCustomers.map((row) => ({ title: { equals: row.title, mode: "insensitive" as const } })),
+                    ...mentionedCustomers.map((row) => ({ title: equalsText(row.title) })),
                     ...(mentionedAgents.length ? [{ agentId: { in: mentionedAgents.map((agent) => agent.id) } }] : []),
                     ...(mentionedDraws.length ? [{ drawId: { in: mentionedDraws.map((draw) => draw.id) } }] : []),
                   ],

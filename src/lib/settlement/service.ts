@@ -122,8 +122,32 @@ async function loadLaoSetPayoutRules(tx: TxClient, organizationId: string): Prom
   return rules;
 }
 
-/** บิลที่มีผลผูกพันของรอบ พร้อมรายการเลข โหลดครั้งเดียวแล้วใช้ทั้งคำนวณยอดและเขียนผล */
-function loadSettlementBills(tx: TxClient, drawId: string) {
+/**
+ * บิลที่มีผลผูกพันของรอบ พร้อมรายการเลข โหลดครั้งเดียวแล้วใช้ทั้งคำนวณยอดและเขียนผล
+ *
+ * ประเภทรางวัลของรายการโหลดแยกครั้งเดียวแล้วผูกใน TS ไม่ใช้ relation ซ้อน (items → prizeType)
+ * บน D1 Prisma แบ่ง IN ของ relation เป็นก้อนละ 98 ตัว relation ซ้อนจึงอ่าน prize_types หนึ่งครั้งต่อรายการ 98 แถว
+ * งวดขนาดจริง (~12,000 รายการ) เคยใช้ 150 คิวรีต่อการคำนวณหนึ่งครั้ง เกินเพดาน 50 คิวรีต่อ request ของ Workers Free
+ * (วัดด้วย npm run d1:measure) ประเภทรางวัลของงวดหนึ่งมีไม่กี่แถว อ่านครั้งเดียวพอ
+ */
+async function loadSettlementBills(tx: TxClient, drawId: string) {
+  const bills = await loadSettlementBillRows(tx, drawId);
+  const prizeTypeIds = [...new Set(bills.flatMap((bill) => bill.items.map((item) => item.prizeTypeId)))];
+  const prizeTypes = new Map((prizeTypeIds.length === 0 ? [] : await tx.prizeType.findMany({
+    where: { id: { in: prizeTypeIds } },
+    select: { id: true, code: true, matchRule: true },
+  })).map((row) => [row.id, { code: row.code, matchRule: row.matchRule }]));
+  return bills.map((bill) => ({
+    ...bill,
+    items: bill.items.map((item) => {
+      const prizeType = prizeTypes.get(item.prizeTypeId);
+      if (!prizeType) throw new Error(`ไม่พบประเภทรางวัล ${item.prizeTypeId} ของรายการ ${item.id}`);
+      return { ...item, prizeType };
+    }),
+  }));
+}
+
+function loadSettlementBillRows(tx: TxClient, drawId: string) {
   return tx.bill.findMany({
     where: { drawId, status: { in: ["LOCKED", "SETTLED"] } },
     select: {
@@ -153,7 +177,6 @@ function loadSettlementBills(tx: TxClient, drawId: string) {
           packagePrice: true,
           quantity: true,
           payoutRateSnapshot: true,
-          prizeType: { select: { code: true, matchRule: true } },
         },
       },
     },

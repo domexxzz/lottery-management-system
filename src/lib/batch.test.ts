@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { Prisma } from "@prisma/client";
 import { describe, expect, test } from "vitest";
-import { bangkokHourSql, DIALECT_SWITCH_MARKER, idListJsonSql } from "@/lib/batch";
+import { bangkokHourSql, DIALECT_SWITCH_MARKER, idListJsonSql, inListSql } from "@/lib/batch";
 
 /*
  * สาขา SQLite ของตัวช่วยที่สลับตาม SQL_DIALECT รันจริงบน node:sqlite (ตัวเดียวกับด่าน dialect)
@@ -69,5 +69,41 @@ describe("idListJsonSql", () => {
 
   test("สาขา Postgres มีป้ายให้ด่าน dialect ข้าม", () => {
     expect(idListJsonSql(Prisma.sql`"id"`, Prisma.sql`FROM bills`, "postgres").sql).toContain(DIALECT_SWITCH_MARKER);
+  });
+});
+
+describe("inListSql", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE draws ("id" TEXT)`);
+  const ids = Array.from({ length: 300 }, (_, index) => `d${index}`);
+  for (const id of ids) db.prepare(`INSERT INTO draws VALUES (?)`).run(id);
+  const count = (values: string[]) => {
+    const sql = inListSql(Prisma.sql`"id"`, values, "sqlite");
+    return (db.prepare(`SELECT COUNT(*) AS n FROM draws WHERE ${sql.sql}`).get(...(sql.values as string[])) as { n: number }).n;
+  };
+
+  test("SQLite: 300 id ใช้พารามิเตอร์เดียว (D1 รับได้ 100 ต่อคำสั่ง) และได้ครบทุกแถว", () => {
+    const sql = inListSql(Prisma.sql`"id"`, ids, "sqlite");
+    expect(sql.values).toHaveLength(1);
+    expect(count(ids)).toBe(300);
+    expect(count(["d1", "d299", "ไม่มี"])).toBe(2);
+  });
+
+  test("รายการว่างไม่ตรงแถวไหน (ไม่ใช่ IN () ที่ผิดไวยากรณ์)", () => {
+    expect(count([])).toBe(0);
+    expect(inListSql(Prisma.sql`"id"`, [], "postgres").sql).toBe("1 = 0");
+  });
+
+  test("Postgres: IN (...) แบบเดิม", () => {
+    const sql = inListSql(Prisma.sql`"id"`, ["a", "b"], "postgres");
+    expect(sql.sql).toBe(`"id" IN (?,?)`);
+    expect(sql.values).toEqual(["a", "b"]);
+  });
+
+  test("id ที่มีเครื่องหมายคำพูดหรือ backslash ถูก escape ใน JSON", () => {
+    const tricky = String.raw`a"b\c`;
+    expect(tricky).toHaveLength(5);
+    db.prepare(`INSERT INTO draws VALUES (?)`).run(tricky);
+    expect(count([tricky])).toBe(1);
   });
 });

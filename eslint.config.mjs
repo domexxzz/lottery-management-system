@@ -22,5 +22,6 @@ export default defineConfig([
       ...nextPlugin.configs["core-web-vitals"].rules,
     },
   },
-  globalIgnores([".next/**", ".open-next/**", "tmp/open-next-tmp*/**", "out/**", "build/**", "next-env.d.ts"]),
+  // .wrangler: ไฟล์ bundle ชั่วคราวของ wrangler dev/preview · src/generated: Prisma client ที่ generate (อยู่ใน .gitignore)
+  globalIgnores([".next/**", ".open-next/**", ".wrangler/**", "src/generated/**", "tmp/open-next-tmp*/**", "out/**", "build/**", "next-env.d.ts"]),
 ]);

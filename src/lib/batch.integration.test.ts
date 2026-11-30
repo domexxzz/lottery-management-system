@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { rawRows } from "@/lib/raw-rows";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import {
   auditJson,
@@ -118,8 +119,9 @@ describe("auditStatement", () => {
 
   test("ไม่มี before/after เก็บเป็น null ของฐานข้อมูล เหมือน writeAudit", async () => {
     await runBatch([auditStatement({ organizationId: f.org.id, actorId: null, action: "LOGIN_FAILED", entityType: "User", entityId: "u" }, new Date())]);
-    const [row] = await prisma.$queryRaw<{ before_null: boolean }[]>`
-      SELECT "before" IS NULL AS before_null FROM ${table("audit_events")} WHERE "entityId" = 'u'`;
+    // rawRows: boolean ของ D1 เป็น 0/1 ส่วน Postgres เป็น true/false
+    const [row] = await rawRows<{ before_null: boolean }>(Prisma.sql`
+      SELECT "before" IS NULL AS before_null FROM ${table("audit_events")} WHERE "entityId" = 'u'`, { before_null: "boolean" });
     expect(row?.before_null).toBe(true);
   });
 

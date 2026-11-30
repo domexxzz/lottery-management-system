@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { containsText, likeContainsPattern } from "@/lib/text-search";
+import { rawRows } from "@/lib/raw-rows";
 import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
 import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
@@ -20,7 +22,7 @@ import {
 } from "./validation";
 import { loadCapOverrides, loadNumberUsage } from "@/lib/draws/number-cap";
 import { numbersOverCap, releaseNumbersStatements, reserveNumbersStatements } from "@/lib/draws/number-usage";
-import {
+import { inListSql,
   auditStatement,
   BatchConstraintError,
   BatchGuardError,
@@ -1692,8 +1694,8 @@ function betBaseWhere(actor: Actor, filter: BetBillFilter): Prisma.BillWhereInpu
     }),
     ...(query && {
       OR: [
-        { billNumber: { contains: query, mode: "insensitive" } },
-        { title: { contains: query, mode: "insensitive" } },
+        { billNumber: containsText(query) },
+        { title: containsText(query) },
       ],
     }),
     ...((filter.dateFrom || filter.dateTo) && {
@@ -1753,8 +1755,9 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
     : null;
 
   const query = filter.query?.trim();
-  // ILIKE ของ Postgres ไม่สนตัวพิมพ์ แต่ % กับ _ เป็นอักขระแทนตัวอื่น ต้อง escape
-  const likePattern = query ? `%${query.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%` : null;
+  // LOWER ทั้งสองข้างแทน ILIKE (SQLite ไม่มี) และ % กับ _ เป็นอักขระแทนตัวอื่น ต้อง escape
+  // escape แล้วตัดให้ไม่เกินเพดาน LIKE 50 ไบต์ของ D1 (ดู likeContainsPattern)
+  const likePattern = query ? likeContainsPattern(query) : null;
 
   /*
    * นับ จัดกลุ่ม เรียง และแบ่งหน้าในฐานข้อมูลด้วยคิวรีเดียว
@@ -1798,13 +1801,13 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
    * การแยกเป็นแถวแบบ UNION ALL ใช้ได้ทั้งสองฐานและยังเป็นคิวรีเดียวเหมือนเดิม
    * จึงไม่เสียรอบเดินทางที่ตั้งใจประหยัดไว้
    */
-  const summaryRows = await prisma.$queryRaw<{
+  const summaryRows = await rawRows<{
     kind: string;
     key: string | null;
     /** จำนวนเต็ม: ยอดเงินเป็นสตางค์ ส่วนที่เหลือเป็นจำนวนนับ */
     num: bigint | null;
     ord: number;
-  }[]>(Prisma.sql`
+  }>(Prisma.sql`
     WITH matched AS (
       SELECT DISTINCT COALESCE(b."slipId", b."id") AS slip_id
       FROM ${table("bills")} b
@@ -1815,7 +1818,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
           ? Prisma.empty
           : drawIds.length === 0
             ? Prisma.sql`AND FALSE`
-            : Prisma.sql`AND b."drawId" IN (${Prisma.join(drawIds)})`}
+            : Prisma.sql`AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}`}
         ${likePattern === null
           ? Prisma.empty
           : Prisma.sql`AND (LOWER(b."billNumber") LIKE LOWER(${likePattern}) ESCAPE '\\' OR LOWER(b."title") LIKE LOWER(${likePattern}) ESCAPE '\\')`}
@@ -1871,17 +1874,36 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
       ORDER BY ${order}
       LIMIT ${pageSize}
       OFFSET (SELECT (page - 1) * ${pageSize} FROM shown)
-    )
+    ),
+    /*
+     * ค่าสรุปทั้งหกอยู่ในแถวเดียว แล้วกระจายเป็นแถวละค่าด้วย kinds
+     * D1 รับ compound SELECT ได้ไม่เกิน 5 term (วัดบน D1 ของ Miniflare: 6 term ถูกปฏิเสธ
+     * "too many terms in compound SELECT") เดิม UNION ALL 8 term ใช้บน D1 ไม่ได้ ตอนนี้เหลือ 3 term
+     * VALUES หลายแถวไม่ใช่ compound term จึงไม่ติดเพดานนี้
+     */
+    scalars AS (
+      SELECT (SELECT COALESCE(CAST(SUM(total_stake) AS BIGINT), 0) FROM classified WHERE has_active = 1) AS active_stake,
+             (SELECT COALESCE(CAST(SUM(total_payout) AS BIGINT), 0) FROM classified WHERE has_active = 1) AS active_payout,
+             (SELECT CAST(MAX(highest_sequence) AS BIGINT) FROM classified) AS highest_sequence,
+             CAST(total AS BIGINT) AS total, CAST(page_count AS BIGINT) AS page_count, CAST(page AS BIGINT) AS page
+      FROM shown
+    ),
+    kinds (kind) AS (VALUES ('active_stake'), ('active_payout'), ('highest_sequence'), ('total'), ('page_count'), ('page'))
     SELECT 'tally' AS kind, tab AS key, CAST(COUNT(*) AS BIGINT) AS num, 0 AS ord
     FROM classified GROUP BY tab
-    UNION ALL SELECT 'active_stake', NULL, COALESCE(CAST(SUM(total_stake) AS BIGINT), 0), 0 FROM classified WHERE has_active = 1
-    UNION ALL SELECT 'active_payout', NULL, COALESCE(CAST(SUM(total_payout) AS BIGINT), 0), 0 FROM classified WHERE has_active = 1
-    UNION ALL SELECT 'highest_sequence', NULL, CAST(MAX(highest_sequence) AS BIGINT), 0 FROM classified
-    UNION ALL SELECT 'total', NULL, CAST(total AS BIGINT), 0 FROM shown
-    UNION ALL SELECT 'page_count', NULL, CAST(page_count AS BIGINT), 0 FROM shown
-    UNION ALL SELECT 'page', NULL, CAST(page AS BIGINT), 0 FROM shown
+    UNION ALL
+    SELECT k.kind, NULL,
+           CASE k.kind
+             WHEN 'active_stake' THEN s.active_stake
+             WHEN 'active_payout' THEN s.active_payout
+             WHEN 'highest_sequence' THEN s.highest_sequence
+             WHEN 'total' THEN s.total
+             WHEN 'page_count' THEN s.page_count
+             ELSE s.page
+           END, 0
+    FROM kinds k CROSS JOIN scalars s
     UNION ALL SELECT 'page_id', slip_id, CAST(0 AS BIGINT), CAST(ord AS INTEGER) FROM picked
-  `);
+  `, { num: "bigint" });
 
   const scalar = (kind: string): bigint | null => summaryRows.find((row) => row.kind === kind)?.num ?? null;
   const tally = new Map<string, number>(

@@ -12,6 +12,12 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["next", "start", "-p", "3002"],
       "port": 3002
+    },
+    {
+      "name": "lottery-d1-preview",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["opennextjs-cloudflare", "preview", "--env", "d1", "--port", "8787"],
+      "port": 8787
     }
   ]
 }

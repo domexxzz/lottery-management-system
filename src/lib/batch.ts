@@ -264,6 +264,7 @@ export function jsonTextSql(parts: readonly (string | Prisma.Sql)[]): JsonTextSq
 }
 
 export { DIALECT_SWITCH_MARKER, SQL_DIALECT } from "@/lib/sql-dialect";
+export { inListSql } from "@/lib/sql-in-list";
 
 /**
  * อาร์เรย์ JSON ของ id จากคิวรี (เช่น บิลที่ถูกปิดพร้อมกันทั้งงวด) ใช้ใน audit ระดับงวด
@@ -293,6 +294,7 @@ export function bangkokHourSql(column: Prisma.Sql, dialect = SQL_DIALECT): Prism
   }
   return Prisma.sql`CAST(strftime('%H', CASE WHEN typeof(${column}) IN ('integer', 'real') THEN datetime(${column} / 1000, 'unixepoch') ELSE ${column} END, '+7 hours') AS INTEGER)`;
 }
+
 
 /** ข้อความใน JSON string โดยไม่มีเครื่องหมายคำพูดหัวท้าย ใช้ต่อกับส่วนที่มาจาก SQL */
 export function jsonEscape(value: string): string {

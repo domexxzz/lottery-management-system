@@ -11,6 +11,10 @@
 
 generator client {
   provider = "prisma-client-js"
+}
+
+generator d1local {
+  provider = "prisma-client-js"
   output   = "../../node_modules/.prisma-d1/client"
 }
 

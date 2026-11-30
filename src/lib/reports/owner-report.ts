@@ -1,4 +1,6 @@
 import { Prisma, type DrawStatus, type LotteryType } from "@prisma/client";
+import { rawRows } from "@/lib/raw-rows";
+import { inListSql } from "@/lib/batch";
 import { moneyDecimal } from "@/lib/money";
 import { databaseSchema, prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -43,7 +45,7 @@ function table(name: Table) {
 
 /** เงื่อนไขกรองบิลตามขอบเขต (อ้าง alias b ของตาราง bills) */
 function billScopeSql(actor: Actor, scope: ReportScope) {
-  if (scope.kind === "draw") return Prisma.sql`b."drawId" IN (${Prisma.join(scope.drawIds)})`;
+  if (scope.kind === "draw") return Prisma.sql`${inListSql(Prisma.sql`b."drawId"`, scope.drawIds)}`;
   if (isAllLotteries(scope.lotteries)) return Prisma.sql`TRUE`;
   return Prisma.sql`b."drawId" IN (
     SELECT d.id FROM ${table("draws")} d
@@ -211,11 +213,11 @@ export function defaultReportDraw<T extends { status: DrawStatus }>(draws: reado
 async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<Map<string, DrawMoney>> {
   if (draws.length === 0) return new Map();
   const ids = [...new Set(draws.flatMap((draw) => draw.memberIds))];
-  const [rows, agentPairs] = await Promise.all([prisma.$queryRaw<{
+  const [rows, agentPairs] = await Promise.all([rawRows<{
     drawId: string; billCount: number; agentCount: number;
     gross: bigint | null; payout: bigint | null;
     settlementCount: number; commission: bigint | null; net: bigint | null;
-  }[]>(Prisma.sql`
+  }>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."drawId",
              CAST(COUNT(*) AS INTEGER) AS "billCount",
@@ -225,7 +227,7 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
-        AND b."drawId" IN (${Prisma.join(ids)})
+        AND ${inListSql(Prisma.sql`b."drawId"`, ids)}
       GROUP BY b."drawId"
     ), settlement_agg AS (
       SELECT s."drawId", CAST(COUNT(*) AS INTEGER) AS "settlementCount",
@@ -233,7 +235,7 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
              COALESCE(CAST(SUM(s.net) AS BIGINT), 0) AS net
       FROM ${table("settlements")} s
       WHERE s."organizationId" = ${actor.organizationId}
-        AND s."drawId" IN (${Prisma.join(ids)})
+        AND ${inListSql(Prisma.sql`s."drawId"`, ids)}
       GROUP BY s."drawId"
     )
     SELECT ba."drawId", ba."billCount", ba."agentCount", ba.gross, ba.payout,
@@ -242,12 +244,12 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
            COALESCE(sa.net, 0) AS net
     FROM bill_agg ba
     LEFT JOIN settlement_agg sa ON sa."drawId" = ba."drawId"
-  `), prisma.$queryRaw<{ drawId: string; agentId: string }[]>(Prisma.sql`
+  `, { gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" }), prisma.$queryRaw<{ drawId: string; agentId: string }[]>(Prisma.sql`
     SELECT DISTINCT b."drawId", b."agentId"
     FROM ${table("bills")} b
     WHERE b."organizationId" = ${actor.organizationId}
       AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
-      AND b."drawId" IN (${Prisma.join(ids)})
+      AND ${inListSql(Prisma.sql`b."drawId"`, ids)}
   `)]);
   const byId = new Map(rows.map((row) => [row.drawId, row]));
   return new Map(draws.map((draw) => {
@@ -274,12 +276,12 @@ async function moneyByDraw(actor: Actor, draws: readonly ReportDraw[]): Promise<
 async function agentsOf(actor: Actor, scope: ReportScope): Promise<{ rows: AgentMoney[]; total: number }> {
   // งวดเดียวใช้ Settlement ของงวดนั้นตามเดิม ทุกงวดรวมเฉพาะ Settlement ของงวดที่คำนวณแล้ว
   const settlementFilter = scope.kind === "draw"
-    ? Prisma.sql`s."drawId" IN (${Prisma.join(scope.drawIds)})`
+    ? Prisma.sql`${inListSql(Prisma.sql`s."drawId"`, scope.drawIds)}`
     : Prisma.sql`s."drawId" IN (${settledDrawsSql(actor, scope.lotteries)})`;
-  const rows = await prisma.$queryRaw<{
+  const rows = await rawRows<{
     agentId: string; code: string; name: string; billCount: number;
     gross: bigint | null; payout: bigint | null; commission: bigint | null; net: bigint | null; total: number;
-  }[]>(Prisma.sql`
+  }>(Prisma.sql`
     WITH bill_agg AS (
       SELECT b."agentId", CAST(COUNT(*) AS INTEGER) AS "billCount",
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS gross,
@@ -303,7 +305,7 @@ async function agentsOf(actor: Actor, scope: ReportScope): Promise<{ rows: Agent
     LEFT JOIN settlement_agg sa ON sa."agentId" = ba."agentId"
     ORDER BY ba.gross DESC, a.code ASC
     LIMIT ${TOP_ROWS}
-  `);
+  `, { gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
   return {
     total: rows[0]?.total ?? 0,
     rows: rows.map((row) => ({
@@ -320,10 +322,10 @@ async function agentsOf(actor: Actor, scope: ReportScope): Promise<{ rows: Agent
 }
 
 async function prizesOf(actor: Actor, scope: ReportScope): Promise<PrizeMoney[]> {
-  const rows = await prisma.$queryRaw<{
+  const rows = await rawRows<{
     code: number; name: string; itemCount: number; winnerCount: number;
     gross: bigint | null; settledGross: bigint | null; payout: bigint | null;
-  }[]>(Prisma.sql`
+  }>(Prisma.sql`
     SELECT pt.code, pt.name,
            CAST(COUNT(i.id) AS INTEGER) AS "itemCount",
            CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS "winnerCount",
@@ -339,13 +341,13 @@ async function prizesOf(actor: Actor, scope: ReportScope): Promise<PrizeMoney[]>
       AND ${billScopeSql(actor, scope)}
     GROUP BY pt.id, pt.code, pt.name
     ORDER BY payout DESC, gross DESC, pt.code ASC
-  `);
+  `, { gross: "bigint", settledGross: "bigint", payout: "bigint" });
   return rows.map((row) => ({ ...row, gross: dec(row.gross), settledGross: dec(row.settledGross), payout: dec(row.payout) }));
 }
 
 async function winnersOf(actor: Actor, scope: ReportScope): Promise<WinnerSummary> {
   const [totals, top] = await Promise.all([
-    prisma.$queryRaw<{ billCount: number; itemCount: number; customerCount: number; payout: bigint | null }[]>(Prisma.sql`
+    rawRows<{ billCount: number; itemCount: number; customerCount: number; payout: bigint | null }>(Prisma.sql`
       SELECT CAST(COUNT(DISTINCT b.id) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS "billCount",
              CAST(COUNT(i.id) FILTER (WHERE i."isWinner") AS INTEGER) AS "itemCount",
              -- คู่ (agent, ลูกค้า) ต่อเป็นข้อความเดียว เพราะ SQLite ไม่รับ COUNT(DISTINCT (a, b))
@@ -357,11 +359,11 @@ async function winnersOf(actor: Actor, scope: ReportScope): Promise<WinnerSummar
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
         AND ${billScopeSql(actor, scope)}
-    `),
-    prisma.$queryRaw<{
+    `, { payout: "bigint" }),
+    rawRows<{
       billId: string; sequence: number | null; customer: string; agentCode: string; agentName: string;
       drawName: string; drawDate: Date | null; lotteryType: LotteryType; winningItems: number; payout: bigint | null;
-    }[]>(Prisma.sql`
+    }>(Prisma.sql`
       SELECT b.id AS "billId", b."drawSequence" AS sequence, b.title AS customer,
              a.code AS "agentCode", a.name AS "agentName",
              d.name AS "drawName", d."drawDate", d."lotteryType",
@@ -376,7 +378,7 @@ async function winnersOf(actor: Actor, scope: ReportScope): Promise<WinnerSummar
         AND ${billScopeSql(actor, scope)}
       ORDER BY b."totalPayout" DESC, b."createdAt" ASC
       LIMIT ${TOP_ROWS}
-    `),
+    `, { drawDate: "date", payout: "bigint" }),
   ]);
   const row = totals[0];
   return {

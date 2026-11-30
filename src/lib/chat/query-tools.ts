@@ -1,4 +1,5 @@
 import { moneyText } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { Actor } from "@/lib/auth/context";
@@ -90,9 +91,7 @@ const drawProfitRanking = define({
     limit: limitSchema,
   }),
   async run(actor, params) {
-    const rows = await prisma.$queryRaw<
-      { draw_name: string; cutoff_at: Date; gross: bigint | null; payout: bigint | null; commission: bigint | null; net: bigint | null }[]
-    >`
+    const rows = await rawRows<{ draw_name: string; cutoff_at: Date; gross: bigint | null; payout: bigint | null; commission: bigint | null; net: bigint | null }>(Prisma.sql`
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
              CAST(SUM(s."gross") AS BIGINT) AS gross,
@@ -105,7 +104,7 @@ const drawProfitRanking = define({
       GROUP BY d."id", d."name", d."cutoffAt"
       ORDER BY CAST(SUM(s."net") AS BIGINT) ${params.order === "best" ? Prisma.raw("DESC") : Prisma.raw("ASC")}
       LIMIT ${params.limit}
-    `;
+    `, { cutoff_at: "date", gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
     return {
       coverage: "ทุกรอบที่คำนวณ Settlement แล้ว รอบที่ยังไม่คำนวณไม่อยู่ในผลนี้",
       rows: rows.map((row, index) => ({
@@ -136,16 +135,14 @@ const customerRanking = define({
         : params.metric === "winnings"
           ? Prisma.raw('SUM(b."totalPayout")')
           : Prisma.raw('SUM(b."totalStake")');
-    const rows = await prisma.$queryRaw<
-      {
+    const rows = await rawRows<{
         customer_reference: string;
         bills: unknown;
         draws_played: unknown;
         spend: bigint | null;
         avg_bill: bigint | null;
         winnings: bigint | null;
-      }[]
-    >`
+      }>(Prisma.sql`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
              COUNT(DISTINCT b."drawId") AS draws_played,
@@ -160,7 +157,7 @@ const customerRanking = define({
       GROUP BY b."title"
       ORDER BY ${orderBy} DESC, b."title" ASC
       LIMIT ${params.limit}
-    `;
+    `, { spend: "bigint", avg_bill: "bigint", winnings: "bigint" });
     return {
       coverage: "ลูกค้าทุกรายจากบิลที่ยืนยันแล้วทุกรอบ ระบุด้วยรหัสอ้างอิงลูกค้าในบิล",
       rows: rows.map((row, index) => ({
@@ -185,16 +182,14 @@ const customerDetail = define({
     limit: limitSchema,
   }),
   async run(actor, params) {
-    const rows = await prisma.$queryRaw<
-      {
+    const rows = await rawRows<{
         draw_name: string;
         cutoff_at: Date;
         draw_sequence: number | null;
         stake: bigint | null;
         payout: bigint | null;
         items: unknown;
-      }[]
-    >`
+      }>(Prisma.sql`
       SELECT d."name" AS draw_name,
              d."cutoffAt" AS cutoff_at,
              b."drawSequence" AS draw_sequence,
@@ -208,7 +203,7 @@ const customerDetail = define({
         AND b."title" = ${params.customerReference}
       ORDER BY d."cutoffAt" DESC
       LIMIT ${params.limit}
-    `;
+    `, { cutoff_at: "date", stake: "bigint", payout: "bigint" });
     return {
       coverage: `บิลที่ยืนยันแล้วของลูกค้า ${sanitizeLabel(params.customerReference)} เรียงจากรอบล่าสุด`,
       rows: rows.map((row) => ({
@@ -249,9 +244,7 @@ const numberDemand = define({
       ? Prisma.sql`AND b."drawId" = ${currentDraw.id}`
       : Prisma.empty;
 
-    const rows = await prisma.$queryRaw<
-      { number: string; prize_type: string; item_count: unknown; stake: bigint | null }[]
-    >`
+    const rows = await rawRows<{ number: string; prize_type: string; item_count: unknown; stake: bigint | null }>(Prisma.sql`
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
@@ -265,7 +258,7 @@ const numberDemand = define({
       GROUP BY bi."number", pt."name"
       ORDER BY COUNT(*) DESC, CAST(SUM(bi."stake") AS BIGINT) DESC, bi."number" ASC
       LIMIT ${params.limit}
-    `;
+    `, { stake: "bigint" });
     return {
       coverage: currentDraw
         ? `เฉพาะรอบ ${sanitizeLabel(currentDraw.name)}`
@@ -287,9 +280,7 @@ const prizeTypeMix = define({
     "สัดส่วนยอดขายแยกตามประเภทรางวัล ใช้ตอบ ลูกค้าชอบเล่นอะไร ประเภทไหนขายดี product mix",
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
-    const rows = await prisma.$queryRaw<
-      { prize_type: string; item_count: unknown; stake: bigint | null; share: Prisma.Decimal | null }[]
-    >`
+    const rows = await rawRows<{ prize_type: string; item_count: unknown; stake: bigint | null; share: Prisma.Decimal | null }>(Prisma.sql`
       SELECT pt."name" AS prize_type,
              COUNT(*) AS item_count,
              CAST(SUM(bi."stake") AS BIGINT) AS stake,
@@ -305,7 +296,7 @@ const prizeTypeMix = define({
       GROUP BY pt."name"
       ORDER BY CAST(SUM(bi."stake") AS BIGINT) DESC
       LIMIT ${params.limit}
-    `;
+    `, { stake: "bigint" });
     return {
       coverage: "ทุกรอบจากบิลที่ยืนยันแล้ว sharePercent คือสัดส่วนยอดเดิมพันของทั้งระบบ",
       rows: rows.map((row, index) => ({
@@ -324,16 +315,14 @@ const agentPerformance = define({
   description: "ผลงานตัวแทน ใช้ตอบ Agent คนไหนขายดี ยอดตัวแทน ช่องทางไหนทำเงิน",
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
-    const rows = await prisma.$queryRaw<
-      {
+    const rows = await rawRows<{
         code: string;
         name: string;
         bills: unknown;
         customers: unknown;
         sales: bigint | null;
         payout: bigint | null;
-      }[]
-    >`
+      }>(Prisma.sql`
       SELECT a."code" AS code,
              a."name" AS name,
              COUNT(b."id") AS bills,
@@ -348,7 +337,7 @@ const agentPerformance = define({
       GROUP BY a."id", a."code", a."name"
       ORDER BY COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) DESC, a."code" ASC
       LIMIT ${params.limit}
-    `;
+    `, { sales: "bigint", payout: "bigint" });
     return {
       coverage: "ตัวแทนทุกรายในองค์กร รวมรายที่ยังไม่มียอดขาย",
       rows: rows.map((row, index) => ({
@@ -373,9 +362,7 @@ const salesByMonth = define({
     /* หนึ่งแถวต่องวด แล้วรวมเป็นเดือนฝั่ง TS แทน TO_CHAR ที่ SQLite ไม่มี
        จำนวนงวดต่อองค์กรน้อย การดึงทุกงวดจึงไม่ใช่ภาระ ยอดเงินรวมด้วย bigint
        จึงไม่มีเศษหาย ดู utc-month.ts ว่าทำไมเป็นเดือนแบบ UTC */
-    const perDraw = await prisma.$queryRaw<
-      { cutoff_at: RawInstant; bills: unknown; sales: bigint | null; payout: bigint | null }[]
-    >`
+    const perDraw = await rawRows<{ cutoff_at: RawInstant; bills: unknown; sales: bigint | null; payout: bigint | null }>(Prisma.sql`
       SELECT d."cutoffAt" AS cutoff_at,
              COUNT(b."id") AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
@@ -386,7 +373,7 @@ const salesByMonth = define({
        AND b."status" IN (${COUNTED})
       WHERE d."organizationId" = ${actor.organizationId}
       GROUP BY d."id", d."cutoffAt"
-    `;
+    `, { sales: "bigint", payout: "bigint" });
     const months = groupByUtcMonth(perDraw, (row) => row.cutoff_at).slice(0, params.limit);
     return {
       coverage: "จัดกลุ่มตามเดือนของเวลาปิดรับ เรียงจากเดือนล่าสุด",
@@ -419,9 +406,7 @@ const churnedCustomers = define({
     if (recent.length === 0) return { coverage: "ยังไม่มีรอบในระบบ", rows: [] };
 
     const recentIds = recent.map((draw) => draw.id);
-    const rows = await prisma.$queryRaw<
-      { customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: RawInstant }[]
-    >`
+    const rows = await rawRows<{ customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: RawInstant }>(Prisma.sql`
       SELECT b."title" AS customer_reference,
              COUNT(*) AS bills,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend,
@@ -445,7 +430,7 @@ const churnedCustomers = define({
       HAVING COUNT(*) FILTER (WHERE b."drawId" IN (${Prisma.join(recentIds)})) = 0
       ORDER BY CAST(SUM(b."totalStake") AS BIGINT) DESC, b."title" ASC
       LIMIT ${params.limit}
-    `;
+    `, { spend: "bigint" });
     return {
       coverage: `ลูกค้าที่ไม่มีบิลเลยใน ${recent.length} รอบล่าสุด เรียงจากยอดซื้อเดิมมากที่สุด`,
       rows: rows.map((row, index) => ({
@@ -481,9 +466,7 @@ const riskByNumber = define({
         rows: [],
       };
     }
-    const rows = await prisma.$queryRaw<
-      { number: string; prize_type: string; item_count: unknown; stake: bigint | null; payout: bigint | null }[]
-    >`
+    const rows = await rawRows<{ number: string; prize_type: string; item_count: unknown; stake: bigint | null; payout: bigint | null }>(Prisma.sql`
       SELECT bi."number" AS number,
              pt."name" AS prize_type,
              COUNT(*) AS item_count,
@@ -502,7 +485,7 @@ const riskByNumber = define({
       GROUP BY bi."number", pt."name"
       ORDER BY CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT) DESC
       LIMIT ${params.limit}
-    `;
+    `, { stake: "bigint", payout: "bigint" });
     return {
       coverage: `ภาระผูกพันของรอบ ${sanitizeLabel(draw.name)} คำนวณจากอัตราจ่ายที่ล็อกไว้ตอนยืนยันบิล`,
       rows: rows.map((row, index) => ({
@@ -534,8 +517,7 @@ const customerNumberRepeat = define({
      * การซื้อเลขเดิมซ้ำจึงเกิดได้สองทาง: คนละบิล หรือเลขเดียวกันคนละประเภทรางวัล
      * ถ้าแยกตามประเภทรางวัลด้วย จะมองไม่เห็นกรณีหลังซึ่งเป็นพฤติกรรมที่ผู้ถามสนใจ
      */
-    const rows = await prisma.$queryRaw<
-      {
+    const rows = await rawRows<{
         customer_reference: string;
         number: string;
         item_count: unknown;
@@ -543,8 +525,7 @@ const customerNumberRepeat = define({
         bills: unknown;
         draws: unknown;
         prize_types: unknown;
-      }[]
-    >`
+      }>(Prisma.sql`
       SELECT b."title" AS customer_reference,
              bi."number" AS number,
              COUNT(*) AS item_count,
@@ -560,7 +541,7 @@ const customerNumberRepeat = define({
       HAVING COUNT(*) >= ${params.minItems}
       ORDER BY COUNT(*) DESC, CAST(SUM(bi."stake") AS BIGINT) DESC, b."title" ASC
       LIMIT ${params.limit}
-    `;
+    `, { stake: "bigint" });
     return {
       coverage: `ลูกค้าที่ซื้อเลขเดียวกันตั้งแต่ ${params.minItems} รายการขึ้นไป นับข้ามทุกบิลและทุกรอบจากบิลที่ยืนยันแล้ว`,
       rows: rows.map((row, index) => ({

@@ -3,6 +3,7 @@ import type { Role } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { Actor } from "@/lib/auth/context";
 import { toRateE4 } from "@/lib/money";
+import { SQL_DIALECT } from "@/lib/sql-dialect";
 
 /**
  * ข้อมูลตั้งต้นสำหรับ integration test
@@ -20,7 +21,26 @@ const PASSWORD_HASH = "$argon2id$v=19$m=19456,t=2,p=1$notarealhash$notarealhash"
  * ใช้ TRUNCATE CASCADE เพราะเร็วกว่า deleteMany และไม่ต้องไล่ลำดับ FK เอง
  * _prisma_migrations ไม่ถูกแตะ เพราะเป็นประวัติ migration ไม่ใช่ข้อมูลทดสอบ
  */
+/**
+ * ล้าง D1 ของชุดเทส (vitest.d1.config.mts) ลบทุกตารางในก้อนเดียว โดยเลื่อนการตรวจ foreign key ไปตอนจบก้อน
+ * ล้างได้เฉพาะ D1 ที่ setup-d1.ts สร้างในหน่วยความจำ ไม่มีทางชี้ D1 จริง
+ */
+async function resetD1Database(): Promise<void> {
+  type D1 = {
+    prepare(sql: string): { all(): Promise<{ results: { name: string }[] }> };
+    batch(statements: unknown[]): Promise<unknown>;
+  };
+  const db = (globalThis as Record<string, unknown>).__D1_TEST_DATABASE__ as D1 | undefined;
+  if (!db) throw new Error("ปฏิเสธการล้างฐานข้อมูล: ไม่ใช่ D1 ของชุดเทส (ดู src/test/setup-d1.ts)");
+  const { results } = await db.prepare(`SELECT "name" FROM sqlite_master WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%' AND "name" NOT LIKE '_cf_%'`).all();
+  await db.batch([
+    db.prepare("PRAGMA defer_foreign_keys = on"),
+    ...results.map(({ name }) => db.prepare(`DELETE FROM "${name.replaceAll('"', '""')}"`)),
+  ]);
+}
+
 export async function resetDatabase(): Promise<void> {
+  if (SQL_DIALECT === "sqlite") return resetD1Database();
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error("ไม่พบ DATABASE_URL สำหรับ integration test");

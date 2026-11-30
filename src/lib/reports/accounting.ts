@@ -1,4 +1,5 @@
 import { moneyDecimal } from "@/lib/money";
+import { rawRows } from "@/lib/raw-rows";
 import { agentPromotionOf } from "@/lib/agents/commission";
 import { Prisma, type DrawStatus, type LotteryType } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -202,7 +203,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
     /** จำนวนเต็มสตางค์ */
     gross: bigint | null; payout: bigint | null;
   };
-  const salesRows = (drawFilter: Prisma.Sql) => prisma.$queryRaw<SalesRow[]>(Prisma.sql`
+  const salesRows = (drawFilter: Prisma.Sql) => rawRows<SalesRow>(Prisma.sql`
     SELECT b."drawId", b."agentId",
            CAST(COUNT(*) AS INTEGER) AS bills,
            CAST(COUNT(DISTINCT LOWER(TRIM(b.title))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS winners,
@@ -216,7 +217,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
       ${lotteryFilter}
       ${query.agentId ? Prisma.sql`AND b."agentId" = ${query.agentId}` : Prisma.empty}
     GROUP BY b."drawId", b."agentId"
-  `);
+  `, { gross: "bigint", payout: "bigint" });
   /*
    * แบ่ง id งวดเป็นก้อนให้ไม่เกินจำนวนพารามิเตอร์ต่อคำสั่งของ D1 (ช่วงวันยาวมีงวดได้หลายร้อย)
    * GROUP BY มี drawId แถวของแต่ละก้อนจึงไม่ทับกัน ต่อกันแล้วได้ผลเท่าคิวรีเดียว

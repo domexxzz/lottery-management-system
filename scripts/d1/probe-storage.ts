@@ -165,6 +165,21 @@ async function main() {
     const p1000 = await paramsProbe(1000);
     record("พารามิเตอร์ต่อคำสั่ง: 100 รับได้ 101 ถูกปฏิเสธ (batch.ts ใช้สูงสุด 90)", p100 === "รับได้" && p101.startsWith("ล้ม") && p101.includes("too many SQL variables"), { 100: p100, 101: p101, 1000: p1000 });
 
+    // compound SELECT: D1 ตั้งเพดานต่ำกว่าค่าเริ่มต้นของ SQLite (500) มาก ไม่อยู่ในหน้า limits ของ D1
+    // VALUES หลายแถวไม่นับเป็น term ของ compound
+    const compound = async (terms: number) => {
+      try {
+        await full.prepare(Array.from({ length: terms }, (_, index) => `SELECT ${index} AS x`).join(" UNION ALL ")).all();
+        return "รับได้";
+      } catch (error) {
+        return `ล้ม: ${(error as Error).message}`;
+      }
+    };
+    const [c5, c6] = [await compound(5), await compound(6)];
+    const values200 = await one(`SELECT COUNT(*) AS n FROM (VALUES ${Array.from({ length: 200 }, (_, index) => `(${index})`).join(", ")})`);
+    record("compound SELECT: 5 term รับได้ 6 term ถูกปฏิเสธ · VALUES 200 แถวรับได้ (ใช้ใน check-sqlite-dialect)",
+      c5 === "รับได้" && c6.includes("too many terms in compound SELECT") && Number(values200?.n) === 200, { 5: c5, 6: c6, values200 });
+
     // ------------------------------------------------------------ 6. ตัวช่วยสาขา SQLite
     const hour = bangkokHourSql(Prisma.sql`"cutoffAt"`, "sqlite");
     const hourRow = await one(`SELECT ${hour.sql} AS h FROM "draws" WHERE "id" = ?`, ...hour.values, draw.id);

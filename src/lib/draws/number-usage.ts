@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { rawRows } from "@/lib/raw-rows";
 import { databaseSchema } from "@/lib/db";
 import { toSatang, type Satang } from "@/lib/money";
 import { chunked, execute, type BatchStatement } from "@/lib/batch";
@@ -238,10 +239,10 @@ export async function numbersOverCap(
 ): Promise<NumberReservation[]> {
   const wanted = groupByKey(input.reservations).filter((item) => item.cap !== null);
   if (wanted.length === 0) return [];
-  const rows = await client.$queryRaw<{ prizeTypeId: string; number: string; usedStake: bigint }[]>(Prisma.sql`
+  const rows = await rawRows<{ prizeTypeId: string; number: string; usedStake: bigint }>(Prisma.sql`
     SELECT "prizeTypeId", "number", "usedStake" FROM ${table("number_usage")}
      WHERE "drawId" = ${input.drawId} AND "prizeTypeId" IN (${Prisma.join([...new Set(wanted.map((item) => item.prizeTypeId))])})
-  `);
+  `, { usedStake: "bigint" }, client);
   const used = new Map(rows.map((row) => [`${row.prizeTypeId}:${row.number}`, row.usedStake]));
   return wanted.filter((item) => (used.get(`${item.prizeTypeId}:${item.number}`) ?? 0n) + satangOf(item.stake) > satangOf(item.cap!));
 }
@@ -269,7 +270,7 @@ export async function reconcileNumberUsage(
   client: SqlClient,
   input: { drawId: string },
 ): Promise<UsageDrift[]> {
-  return client.$queryRaw<UsageDrift[]>(Prisma.sql`
+  return rawRows<UsageDrift>(Prisma.sql`
     WITH actual AS (
       -- numberKey normalize ไว้ตอนเขียนด้วยนิยามเดียวกับที่ reserveNumbers ใช้
       SELECT bi."prizeTypeId" AS prize_type_id,
@@ -296,5 +297,5 @@ export async function reconcileNumberUsage(
       FULL OUTER JOIN actual a ON a.prize_type_id = c.prize_type_id AND a.num = c.num
      WHERE COALESCE(c.used, 0) <> COALESCE(a.used, 0)
      ORDER BY 1, 2
-  `);
+  `, { counter: "bigint", actual: "bigint" }, client);
 }

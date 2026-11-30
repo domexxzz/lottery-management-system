@@ -1,5 +1,6 @@
 import { moneyDecimal } from "@/lib/money";
-import { bangkokHourSql } from "@/lib/batch";
+import { rawRows } from "@/lib/raw-rows";
+import { inListSql, bangkokHourSql } from "@/lib/batch";
 import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
@@ -37,7 +38,7 @@ function billWhere(filter: AnalyticsFilter) {
     ${drawIds === undefined
       ? Prisma.empty
       : drawIds.length > 0
-        ? Prisma.sql`AND b."drawId" IN (${Prisma.join(drawIds)})`
+        ? Prisma.sql`AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}`
         : Prisma.sql`AND FALSE`}
     ${filter.agentId ? Prisma.sql`AND b."agentId" = ${filter.agentId}` : Prisma.empty}
     ${filter.dateFrom ? Prisma.sql`AND b."createdAt" >= ${filter.dateFrom}` : Prisma.empty}
@@ -152,19 +153,19 @@ type DrawRow = { id: string; name: string; cutoffAt: Date; bills: number; sales:
 export async function getAnalyticsData(filter: AnalyticsFilter) {
   const where = billWhere(filter);
   const [summaryRows, customerRows, prizeRows, prizeNumberRows, timeRows, drawRows] = await Promise.all([
-    prisma.$queryRaw<SummaryRow[]>(Prisma.sql`
+    rawRows<SummaryRow>(Prisma.sql`
       SELECT CAST(COUNT(*) AS INTEGER) AS "billCount",
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS "totalSales"
       FROM ${table("bills")} b
       WHERE ${where}
-    `),
+    `, { totalSales: "bigint" }),
     /*
      * รวมตาม (Agent, ชื่อที่ TRIM แล้ว) ใน SQL ก่อน แล้วทำความสะอาดชื่อและรวมชื่อที่สะกด
      * ต่างกันที่ summarizeCustomers ชื่อที่ทำความสะอาดแล้วขึ้นกับ TRIM(title) อย่างเดียว
      * การรวมสองชั้นจึงได้ผลเท่ากับการรวมตามชื่อที่ทำความสะอาดในครั้งเดียว และส่งกลับ
      * แค่หนึ่งแถวต่อชื่อที่สะกดต่างกัน ไม่ใช่หนึ่งแถวต่อบิล
      */
-    prisma.$queryRaw<TitleGroupRow[]>(Prisma.sql`
+    rawRows<TitleGroupRow>(Prisma.sql`
       WITH item_counts AS (
         SELECT i."billId", COUNT(i.id) AS items
         FROM ${table("bills")} b
@@ -181,8 +182,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       LEFT JOIN item_counts ic ON ic."billId" = b.id
       WHERE ${where}
       GROUP BY b."agentId", a.code, TRIM(b.title)
-    `),
-    prisma.$queryRaw<PrizeRow[]>(Prisma.sql`
+    `, { spend: "bigint" }),
+    rawRows<PrizeRow>(Prisma.sql`
       SELECT pt.id, pt.name, CAST(pt."lotteryType" AS TEXT) AS "lotteryType",
              CAST(COUNT(i.id) AS INTEGER) AS count,
              COALESCE(CAST(SUM(i.stake) AS BIGINT), 0) AS stake
@@ -192,8 +193,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       WHERE ${where}
       GROUP BY pt.id, pt.name, pt."lotteryType"
       ORDER BY stake DESC, count DESC
-    `),
-    prisma.$queryRaw<PrizeNumberRow[]>(Prisma.sql`
+    `, { stake: "bigint" }),
+    rawRows<PrizeNumberRow>(Prisma.sql`
       WITH number_totals AS (
         SELECT i."prizeTypeId", i.number,
                CAST(COUNT(i.id) AS INTEGER) AS count,
@@ -213,8 +214,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       FROM ranked
       WHERE rank <= 5
       ORDER BY stake DESC, count DESC, number
-    `),
-    prisma.$queryRaw<TimeRow[]>(Prisma.sql`
+    `, { stake: "bigint" }),
+    rawRows<TimeRow>(Prisma.sql`
       SELECT CASE
                WHEN ${bangkokHourSql(Prisma.sql`b."createdAt"`)} < 12 THEN 'เช้า'
                WHEN ${bangkokHourSql(Prisma.sql`b."createdAt"`)} < 17 THEN 'บ่าย'
@@ -225,8 +226,8 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       FROM ${table("bills")} b
       WHERE ${where}
       GROUP BY label
-    `),
-    prisma.$queryRaw<DrawRow[]>(Prisma.sql`
+    `, { sales: "bigint" }),
+    rawRows<DrawRow>(Prisma.sql`
       SELECT d.id, d.name, d."cutoffAt",
              CAST(COUNT(*) AS INTEGER) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
@@ -235,7 +236,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
       WHERE ${where}
       GROUP BY d.id, d.name, d."cutoffAt"
       ORDER BY d."cutoffAt" ASC
-    `),
+    `, { cutoffAt: "date", sales: "bigint" }),
   ]);
 
   const summary = summaryRows[0] ?? { billCount: 0, totalSales: null };
