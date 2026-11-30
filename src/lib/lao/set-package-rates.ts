@@ -48,12 +48,13 @@ export function buildLaoSetPayoutRows(rateOf: (prizeTypeCode: number) => number)
 
 export type LaoSetPackagePrice = (typeof LAO_SET_PACKAGE_PRICES)[number];
 
-export function laoSetPackagePrice(value: { toString(): string } | string | number): LaoSetPackagePrice | null {
+/** ราคาชุดเป็นบาท ไม่รับ BigInt สตางค์ดิบ (3000 สตางค์หาไม่เจอ ป้ายราคาชุดหายเงียบ ๆ) BigInt ไม่มี toFixed ตัวตรวจชนิดจึงกันไว้ */
+export function laoSetPackagePrice(value: { toFixed(fractionDigits?: number): string } | string | number): LaoSetPackagePrice | null {
   const price = Number(value.toString());
   return LAO_SET_PACKAGE_PRICES.find((allowed) => allowed === price) ?? null;
 }
 
-export function laoSetPackageLabel(value: { toString(): string } | string | number): string | null {
+export function laoSetPackageLabel(value: { toFixed(fractionDigits?: number): string } | string | number): string | null {
   const price = laoSetPackagePrice(value);
   return price === null ? null : `ชุด ${price} บาท`;
 }

@@ -3,6 +3,7 @@ import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db";
 import { compactRate } from "@/lib/bills/betting";
+import { rateDecimal } from "@/lib/money";
 import { parseHistoryFilter, type HistoryParams } from "@/lib/bills/history-filter";
 import { resolveHistoryScope } from "@/lib/bills/history-scope";
 import { fullNumbersByDraw } from "@/lib/draws/number-cap";
@@ -107,8 +108,8 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           id: row.id,
           number: row.number,
           prizeTypeName: row.prizeType.name,
-          payoutRate: row.payoutRate ? compactRate(row.payoutRate) : "-",
-          normalRate: compactRate(row.prizeType.payoutRate),
+          payoutRate: row.payoutRate ? compactRate(rateDecimal(row.payoutRate)) : "-",
+          normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
         })),
       full: [...fullByNumber.values()],
       near: top.map((row) => ({

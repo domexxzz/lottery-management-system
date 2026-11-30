@@ -89,7 +89,7 @@ export function laoSetMatchedPrizeKeys(numberValue: string, resultValue: string)
 export function laoSetMatchedPrizes(
   numberValue: string,
   resultValue: string,
-  packageStake: { toString(): string } | string | number,
+  packageStake: { toFixed(fractionDigits?: number): string } | string | number,
 ): LaoSetWinningPrize[] {
   if (!/^\d{4}$/.test(numberValue) || laoResultProblem(resultValue) !== null) return [];
   const price = laoSetPackagePrice(packageStake);

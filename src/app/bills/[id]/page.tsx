@@ -216,7 +216,7 @@ export default async function BillDetailPage({
                       stake: moneyDecimal(item.packagePrice ?? item.stake).toFixed(2),
                       quantity: item.quantity,
                       digits: item.prizeType.digits,
-                      packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(item.packagePrice ?? item.stake) : null,
+                      packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
                       lockedStake: bill.draw.lotteryType === "LAO_SET",
                     }))}
                   />

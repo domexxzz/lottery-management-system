@@ -256,7 +256,16 @@ export function drawDateLabel(draw: { drawDate: Date | null; name: string }): st
 }
 
 /** แสดงอัตราจ่ายแบบกระชับ เช่น 900.0000 → 900 และ 3.2000 → 3.2 */
-export function compactRate(rate: { toString(): string } | string | number): string {
+/**
+ * ค่าที่เป็นหน่วยจริงแล้ว (Prisma.Decimal, number, string) — ไม่รับ BigInt
+ *
+ * คอลัมน์เงินและอัตราจ่ายเก็บเป็นจำนวนเต็ม (สตางค์ / หนึ่งในหมื่น) ถ้าส่ง BigInt ดิบมาแสดง หน้าจอขึ้นค่าเกินจริง
+ * 100 หรือ 10,000 เท่า (เคยเกิด: อัตราจ่าย 650 ขึ้นเป็น 6500000) BigInt ไม่มี toFixed ตัวตรวจชนิดจึงบังคับให้แปลง
+ * ด้วย rateDecimal()/moneyDecimal() ก่อนเสมอ
+ */
+export type DecimalLike = { toFixed(fractionDigits?: number): string } | string | number;
+
+export function compactRate(rate: DecimalLike): string {
   const value = Number(rate.toString());
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 }

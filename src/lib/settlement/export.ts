@@ -126,7 +126,7 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
           isLaoSetEntry
             ? winningRateText
               ? winningRateText
-              : `ตามตาราง ${laoSetPackageLabel(item.packagePrice ?? item.stake) ?? ""} × ${item.quantity} ชุด`.trim()
+              : `ตามตาราง ${laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) ?? ""} × ${item.quantity} ชุด`.trim()
             : rateDecimal(item.payoutRateSnapshot).toNumber(),
           resultValue ?? "ยังไม่มีผล",
           resultValue === undefined ? "รอผล" : item.isWinner ? "ถูก" : "ไม่ถูก",

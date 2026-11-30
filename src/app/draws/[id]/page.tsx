@@ -69,7 +69,7 @@ function WinList({ items }: { items: WinItem[] }) {
           <span className="settlement-win-prize"><small>ประเภทรางวัลที่ถูก</small>{item.prizeType.name}</span>
           <strong className="settlement-win-number"><small>เลขที่กรอก</small>{item.number}</strong>
           <span className="settlement-win-calc">
-            ลง {MONEY.format(moneyDecimal(item.stake).toNumber())} × {compactRate(item.payoutRateSnapshot)}
+            ลง {MONEY.format(moneyDecimal(item.stake).toNumber())} × {compactRate(rateDecimal(item.payoutRateSnapshot))}
             {" = "}
             <b>{MONEY.format(moneyDecimal(item.payout).toNumber())}</b>
           </span>
@@ -409,15 +409,15 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
               code: prizeType.code,
               name: prizeType.name,
               digits: prizeType.digits,
-              payoutRate: compactRate(prizeType.payoutRate),
+              payoutRate: compactRate(rateDecimal(prizeType.payoutRate)),
             }))}
             rows={restrictionRows.map((row) => ({
               id: row.id,
               number: row.number,
               kind: row.kind,
-              payoutRate: row.payoutRate ? compactRate(row.payoutRate) : null,
+              payoutRate: row.payoutRate ? compactRate(rateDecimal(row.payoutRate)) : null,
               prizeTypeName: row.prizeType.name,
-              normalRate: compactRate(row.prizeType.payoutRate),
+              normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
             }))}
             numberCap={capDraw?.numberCap ? String(moneyDecimal(capDraw.numberCap).toNumber()) : ""}
             capLabel={capLabel(capDraw?.numberCap ?? null)}

@@ -104,7 +104,7 @@ export default async function PrintBillPage({
         </thead>
         <tbody>
           {bill.items.map((item) => {
-            const packageLabel = bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(item.packagePrice ?? item.stake) : null;
+            const packageLabel = bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null;
             return <tr key={item.id}>
               <td>
                 {item.prizeType.code}. {item.prizeType.name}{packageLabel ? ` · ${packageLabel} × ${item.quantity} ชุด` : ""}

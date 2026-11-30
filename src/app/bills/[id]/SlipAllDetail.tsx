@@ -53,18 +53,19 @@ export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPa
       lotteryType: part.draw.lotteryType,
       lotteryLabel: part.draw.lotteryType === "THAI_GOVERNMENT" ? "หวยไทย" : lotteryLabel(part.draw.lotteryType),
       prizeTypeName: item.prizeType.name,
-      packageLabel: part.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(item.packagePrice ?? item.stake) : null,
+      // packagePrice/stake เป็นสตางค์ อัตราจ่ายเป็นหนึ่งในหมื่น (BigInt) แปลงเป็นบาท/เท่าก่อนแสดงและก่อนส่งให้ฟอร์มแก้ไข
+      packageLabel: part.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
       quantity: item.quantity,
-      unitStake: Number(item.packagePrice ?? item.stake),
+      unitStake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
       digits: item.prizeType.digits,
       canManage: manageableBillIds.includes(part.id),
       stake: moneyDecimal(item.stake).toNumber(),
-      rate: part.status === "DRAFT" ? null : compactRate(item.payoutRateSnapshot),
+      rate: part.status === "DRAFT" ? null : compactRate(rateDecimal(item.payoutRateSnapshot)),
       rateText: part.draw.lotteryType === "LAO_SET"
         ? winningPrizes.length > 0
           ? `ตรวจพบ ${winningPrizes.length} รางวัล · จ่ายสูงสุด 1 รางวัล`
           : "ตามตาราง 8 รางวัล"
-        : part.status === "DRAFT" ? "—" : `${compactRate(item.payoutRateSnapshot)} เท่า`,
+        : part.status === "DRAFT" ? "—" : `${compactRate(rateDecimal(item.payoutRateSnapshot))} เท่า`,
       status,
       statusLabel: BET_STATUS_LABEL[status],
       winningPrizes,
