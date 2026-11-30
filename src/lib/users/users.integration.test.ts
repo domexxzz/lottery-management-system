@@ -4,7 +4,7 @@ import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { verifyPassword } from "@/lib/auth/password";
 import { confirmBill, createDraftBill, replaceDraftItems } from "@/lib/bills/service";
 import { getOrganizationMapData } from "@/lib/agents/organization-map";
-import { moneyDecimal, rateDecimal, toRateE4 } from "@/lib/money";
+import { moneyDecimal, rateDecimal, toRateE4, toSatang } from "@/lib/money";
 import {
   applyCommissionPromotion,
   clearCommissionPromotion,
@@ -34,6 +34,36 @@ async function newAgent(displayName: string, password = "1") {
 }
 
 describe("Owner จัดการบัญชี", () => {
+  test("แก้เรตค่าคอมแล้ว Settlement และยอดที่ทำเครื่องหมายว่าจ่ายเปลี่ยนทันที", async () => {
+    await prisma.settlement.create({ data: {
+      organizationId: f.org.id, drawId: f.draw.id, agentId: f.agents.agent1.id,
+      gross: toSatang("1000"), payout: toSatang("100"), commission: toSatang("250"), net: toSatang("650"),
+      commissionRateSnapshot: toRateE4("25"), commissionBaseRateSnapshot: toRateE4("25"), status: "APPROVED",
+    } });
+    const month = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Bangkok" }).format(f.draw.drawDate ?? f.draw.cutoffAt);
+    await prisma.agentCommissionPayment.create({ data: {
+      organizationId: f.org.id, agentId: f.agents.agent1.id,
+      periodMonth: new Date(`${month}-01T00:00:00.000Z`),
+      thaiCommissionSnapshot: toSatang("250"), laoCommissionSnapshot: 0n, totalCommissionSnapshot: toSatang("250"),
+      settlementCountSnapshot: 1, paidAt: new Date(), paidById: f.users.owner.id,
+    } });
+
+    await updateManagedUser(f.actors.OWNER, f.users.agentUser1.id, {
+      displayName: f.users.agentUser1.displayName, role: "AGENT", status: "ACTIVE",
+      agentCode: f.agents.agent1.code, agentName: f.agents.agent1.name,
+      commissionRate: "40", laoCommissionRate: "28",
+    });
+
+    const settlement = await prisma.settlement.findUniqueOrThrow({ where: { drawId_agentId: { drawId: f.draw.id, agentId: f.agents.agent1.id } } });
+    expect(moneyDecimal(settlement.commission).toString()).toBe("400");
+    expect(moneyDecimal(settlement.net).toString()).toBe("500");
+    expect(rateDecimal(settlement.commissionRateSnapshot).toString()).toBe("40");
+    expect(settlement.status).toBe("APPROVED");
+    const payment = await prisma.agentCommissionPayment.findFirstOrThrow({ where: { agentId: f.agents.agent1.id, voidedAt: null } });
+    expect(moneyDecimal(payment.thaiCommissionSnapshot).toString()).toBe("400");
+    expect(moneyDecimal(payment.totalCommissionSnapshot).toString()).toBe("400");
+  });
+
   test("Agent ได้ชื่อผู้ใช้และรหัส Agent อัตโนมัติเรียงกัน และรหัสผ่านไม่มีข้อกำหนด", async () => {
     const first = await newAgent("ตัวแทน โคราช");
     const second = await newAgent("พี่เบส", "ab");

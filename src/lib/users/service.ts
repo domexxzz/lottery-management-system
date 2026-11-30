@@ -19,6 +19,7 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { parseDay, todayInBangkok } from "@/lib/draws/range";
 import { agentPromotionOf, promotionStatus, type PromotionStatus } from "@/lib/agents/commission";
+import { repriceAgentCommission } from "@/lib/agents/reprice-commission";
 import { agentIdentityAfter, validateOwnerSetPassword } from "./identity";
 import { moneyDecimal, moneyDecimalOrNull, rateDecimal, rateDecimalOrNull, rateText, toRateE4, toRateE4OrNull, toSatang, toSatangOrNull } from "@/lib/money";
 
@@ -493,6 +494,13 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
   const rateChanged = Boolean(user.agent && agentValues && (
     !rateDecimal(user.agent.commissionRate).equals(commissionRate!) || !rateDecimal(user.agent.laoCommissionRate).equals(laoCommissionRate!)
   ));
+  const commissionPolicyChanged = Boolean(user.agent && agentValues && (rateChanged
+    || !sameDate(user.agent.commissionPromotionStartsOn, agentValues.commissionPromotionStartsOn)
+    || !sameDate(user.agent.commissionPromotionEndsOn, agentValues.commissionPromotionEndsOn)
+    || user.agent.commissionPromotionThaiMinGross !== agentValues.commissionPromotionThaiMinGross
+    || user.agent.commissionPromotionLaoMinGross !== agentValues.commissionPromotionLaoMinGross
+    || user.agent.commissionPromotionThaiRate !== agentValues.commissionPromotionThaiRate
+    || user.agent.commissionPromotionLaoRate !== agentValues.commissionPromotionLaoRate));
   const revokeSessions = Boolean(passwordHash) || user.role !== input.role || user.status !== input.status;
 
   /*
@@ -584,6 +592,9 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
     const current = await prisma.user.findFirst({ where: { id: user.id, organizationId: actor.organizationId, deletedAt: null }, select: { id: true } });
     if (!current) throw new NotFoundError("ไม่พบบัญชีผู้ใช้");
     throw new ConflictError("บัญชีนี้ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
+  }
+  if (commissionPolicyChanged && user.agent) {
+    await repriceAgentCommission(actor.organizationId, user.agent.id);
   }
   return { login: user.login };
 }

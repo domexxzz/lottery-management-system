@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CommissionRateNote } from "@/components/CommissionRateNote";
 import { DashboardIcon } from "@/app/DashboardIcon";
 import { DashboardLotteryDrawFilter } from "@/app/DashboardLotteryDrawFilter";
 import { getActor } from "@/lib/auth/context";
@@ -17,6 +16,7 @@ import "./commissions.css";
 export const dynamic = "force-dynamic";
 
 const MONEY = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const RATE = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 0, maximumFractionDigits: 4 });
 const COUNT = new Intl.NumberFormat("th-TH");
 const DATE_TIME = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" });
 
@@ -96,8 +96,8 @@ export default async function CommissionPayoutPage({ searchParams }: {
           <td data-label="คอมหวยไทย" className="num">{MONEY.format(row.thaiCommission)}</td>
           <td data-label="คอมหวยลาวและชุด" className="num">{MONEY.format(row.laoCommission)}</td>
           <td data-label="อัตราที่ใช้" className="num"><div className="commission-rate-types">
-            <span><b>ไทย</b><CommissionRateNote baseRates={row.thaiBaseRates} promotionRates={row.thaiPromotionRates} promotionDraws={row.thaiPromotionDrawCount} fallbackRate={row.thaiRate} /></span>
-            <span><b>ลาว</b><CommissionRateNote baseRates={row.laoBaseRates} promotionRates={row.laoPromotionRates} promotionDraws={row.laoPromotionDrawCount} fallbackRate={row.laoRate} /></span>
+            <span><b>ไทย</b> ({RATE.format(row.thaiRate)}%)</span>
+            <span><b>ลาว</b> ({RATE.format(row.laoRate)}%)</span>
           </div></td>
           <td data-label="ต้องจ่ายรวม" className="num commission-payable"><strong>{MONEY.format(row.commission)}</strong><small>บาท</small></td>
           <td data-label="สุทธิธุรกิจ" className={`num ${row.net < 0 ? "is-loss" : "is-profit"}`}>{row.net < 0 ? "−" : "+"}{MONEY.format(Math.abs(row.net))}</td>
