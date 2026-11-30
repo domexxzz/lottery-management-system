@@ -28,7 +28,10 @@
 
 ## 1. สถานะปัจจุบัน (2026-11-30)
 
-**สาขา:** `phase-2c-satang` (push ขึ้น origin แล้ว 2026-11-30 · ยังไม่ merge เข้า main · ยังไม่สลับ production ไป D1)
+**สาขา:** `phase-2c-satang` (push แล้ว มี PR เข้า main ยังไม่ merge)
+
+**production ใช้ D1 แล้วตั้งแต่ 2026-11-30** ผ่าน `npm run d1:go-live` · บริการ lottery บน Render ถูก Suspend · ฐานบน Render ยังอยู่ครบ ห้ามลบ ·
+วิธีย้อนกลับอยู่ใน scripts/d1/CUTOVER.md · version เดิม backup และ bookmark ของ D1 อยู่ใน manifest.json ของโฟลเดอร์สำรองในเครื่องเจ้าของ (ไม่อยู่ใน git)
 hotfix ที่ต้องขึ้น production ก่อนอยู่ที่สาขา `hotfix/production-money-fixes` (push แล้ว เจ้าของเปิด PR เอง ดู Phase 4)
 
 ```
