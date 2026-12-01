@@ -83,6 +83,27 @@ function validateThaiDrawWindow(input: DrawInput): { name: string; drawDate: Dat
   return { name, drawDate, opensAt, cutoffAt };
 }
 
+/**
+ * หลังสร้างงวดแล้ว ผู้ดูแลแก้เวลาเปิด/ปิดได้อิสระ ไม่บังคับเพดาน 15:00 ของวันออกผล
+ * แต่วันงวดยังต้องเป็นวันที่ 1/16 และเวลาปิดต้องอยู่หลังเวลาเปิดเสมอ
+ */
+function validateThaiDrawEditWindow(input: DrawInput): { name: string; drawDate: Date; opensAt: Date; cutoffAt: Date } {
+  const name = officialDrawName(input.drawDate);
+  const drawDate = nextOfficialDrawDate(input.drawDate);
+  if (!name || !drawDate || !officialDrawCutoffAt(input.drawDate)) {
+    throw new ValidationError("เลือกงวดได้เฉพาะวันที่ 1 หรือ 16 เท่านั้น");
+  }
+
+  const opensAt = parseBangkokDateTimeLocal(input.opensAt);
+  const cutoffAt = parseBangkokDateTimeLocal(input.cutoffAt);
+  if (!opensAt) throw new ValidationError("เวลาเปิดรับไม่ถูกต้อง");
+  if (!cutoffAt) throw new ValidationError("เวลาปิดรับไม่ถูกต้อง");
+  if (cutoffAt.getTime() <= opensAt.getTime()) {
+    throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
+  }
+  return { name, drawDate, opensAt, cutoffAt };
+}
+
 export async function createDraw(actor: Actor, input: DrawInput): Promise<{ drawId: string; duplicate: boolean }> {
   requirePermission(actor, "draw.manage");
 
@@ -126,14 +147,15 @@ export type UpdateDrawScheduleOutcome = { drawId: string; drawName: string; chan
  * แก้วันออกผล เวลาเปิดรับ และเวลาปิดรับของงวดหวยรัฐบาลหลังสร้างแล้ว
  *
  * แก้ได้เฉพาะงวดที่ยังเปิดรับ (OPEN) ยังไม่มีผลรางวัลและยังไม่คำนวณยอด เปลี่ยนวันงวดแล้วชื่องวดเปลี่ยนตาม
- * เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน (ถ้าต้องการปิดทันทีใช้ "ปิดงวดตอนนี้") และไม่เกิน 15:00 น. ของวันออกผล
+ * เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน (ถ้าต้องการปิดทันทีใช้ "ปิดงวดตอนนี้")
+ * ผู้ดูแลเลือกเวลาเปิด/ปิดได้อิสระ ไม่ผูกกับเวลามาตรฐานของงวด
  *
  * batch เดียว: เขียนเมื่อสถานะและ writeToken ยังเหมือนที่อ่านมา และยังไม่มีผลรางวัล/ยอดคำนวณ ตรวจใน SQL ณ ตอนเขียน
  * ถ้างวดถูกปิดรับ (cron) หรือถูกแก้พร้อมกัน จะไม่เขียนทับ พร้อม audit ค่าก่อน/หลัง
  */
 export async function updateThaiDrawSchedule(actor: Actor, drawId: string, input: DrawInput): Promise<UpdateDrawScheduleOutcome> {
   requirePermission(actor, "draw.manage");
-  const next = validateThaiDrawWindow(input);
+  const next = validateThaiDrawEditWindow(input);
   if (next.cutoffAt.getTime() <= Date.now()) {
     throw new ValidationError("เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน ถ้าต้องการปิดรับทันทีให้ใช้ปุ่มปิดงวดตอนนี้");
   }

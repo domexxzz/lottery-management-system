@@ -190,7 +190,7 @@ export function LockDrawForm({ drawId, paired = false }: { drawId: string; paire
 
 /**
  * แก้วันออกผล เวลาเปิดรับ และเวลาปิดรับของงวดหวยรัฐบาลที่ยังเปิดรับ
- * เปลี่ยนงวดแล้วเวลาเปิด/ปิดรับถูกตั้งเป็นค่ามาตรฐานของงวดใหม่ให้ (แก้ต่อได้)
+ * เปลี่ยนงวดแล้วเวลาเปิด/ปิดรับถูกตั้งเป็นค่ามาตรฐานของงวดใหม่ให้ก่อน จากนั้นแก้เป็นเวลาใดก็ได้
  */
 export function EditDrawScheduleForm({
   drawId,
@@ -238,7 +238,7 @@ export function EditDrawScheduleForm({
       }} required options={options.map((date) => ({ value: date, label: officialDrawName(date) ?? date, description: date === initialDrawDate ? "งวดปัจจุบันของรายการนี้" : "งวดวันที่ 1 หรือ 16" }))} /></label>
       <label htmlFor={`edit-opens-${drawId}`}>วันเวลาเปิดรับ<DateTimePicker id={`edit-opens-${drawId}`} value={opensAt} onChange={setOpensAt} required /></label>
       <label htmlFor={`edit-cutoff-${drawId}`}>วันเวลาปิดรับ<DateTimePicker id={`edit-cutoff-${drawId}`} value={cutoffAt} onChange={setCutoffAt} required /></label>
-      <small>แก้ได้จนกว่าจะปิดรับ · ปิดรับต้องไม่เกิน 15:00 น. ของวันออกผล · บิลที่ยืนยันแล้วไม่เปลี่ยน</small>
+      <small>แก้เวลาเปิด–ปิดได้อิสระจนกว่าจะปิดรับ · เวลาปิดต้องอยู่หลังเวลาเปิดและยังไม่ผ่านไปแล้ว · บิลที่ยืนยันแล้วไม่เปลี่ยน</small>
       {state.error !== null && <p className="error" role="alert">{state.error}</p>}
       {state.message !== null && <p role="status">{state.message}</p>}
       <button type="submit" disabled={pending || unchanged || !drawDate || !opensAt || !cutoffAt}>{pending ? "กำลังบันทึก..." : "บันทึกวันและเวลา"}</button>

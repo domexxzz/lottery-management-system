@@ -78,11 +78,19 @@ describe("แก้วันและเวลาของงวดหลัง�
     expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe(input.cutoffAt);
   });
 
+  test("หลังสร้างแล้วแก้เวลาปิดรับเกิน 15:00 ของวันออกผลได้อิสระ", async () => {
+    const date = targetDate();
+    const created = await createDraw(f.actors.ADMIN, windowOf(date));
+    const input = { ...windowOf(date), cutoffAt: `${date}T23:45` };
+    await expect(updateThaiDrawSchedule(f.actors.ADMIN, created.drawId, input)).resolves.toMatchObject({ changed: ["cutoffAt"] });
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: created.drawId } });
+    expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe(input.cutoffAt);
+  });
+
   test("ค่าที่ไม่ถูกต้องถูกปฏิเสธและงวดไม่เปลี่ยน", async () => {
     const date = targetDate();
     const base = windowOf(date);
     await expect(updateThaiDrawSchedule(f.actors.AGENT1, f.draw.id, base)).rejects.toThrow(/ไม่มีสิทธิ์/);
-    await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, cutoffAt: `${date}T16:00` })).rejects.toThrow(/15:00/);
     await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, opensAt: base.cutoffAt })).rejects.toThrow(/หลังเวลาเปิดรับ/);
     await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, drawDate: date.replace(/-(01|16)$/, "-10") })).rejects.toThrow(/วันที่ 1 หรือ 16/);
     const past = toBangkokDateTimeLocal(new Date(Date.now() - 60_000));
