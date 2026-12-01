@@ -45,9 +45,9 @@
      */
     "d1-production": {
       "name": "lottery789",
-      // จุดเข้าที่เพิ่มงานตามเวลา (cloudflare/worker.ts) แทน cron และ worker บน Render
+      // ปิดงวดทุก 15 นาที เพื่อลด D1 row reads ให้อยู่ในโควตา Free; การยืนยันบิลกันเลย cutoff ใน SQL อยู่แล้ว
       "main": "cloudflare/worker.ts",
-      "triggers": { "crons": ["* * * * *"] },
+      "triggers": { "crons": ["*/15 * * * *"] },
       // APP_BASE_URL: ลิงก์ในข้อความ Telegram (ไม่ตั้ง = ชี้ localhost) · เปลี่ยนเมื่อผูกโดเมนของตัวเอง
       "vars": { "SQL_DIALECT": "sqlite", "STORAGE_PROVIDER": "s3", "APP_BASE_URL": "https://lottery789.aundev169.workers.dev" },
       "d1_databases": [

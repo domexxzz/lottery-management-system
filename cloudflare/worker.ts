@@ -1,11 +1,12 @@
 /**
  * จุดเข้าของ worker บน D1 (env d1-production): แอป Next ของ OpenNext + งานตามเวลา (Cron Trigger)
  *
- * แทนงานที่เคยรันบน Render (render.yaml): cron lottery-cutoff (ทุกนาที) และ worker lottery-notify (Telegram)
- * ทุกนาที:
+ * แทนงานปิดงวดที่เคยรันบน Render โดย Cron Trigger ของ Cloudflare
+ * ทุก 15 นาที:
  *   - /api/jobs/cutoff          ปิดงวดที่ถึงเวลาปิดรับ (ล็อกบิลที่ยืนยันแล้ว ยกเลิกบิลร่าง)
- *   - /api/jobs/telegram-inbox  รับการกดปุ่ม/ข้อความจาก Telegram หนึ่งรอบ
- *   - /api/jobs/notify          แจ้งหลักฐานใหม่ สรุปรายวัน โปรโมชั่นใกล้หมด (กันส่งซ้ำด้วย audit)
+ *
+ * ไม่เรียกงาน Telegram/แจ้งเตือนแล้ว เพราะระบบนี้เลิกใช้ Telegram และการอ่าน D1 ทุกนาที
+ * ทำให้โควตาแถวที่อ่านต่อวันของ D1 Free หมดจนหน้าเว็บตอบ React Server Component error #441
  *
  * เรียกผ่าน fetch ของแอปเอง ไม่เรียกโค้ดตรง เพราะ OpenNext ใส่ binding (DB) ให้โค้ดของแอปผ่าน context ของ request
  * งานจึงได้ D1 ตัวเดียวกับหน้าเว็บ และใช้ route ที่มีเทสอยู่แล้ว ป้องกันด้วย token ใน secret ของ worker
@@ -21,17 +22,15 @@ import openNextWorker from "../.open-next/worker.js";
 // @ts-expect-error — ไฟล์ที่ build สร้าง
 export { BucketCachePurge, DOQueueHandler, DOShardedTagCache } from "../.open-next/worker.js";
 
-type Env = Record<string, unknown> & { CUTOFF_JOB_TOKEN?: string; NOTIFY_JOB_TOKEN?: string };
+type Env = Record<string, unknown> & { CUTOFF_JOB_TOKEN?: string };
 type Context = { waitUntil(promise: Promise<unknown>): void; passThroughOnException?(): void };
 type Handler = { fetch(request: Request, env: Env, ctx: Context): Promise<Response> };
 
 const app = openNextWorker as Handler;
 
 /** งานที่ cron เรียก ตามลำดับ ปิดงวดก่อนเพื่อให้แจ้งเตือนเห็นสถานะล่าสุด */
-export const SCHEDULED_JOBS: { path: string; token: "CUTOFF_JOB_TOKEN" | "NOTIFY_JOB_TOKEN" }[] = [
+export const SCHEDULED_JOBS: { path: string; token: "CUTOFF_JOB_TOKEN" }[] = [
   { path: "/api/jobs/cutoff", token: "CUTOFF_JOB_TOKEN" },
-  { path: "/api/jobs/telegram-inbox", token: "NOTIFY_JOB_TOKEN" },
-  { path: "/api/jobs/notify", token: "NOTIFY_JOB_TOKEN" },
 ];
 
 async function runJob(path: string, token: string | undefined, env: Env, ctx: Context): Promise<string> {
