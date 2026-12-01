@@ -56,6 +56,11 @@ export default async function DrawsPage({ searchParams }: { searchParams: Promis
     where: { ...orgScope(actor), lotteryType: { in: ["LAO", "LAO_SET"] }, drawDate: { gte: new Date(now.getTime() - 86_400_000) } },
     select: { drawDate: true, lotteryType: true },
   }) : [];
+  const creationPrizeTypes = canManage ? await prisma.prizeType.findMany({
+    where: { ...orgScope(actor), isActive: true },
+    orderBy: [{ lotteryType: "asc" }, { code: "asc" }],
+    select: { id: true, name: true, digits: true, lotteryType: true },
+  }) : [];
   const exportParams = new URLSearchParams({ format: "xlsx" });
   if (drawScope.category !== "ALL") exportParams.set("lottery", drawScope.category);
   if (drawScope.selectedDraw) exportParams.set("drawId", drawScope.selectedDraw.id);
@@ -77,6 +82,7 @@ export default async function DrawsPage({ searchParams }: { searchParams: Promis
           <CreateDrawWizard
             thai={{ drawDates: selectableDrawDates, automaticDrawDate, createdDrawDates }}
             laoCreated={laoCreated.flatMap((row) => row.drawDate ? [{ date: row.drawDate.toISOString().slice(0, 10), lotteryType: row.lotteryType }] : [])}
+            prizeTypes={creationPrizeTypes}
           />
           <p className="draw-form-note">เมื่อถึงเวลาปิดรับ งานอัตโนมัติจะล็อกบิลที่ยืนยันแล้วและยกเลิกบิลร่างที่ค้างอยู่</p>
         </section>}

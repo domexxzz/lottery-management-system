@@ -481,7 +481,7 @@ describe("ลูกค้าที่ซื้อเลขเดียวกั�
     const { threeTop } = f.prizeTypes;
     await billFor("ลูกค้า", [
       { prizeTypeId: threeTop.id, number: "111", stake: "10" },
-      // ยอดต่อรายการไม่เกิน 1,000 บาท (MAX_STAKE_PER_ITEM)
+      // ใช้ยอด 1,000 บาทเป็นข้อมูลตัวอย่าง โดยระบบไม่จำกัดยอดต่อรายการ
       { prizeTypeId: threeTop.id, number: "222", stake: "900" },
     ]);
     await billFor("ลูกค้า", [{ prizeTypeId: threeTop.id, number: "111", stake: "10" }]);

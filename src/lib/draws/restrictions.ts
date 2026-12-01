@@ -147,14 +147,15 @@ export async function addRestriction(actor: Actor, input: RestrictionInput): Pro
   requirePermission(actor, "draw.manage");
 
   const [draw, prizeType] = await Promise.all([
-    prisma.draw.findFirst({ where: { ...orgScope(actor), id: input.drawId }, select: { id: true, status: true } }),
+    prisma.draw.findFirst({ where: { ...orgScope(actor), id: input.drawId }, select: { id: true, status: true, lotteryType: true } }),
     prisma.prizeType.findFirst({
       where: { ...orgScope(actor), id: input.prizeTypeId, isActive: true },
-      select: { id: true, code: true, name: true, digits: true, matchRule: true, payoutRate: true },
+      select: { id: true, code: true, name: true, digits: true, matchRule: true, payoutRate: true, lotteryType: true },
     }),
   ]);
   if (!draw) throw new NotFoundError("ไม่พบงวด");
   if (!prizeType) throw new NotFoundError("ไม่พบประเภทรางวัล");
+  if (draw.lotteryType !== prizeType.lotteryType) throw new ValidationError("ประเภทรางวัลไม่ตรงกับประเภทหวยของงวด");
   await saveRestrictions(actor, draw, [prizeType], input);
 }
 

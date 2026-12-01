@@ -40,13 +40,13 @@ const RULES = new Map([
 ]);
 
 const NOW = new Date("2026-11-03T10:00:00Z");
-const OPEN_DRAW = { status: "OPEN", cutoffAt: new Date("2026-11-10T10:00:00Z") };
+const OPEN_DRAW = { status: "OPEN", cutoffAt: new Date("2026-11-10T10:00:00Z"), lotteryType: "THAI_GOVERNMENT" };
 
 function run(overrides: {
   items?: DraftItem[];
   creditLimit?: Prisma.Decimal | null;
   perNumberLimit?: Prisma.Decimal | null;
-  draw?: { status: string; cutoffAt: Date };
+  draw?: { status: string; cutoffAt: Date; lotteryType?: string };
   existing?: Prisma.Decimal;
   now?: Date;
   rules?: Map<string, PrizeTypeRule>;
@@ -113,6 +113,7 @@ describe("ยอดเดิมพัน", () => {
   test("หวยลาวชุดตรวจราคาต่อชุดและยอมรับยอดรวมตามจำนวนชุด", () => {
     const rules = new Map([[LAO_SET_EXACT.id, LAO_SET_EXACT]]);
     expect(run({ rules, items: [{ prizeTypeId: LAO_SET_EXACT.id, number: "1234", stake: d(150), packagePrice: d(30), quantity: 5 }] })).toEqual([]);
+    expect(run({ rules, items: [{ prizeTypeId: LAO_SET_EXACT.id, number: "1234", stake: d(300_000), packagePrice: d(30), quantity: 10_000 }] })).toEqual([]);
     expect(codes(run({ rules, items: [{ prizeTypeId: LAO_SET_EXACT.id, number: "1234", stake: d(150), packagePrice: d(50), quantity: 3 }] }))).toContain("STAKE_NOT_ALLOWED");
     expect(codes(run({ rules, items: [{ prizeTypeId: LAO_SET_EXACT.id, number: "1234", stake: d(30), packagePrice: d(30), quantity: 0 }] }))).toContain("STAKE_NOT_POSITIVE");
   });
@@ -136,18 +137,11 @@ describe("ยอดเดิมพัน", () => {
     expect(run({ items: [{ prizeTypeId: THREE_TOP.id, number: "123", stake: d("1") }] })).toEqual([]);
   });
 
-  test("ปฏิเสธยอดเกิน 1,000 บาทต่อรายการ", () => {
-    const issues = run({
-      items: [{ prizeTypeId: THREE_TOP.id, number: "123", stake: d("1000.01") }],
-    });
-    expect(codes(issues)).toContain("STAKE_OVER_ITEM_LIMIT");
-  });
-
-  test("ยอมรับยอดต่อรายการ 1,000 บาท และยอดรวมทั้งบิลเกิน 1,000 บาทได้", () => {
+  test("ยอมรับยอดต่อรายการและยอดรวมทั้งบิลโดยไม่จำกัด", () => {
     expect(
       run({ items: [
-        { prizeTypeId: THREE_TOP.id, number: "123", stake: d("1000") },
-        { prizeTypeId: THREE_TOP.id, number: "456", stake: d("1000") },
+        { prizeTypeId: THREE_TOP.id, number: "123", stake: d("1000000") },
+        { prizeTypeId: THREE_TOP.id, number: "456", stake: d("2500000") },
       ] }),
     ).toEqual([]);
   });
@@ -168,14 +162,13 @@ describe("รายการซ้ำ", () => {
     expect(duplicate).toEqual([]);
   });
 
-  test("ตรวจพบเลขซ้ำในประเภทรางวัลเดียวกัน", () => {
-    const issues = run({
+  test("หวยไทยรับเลขซ้ำในประเภทรางวัลเดียวกันเป็นคนละรายการ", () => {
+    expect(run({
       items: [
         { prizeTypeId: THREE_TOP.id, number: "123", stake: d("100") },
         { prizeTypeId: THREE_TOP.id, number: "123", stake: d("50") },
       ],
-    });
-    expect(codes(issues)).toContain("DUPLICATE_ITEM");
+    })).toEqual([]);
   });
 
   test("เลขเดียวกันคนละประเภทรางวัลไม่ถือว่าซ้ำ", () => {
@@ -189,11 +182,21 @@ describe("รายการซ้ำ", () => {
     ).toEqual([]);
   });
 
-  test("รางวัลโต๊ด: 123 กับ 321 ถือว่าซ้ำกัน", () => {
-    const issues = run({
+  test("หวยไทยรางวัลโต๊ดเก็บ 123 กับ 321 เป็นคนละรายการได้", () => {
+    expect(run({
       items: [
         { prizeTypeId: THREE_TOD.id, number: "123", stake: d("100") },
         { prizeTypeId: THREE_TOD.id, number: "321", stake: d("100") },
+      ],
+    })).toEqual([]);
+  });
+
+  test("หวยประเภทอื่นยังปฏิเสธเลขซ้ำตามเดิม", () => {
+    const issues = run({
+      draw: { ...OPEN_DRAW, lotteryType: "LAO" },
+      items: [
+        { prizeTypeId: THREE_TOP.id, number: "123", stake: d("100") },
+        { prizeTypeId: THREE_TOP.id, number: "123", stake: d("50") },
       ],
     });
     expect(codes(issues)).toContain("DUPLICATE_ITEM");
@@ -236,8 +239,8 @@ describe("วงเงิน Agent", () => {
       ],
       perNumberLimit: d("500"),
     });
-    // ซ้ำกันเพราะเป็นโต๊ด และรวมกันแล้ว 600 เกิน 500
-    expect(codes(issues)).toContain("DUPLICATE_ITEM");
+    // หวยไทยเก็บเป็นคนละรายการ แต่ยังรวม exposure ของเลขโต๊ดเดียวกันเป็น 600
+    expect(codes(issues)).not.toContain("DUPLICATE_ITEM");
     expect(codes(issues)).toContain("OVER_PER_NUMBER_LIMIT");
   });
 

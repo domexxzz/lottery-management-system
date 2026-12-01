@@ -1,6 +1,6 @@
 import { moneyDecimal, moneyDecimalOrNull } from "@/lib/money";
 import { Prisma } from "@prisma/client";
-import { MAX_STAKE_PER_ITEM, MIN_STAKE_PER_ITEM } from "./betting";
+import { MIN_STAKE_PER_ITEM } from "./betting";
 import type { MatchRule } from "@prisma/client";
 import { LAO_SET_ACTIVE_CODES, LAO_SET_PACKAGE_PRICES } from "@/lib/lao/rules";
 
@@ -107,7 +107,7 @@ export type ValidateInput = {
   items: readonly DraftItem[];
   rules: ReadonlyMap<string, PrizeTypeRule>;
   agent: AgentLimits;
-  draw: { status: string; cutoffAt: Date };
+  draw: { status: string; cutoffAt: Date; lotteryType?: string };
   /** ยอดที่ Agent รายนี้ใช้ไปแล้วในรอบนี้จากบิลใบอื่น */
   existingStakeInDraw: Prisma.Decimal;
   now: Date;
@@ -198,20 +198,11 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
     const isLaoSet = LAO_SET_ACTIVE_CODES.some((code) => code === rule.code);
     const packagePrice = item.packagePrice ?? (isLaoSet ? item.stake : null);
     const quantity = item.quantity ?? 1;
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
+    if (!Number.isInteger(quantity) || quantity < 1) {
       issues.push({
         itemIndex: index,
         code: "STAKE_NOT_POSITIVE",
-        message: `รายการที่ ${index + 1}: จำนวนชุดต้องเป็นจำนวนเต็ม 1–999 ชุด`,
-      });
-      continue;
-    }
-
-    if (!isLaoSet && item.stake.greaterThan(MAX_STAKE_PER_ITEM)) {
-      issues.push({
-        itemIndex: index,
-        code: "STAKE_OVER_ITEM_LIMIT",
-        message: `รายการที่ ${index + 1}: ยอดเดิมพันต่อรายการต้องไม่เกิน ${MAX_STAKE_PER_ITEM.toLocaleString("th-TH")} บาท`,
+        message: `รายการที่ ${index + 1}: จำนวนชุดต้องเป็นจำนวนเต็มอย่างน้อย 1 ชุด`,
       });
       continue;
     }
@@ -226,14 +217,6 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
         message: `รายการที่ ${index + 1}: หวยลาวชุดเลือกราคาได้เฉพาะ ${LAO_SET_PACKAGE_PRICES.join(" / ")} บาท`,
       });
       continue;
-    }
-
-    if (rule.maxStakePerItem !== null && item.stake.greaterThan(rule.maxStakePerItem)) {
-      issues.push({
-        itemIndex: index,
-        code: "STAKE_OVER_ITEM_LIMIT",
-        message: `รายการที่ ${index + 1}: ${rule.name} รับสูงสุด ${rule.maxStakePerItem.toFixed(2)} ต่อรายการ`,
-      });
     }
 
     const key = dedupeKey(item.prizeTypeId, item.number, rule.matchRule);
@@ -267,7 +250,9 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
     const duplicateKey = isLaoSet
       ? `${key}:package-${packagePrice?.toFixed(2) ?? "invalid"}`
       : key;
-    if (!isLaoSet && seen.has(duplicateKey)) {
+    // หวยไทยตั้งใจเก็บการกดเลขเดิมซ้ำเป็นคนละรายการเพื่อให้ตรวจย้อนหลังได้
+    // ประเภทอื่นยังคงปฏิเสธรายการซ้ำตามพฤติกรรมเดิม
+    if (!isLaoSet && input.draw.lotteryType !== "THAI_GOVERNMENT" && seen.has(duplicateKey)) {
       issues.push({
         itemIndex: index,
         code: "DUPLICATE_ITEM",

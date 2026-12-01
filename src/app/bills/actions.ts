@@ -15,7 +15,6 @@ import {
   updateBillItemBeforeCutoff,
 } from "@/lib/bills/service";
 import { AppError, BillItemsRejectedError, type RejectedBillItem } from "@/lib/errors";
-import { MAX_STAKE_PER_ITEM } from "@/lib/bills/betting";
 
 export type ActionState = {
   error: string | null;
@@ -28,7 +27,7 @@ const ItemSchema = z.object({
   prizeTypeId: z.string().min(1),
   number: z.string().trim().min(1).max(12),
   stake: z.string().trim().min(1).max(20),
-  quantity: z.coerce.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").max(999, "จำนวนชุดต้องไม่เกิน 999").optional().default(1),
+  quantity: z.coerce.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").optional().default(1),
 });
 
 const CreateSchema = z.object({
@@ -64,7 +63,7 @@ export async function updateBillItemAction(_prev: ActionState, formData: FormDat
     itemId: z.string().min(1),
     number: z.string().trim().regex(/^\d{1,6}$/, "เลขที่แทงไม่ถูกต้อง"),
     stake: z.string().trim().min(1),
-    quantity: z.coerce.number().int().min(1).max(999).optional().default(1),
+    quantity: z.coerce.number().int().min(1).optional().default(1),
   }).safeParse({
     billId: formData.get("billId"), itemId: formData.get("itemId"), number: formData.get("number"),
     stake: formData.get("stake"), quantity: formData.get("quantity") || "1",
@@ -208,8 +207,8 @@ const PlaceSchema = z.object({
       z.object({
         prizeTypeId: z.string().min(1),
         number: z.string().regex(/^\d{1,6}$/, "เลขไม่ถูกต้อง"),
-        stake: z.number().int("ยอดเดิมพันต้องเป็นจำนวนเต็ม").positive("ยอดเดิมพันต้องมากกว่า 0").max(MAX_STAKE_PER_ITEM, "ยอดเดิมพันต่อรายการต้องไม่เกิน 1,000 บาท"),
-        quantity: z.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").max(999, "จำนวนชุดต้องไม่เกิน 999").optional().default(1),
+        stake: z.number().int("ยอดเดิมพันต้องเป็นจำนวนเต็ม").positive("ยอดเดิมพันต้องมากกว่า 0"),
+        quantity: z.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").optional().default(1),
       }),
     )
     .min(1, "ยังไม่มีรายการแทง")
@@ -246,8 +245,8 @@ function readSlip(formData: FormData) {
 const SlipItemSchema = z.object({
   prizeTypeId: z.string().min(1),
   number: z.string().regex(/^\d{1,6}$/, "เลขไม่ถูกต้อง"),
-  stake: z.number().int("ยอดเดิมพันต้องเป็นจำนวนเต็ม").positive("ยอดเดิมพันต้องมากกว่า 0").max(MAX_STAKE_PER_ITEM, "ยอดเดิมพันต่อรายการต้องไม่เกิน 1,000 บาท"),
-  quantity: z.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").max(999, "จำนวนชุดต้องไม่เกิน 999").optional().default(1),
+  stake: z.number().int("ยอดเดิมพันต้องเป็นจำนวนเต็ม").positive("ยอดเดิมพันต้องมากกว่า 0"),
+  quantity: z.number().int("จำนวนชุดต้องเป็นจำนวนเต็ม").min(1, "จำนวนชุดต้องอย่างน้อย 1").optional().default(1),
 });
 
 /** บิลเดียวหลายประเภทหวย: รายการแยกตามงวด */

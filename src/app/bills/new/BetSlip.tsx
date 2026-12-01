@@ -9,7 +9,6 @@ import {
   compactRate,
   entryKey,
   groupPrizeTypes,
-  MAX_STAKE_PER_ITEM,
   MIN_STAKE_PER_ITEM,
   type BetEntry,
   type BetGroup,
@@ -24,7 +23,6 @@ import { laoSetPackageLabel, LAO_SET_PACKAGE_PRICES, type LaoSetPayoutRow } from
 
 const INITIAL: ActionState = { error: null };
 const CHIPS = [5, 10, 20, 50, 100, 500, 1000] as const;
-const MAX_STAKE = MAX_STAKE_PER_ITEM;
 
 export type SlipDraw = {
   id: string;
@@ -478,8 +476,8 @@ export function BetSlip({
       setNotice({ tone: "error", text: `หวยลาวชุดเลือกราคาได้เฉพาะ ${LAO_SET_PACKAGE_PRICES.join(" / ")} บาท` });
       return;
     }
-    if (isLaoSet && (!Number.isInteger(packageQuantity) || packageQuantity < 1 || packageQuantity > 999)) {
-      setNotice({ tone: "error", text: "จำนวนชุดต้องเป็นจำนวนเต็ม 1–999 ชุด" });
+    if (isLaoSet && (!Number.isInteger(packageQuantity) || packageQuantity < 1)) {
+      setNotice({ tone: "error", text: "จำนวนชุดต้องเป็นจำนวนเต็มอย่างน้อย 1 ชุด" });
       return;
     }
     if (!draw) return;
@@ -489,13 +487,25 @@ export function BetSlip({
     const accepted = built
       .filter((entry) => restrictionOf(entry, targetDraw)?.kind !== "CLOSED")
       .map((entry) => ({ ...entry, quantity: isLaoSet ? packageQuantity : 1 }));
+    const isThai = lottery?.type === "THAI_GOVERNMENT";
+    const hasThaiDuplicate = isThai && accepted.some((addition) => {
+      const rule = rules.get(addition.prizeTypeId);
+      if (!rule) return false;
+      const key = entryKey(addition.prizeTypeId, addition.number, rule.matchRule);
+      return entries.some((entry) => {
+        const existingRule = rules.get(entry.prizeTypeId);
+        return entry.drawId === targetDraw
+          && existingRule !== undefined
+          && entryKey(entry.prizeTypeId, entry.number, existingRule.matchRule) === key;
+      });
+    });
     // หวยทั่วไปยังรวมยอดเลขซ้ำตามพฤติกรรมเดิม แต่หวยลาวชุดเก็บทุกครั้งที่กด
     // เป็นคนละ Bet Record แม้เลขและราคาชุดจะเหมือนกัน เพื่อให้ Audit ย้อนกลับได้
     setEntries((current) => {
       const sameDraw = current.filter((entry) => entry.drawId === targetDraw);
       const merged = isLaoSet
         ? [...sameDraw, ...accepted].map((entry) => ({ ...entry, drawId: targetDraw }))
-        : addEntries(sameDraw, accepted, rules).map((entry) => ({ ...entry, drawId: targetDraw }));
+        : addEntries(sameDraw, accepted, rules, { mergeDuplicates: !isThai }).map((entry) => ({ ...entry, drawId: targetDraw }));
       return [...current.filter((entry) => entry.drawId !== targetDraw), ...merged];
     });
     if (blocked.length > 0) {
@@ -509,10 +519,12 @@ export function BetSlip({
           ? `เพิ่ม ${accepted.length} รายการ · เลขอั้น ${reduced.length} รายการจ่ายตามอัตราที่ลดลง`
           : isLaoSet
             ? `เพิ่มเลข ${numberValue} ชุด ${amount} บาท × ${packageQuantity} ชุด รวม ${money(amount * packageQuantity)} บาท`
+            : hasThaiDuplicate
+              ? `เพิ่มเลข ${numberValue} เป็นรายการใหม่ · พบรายการซ้ำในบิล`
             : `เพิ่มเลข ${numberValue} แล้ว ${accepted.length} รายการ`,
       });
     }
-  }, [group, selectedIds, amount, packageQuantity, reverse, restrictionOf, rules, draw, isLaoSet]);
+  }, [group, selectedIds, amount, packageQuantity, reverse, restrictionOf, rules, draw, isLaoSet, lottery, entries]);
 
   // เก็บค่าล่าสุดใน ref ด้วย เพราะการกดเลขครบหลักต้องเพิ่มรายการทันทีครั้งเดียว
   // ห้ามทำ side effect ใน state updater ซึ่ง React อาจเรียกซ้ำใน Strict Mode
@@ -572,7 +584,7 @@ export function BetSlip({
   }
 
   function updateStake(index: number, raw: string) {
-    const value = Math.min(Number(raw.replace(/\D/g, "")) || 0, MAX_STAKE);
+    const value = Number(raw.replace(/\D/g, "")) || 0;
     setEntries((current) => current.map((entry, i) => (i === index ? { ...entry, stake: value } : entry)));
   }
 
@@ -627,6 +639,19 @@ export function BetSlip({
     }
     return counts;
   }, [entries, lotteryByPrize]);
+  const duplicateThaiEntryIndexes = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<number>();
+    entries.forEach((entry, index) => {
+      const owner = lotteryByPrize.get(entry.prizeTypeId);
+      const rule = rules.get(entry.prizeTypeId);
+      if (owner?.type !== "THAI_GOVERNMENT" || !rule) return;
+      const key = `${entry.drawId}:${entryKey(entry.prizeTypeId, entry.number, rule.matchRule)}`;
+      if (seen.has(key)) duplicates.add(index);
+      else seen.add(key);
+    });
+    return duplicates;
+  }, [entries, lotteryByPrize, rules]);
   // งวดที่มีรายการแต่ปิดรับไปแล้ว ส่งบิลไม่ได้จนกว่าจะลบรายการของงวดนั้น
   const closedEntryGroups = entryGroups.filter((row) => !row.draw?.open);
 
@@ -682,7 +707,7 @@ export function BetSlip({
         const owner = lotteryByPrize.get(entry.prizeTypeId);
         return owner?.type === "LAO_SET"
           ? LAO_SET_PACKAGE_PRICES.some((price) => price === entry.stake)
-            && Number.isInteger(entry.quantity) && (entry.quantity ?? 0) >= 1 && (entry.quantity ?? 0) <= 999
+            && Number.isInteger(entry.quantity) && (entry.quantity ?? 0) >= 1
           : entry.stake >= MIN_STAKE_PER_ITEM;
       }),
       label: "ตรวจจำนวนเงินของแต่ละรายการ",
@@ -880,6 +905,7 @@ export function BetSlip({
                     {section.lottery?.type === "LAO_SET" && <em className="bs-entry-package">{laoSetPackageLabel(entry.stake)} × {entry.quantity ?? 1} ชุด</em>}
                     <span className="bs-entry-number">{entry.number}</span>
                     {restriction?.kind === "REDUCED_RATE" && <em className="bs-entry-reduced">อั้น {compactRate(restriction.payoutRate ?? "0")}</em>}
+                    {duplicateThaiEntryIndexes.has(index) && <em className="bs-entry-duplicate">รายการซ้ำ</em>}
                     {rejectedReason && <small className="bs-entry-rejected">รับไม่ได้: {rejectedReason}</small>}
                   </span>
                   {editing === index && section.lottery?.type !== "LAO_SET" ? (
@@ -887,7 +913,6 @@ export function BetSlip({
                       className="bs-entry-input"
                       inputMode="numeric"
                       min={MIN_STAKE_PER_ITEM}
-                      max={MAX_STAKE}
                       aria-label={`จำนวนเงิน ${entry.number}`}
                       autoFocus
                       value={entry.stake || ""}
@@ -953,8 +978,8 @@ export function BetSlip({
                   </div>
                   <div className="bs-stepper">
                     <button type="button" className="bs-minus" onClick={() => setPackageQuantity((value) => Math.max(1, value - 1))} disabled={!isOpen} aria-label="ลดจำนวนชุด">−</button>
-                    <input aria-label="จำนวนชุดหวยลาวชุด" inputMode="numeric" min={1} max={999} value={packageQuantity} disabled={!isOpen} onChange={(event) => setPackageQuantity(Math.min(Number(event.target.value.replace(/\D/g, "")) || 0, 999))} onBlur={() => setPackageQuantity((value) => Math.max(1, value))} />
-                    <button type="button" className="bs-plus" onClick={() => setPackageQuantity((value) => Math.min(999, value + 1))} disabled={!isOpen} aria-label="เพิ่มจำนวนชุด">+</button>
+                    <input aria-label="จำนวนชุดหวยลาวชุด" inputMode="numeric" min={1} value={packageQuantity} disabled={!isOpen} onChange={(event) => setPackageQuantity(Number(event.target.value.replace(/\D/g, "")) || 0)} onBlur={() => setPackageQuantity((value) => Math.max(1, value))} />
+                    <button type="button" className="bs-plus" onClick={() => setPackageQuantity((value) => Math.max(1, value + 1))} disabled={!isOpen} aria-label="เพิ่มจำนวนชุด">+</button>
                   </div>
                   <div className="bs-lao-quantity-presets" role="group" aria-label="เลือกจำนวนชุดด่วน">
                     {[1, 2, 3, 4, 5].map((quantity) => (
@@ -1019,8 +1044,8 @@ export function BetSlip({
               <div className="bs-amount">
                 <div className="bs-stepper">
                   <button type="button" className="bs-minus" onClick={() => setAmount((value) => Math.max(MIN_STAKE_PER_ITEM, value - 1))} disabled={!isOpen} aria-label="ลดจำนวนเงิน">−</button>
-                  <input aria-label="จำนวนเงินต่อรายการ" inputMode="numeric" min={MIN_STAKE_PER_ITEM} max={MAX_STAKE} value={amount} disabled={!isOpen} onChange={(event) => setAmount(Math.min(Number(event.target.value.replace(/\D/g, "")) || 0, MAX_STAKE))} onBlur={() => setAmount((value) => Math.max(MIN_STAKE_PER_ITEM, value))} />
-                  <button type="button" className="bs-plus" onClick={() => setAmount((value) => Math.min(Math.max(MIN_STAKE_PER_ITEM, value + 1), MAX_STAKE))} disabled={!isOpen} aria-label="เพิ่มจำนวนเงิน">+</button>
+                  <input aria-label="จำนวนเงินต่อรายการ" inputMode="numeric" min={MIN_STAKE_PER_ITEM} value={amount} disabled={!isOpen} onChange={(event) => setAmount(Number(event.target.value.replace(/\D/g, "")) || 0)} onBlur={() => setAmount((value) => Math.max(MIN_STAKE_PER_ITEM, value))} />
+                  <button type="button" className="bs-plus" onClick={() => setAmount((value) => Math.max(MIN_STAKE_PER_ITEM, value + 1))} disabled={!isOpen} aria-label="เพิ่มจำนวนเงิน">+</button>
                 </div>
                 <div className="bs-chips" aria-label="เลือกจำนวนเงิน">
                   {CHIPS.map((chip) => <button key={chip} type="button" className={`bs-chip bs-chip-${chip}`} onClick={() => setAmount(chip)} disabled={!isOpen} aria-label={`ตั้งจำนวนเงินเป็น ${chip} บาท`}>{chip >= 1000 ? "1K" : chip}</button>)}

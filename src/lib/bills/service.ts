@@ -980,7 +980,7 @@ async function planConfirmation(
     items: draftItems,
     rules,
     agent: agentLimitsOf(bill.agent),
-    draw: { status: bill.draw.status, cutoffAt: bill.draw.cutoffAt },
+    draw: { status: bill.draw.status, cutoffAt: bill.draw.cutoffAt, lotteryType: bill.draw.lotteryType },
     existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
     now: new Date(),
     restrictions,

@@ -50,10 +50,10 @@ export function InlineEditBillItemForm({ item, onClose }: { item: InlineEditable
       {item.packageLabel ? (
         <>
           <label>ราคาชุด<input value={item.packageLabel} disabled /><input type="hidden" name="stake" value={item.unitStake} /></label>
-          <label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" max="999" step="1" required /></label>
+          <label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" step="1" required /></label>
         </>
       ) : (
-        <><label>ยอดเดิมพัน<input name="stake" type="number" defaultValue={item.unitStake} min="1" max="1000" step="1" required /></label><input type="hidden" name="quantity" value="1" /></>
+        <><label>ยอดเดิมพัน<input name="stake" type="number" defaultValue={item.unitStake} min="1" step="1" required /></label><input type="hidden" name="quantity" value="1" /></>
       )}
       <div className="slip-card-inline-edit-actions">
         <button type="button" className="is-cancel" onClick={onClose} disabled={pending}>ยกเลิก</button>
@@ -116,9 +116,9 @@ export function EditBillForm({ billId, title, items }: { billId: string; title: 
             <input type="hidden" name="prizeTypeId" value={item.prizeTypeId} />
             <label>เลขที่แทง<input name="number" defaultValue={item.number} inputMode="numeric" pattern={`\\d{${item.digits}}`} maxLength={item.digits} required /></label>
             {item.lockedStake ? (
-              <><label>ประเภทชุด<input value={item.packageLabel ?? `${item.stake} บาท`} disabled aria-label={`ประเภทชุด ${item.packageLabel ?? item.stake}`} /><input type="hidden" name="stake" value={item.stake} /></label><label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" max="999" step="1" required /></label></>
+              <><label>ประเภทชุด<input value={item.packageLabel ?? `${item.stake} บาท`} disabled aria-label={`ประเภทชุด ${item.packageLabel ?? item.stake}`} /><input type="hidden" name="stake" value={item.stake} /></label><label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" step="1" required /></label></>
             ) : (
-              <label>ยอดเดิมพัน (บาท)<input name="stake" type="number" defaultValue={item.stake} min="5" max="1000" step="1" required /><input type="hidden" name="quantity" value="1" /></label>
+              <label>ยอดเดิมพัน (บาท)<input name="stake" type="number" defaultValue={item.stake} min="1" step="1" required /><input type="hidden" name="quantity" value="1" /></label>
             )}
           </fieldset>
         ))}

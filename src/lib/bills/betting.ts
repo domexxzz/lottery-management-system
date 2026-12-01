@@ -31,9 +31,6 @@ export type BetGroup = {
   prizeTypes: BetPrizeType[];
 };
 
-/** ยอดเดิมพันสูงสุดของเลขหนึ่งรายการ ส่วนยอดรวมทั้งบิลไม่จำกัดด้วยค่านี้ */
-export const MAX_STAKE_PER_ITEM = 1_000;
-
 /**
  * ยอดเดิมพันขั้นต่ำของเลขหนึ่งรายการ ทั้งจากการกรอกเองและปุ่ม − / +
  * ปุ่มเหรียญลัดในหน้าสร้างบิลยังเริ่มที่ 5 บาท (CHIPS ใน BetSlip) แยกจากค่าขั้นต่ำนี้
@@ -83,7 +80,9 @@ export function addEntries(
   current: readonly BetEntry[],
   additions: readonly BetEntry[],
   prizeTypes: ReadonlyMap<string, BetPrizeType>,
+  options: { mergeDuplicates?: boolean } = {},
 ): BetEntry[] {
+  const mergeDuplicates = options.mergeDuplicates ?? true;
   const next = current.map((entry) => ({ ...entry }));
   for (const addition of additions) {
     const rule = prizeTypes.get(addition.prizeTypeId);
@@ -112,7 +111,7 @@ export function addEntries(
 
     const key = entryKey(addition.prizeTypeId, addition.number, rule.matchRule);
     const existing = next.find((entry) => entryKey(entry.prizeTypeId, entry.number, rule.matchRule) === key);
-    if (existing) existing.stake = Math.min(existing.stake + addition.stake, MAX_STAKE_PER_ITEM);
+    if (existing && mergeDuplicates) existing.stake += addition.stake;
     else next.push({ ...addition });
   }
   return next;

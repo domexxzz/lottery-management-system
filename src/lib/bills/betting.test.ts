@@ -103,13 +103,26 @@ describe("addEntries", () => {
     expect(second).toEqual([{ prizeTypeId: "p1", number: "483", stake: 70 }]);
   });
 
-  test("เพิ่มเลขเดิมซ้ำได้ไม่เกิน 1,000 บาทต่อรายการ", () => {
+  test("เพิ่มเลขเดิมซ้ำแล้วรวมยอดโดยไม่จำกัดยอดต่อรายการ", () => {
     const result = addEntries(
       [{ prizeTypeId: "p1", number: "483", stake: 900 }],
       [{ prizeTypeId: "p1", number: "483", stake: 500 }],
       rules,
     );
-    expect(result).toEqual([{ prizeTypeId: "p1", number: "483", stake: 1000 }]);
+    expect(result).toEqual([{ prizeTypeId: "p1", number: "483", stake: 1400 }]);
+  });
+
+  test("โหมดหวยไทยเก็บเลขซ้ำเป็นรายการใหม่โดยไม่รวมยอด", () => {
+    const result = addEntries(
+      [{ prizeTypeId: "p1", number: "483", stake: 900 }],
+      [{ prizeTypeId: "p1", number: "483", stake: 500 }],
+      rules,
+      { mergeDuplicates: false },
+    );
+    expect(result).toEqual([
+      { prizeTypeId: "p1", number: "483", stake: 900 },
+      { prizeTypeId: "p1", number: "483", stake: 500 },
+    ]);
   });
 
   test("รางวัลโต๊ดถือว่าเลขสลับหลักเป็นเลขเดียวกัน", () => {
