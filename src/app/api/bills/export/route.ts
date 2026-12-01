@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const exportInput: ReportExportInput = {
       filename: `bill-history_${filter.from || "all"}_${filter.to || filter.from || "all"}`,
       title: "ประวัติบิล",
-      subtitle: "หนึ่งแถวต่อหนึ่งบิลที่ผ่านตัวกรอง รวมยอดทุกประเภทหวยในบิล (สูงสุด 5,000 บิล)",
+      subtitle: "หนึ่งแถวต่อหนึ่งบิลที่ผ่านตัวกรอง รวมยอดทุกประเภทหวยในบิล (สูงสุด 1,000 บิล)",
       sheetName: "Details",
       metadata: [
         { label: "ช่วงข้อมูล", value: period }, { label: "ประเภทหวย", value: filter.lotteryType === "LAO_COMBINED" ? "หวยลาวและหวยลาวชุด" : filter.lotteryType ? lotteryLabel(filter.lotteryType) : "ทุกประเภท" },

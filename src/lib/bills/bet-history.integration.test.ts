@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
-import { listBetBills } from "./service";
+import { exportBetBills, listBetBills } from "./service";
 import { toSatang } from "@/lib/money";
 
 /**
@@ -364,5 +364,19 @@ describe("listBetBills — ยอดรวมและเลขบิลสู�
 
     // บิลของ AGENT1 ถูกสร้าง 10 ใบ (ใบเดียว 4 + สองใบ 3 ชุด) ก่อนถึงใบของตัวแทนอื่น
     expect(result.sequence.highest).toBe(10);
+  });
+});
+
+describe("ส่งออกประวัติบิลบน D1", () => {
+  test("ส่งออกเกิน 50 บิลโดยแบ่ง query ไม่ชนเพดาน 100 parameters", async () => {
+    for (let index = 1; index <= 75; index += 1) {
+      await slip(`บิลส่งออก ${index}`, [{ status: "CONFIRMED", stake: index, payout: 0 }], {
+        createdAt: new Date(day(1).getTime() + index * 60_000),
+      });
+    }
+
+    const exported = await exportBetBills(f.actors.AGENT1, { tab: "ALL" });
+    expect(exported).toHaveLength(75);
+    expect(new Set(exported.map((bill) => bill.id)).size).toBe(75);
   });
 });

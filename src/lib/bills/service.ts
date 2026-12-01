@@ -1935,15 +1935,26 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
    * ดึงรายละเอียดเฉพาะโพยของหน้าที่แสดง จำนวนแถวจึงถูกคุมด้วย pageSize เสมอ
    * ไม่ว่า Agent จะมีประวัติยาวแค่ไหน
    */
-  const displayedParts = pageIds.length === 0 ? [] : await prisma.bill.findMany({
-    where: {
-      ...scope,
-      ...(filter.agentId && actor.role !== "AGENT" && { agentId: filter.agentId }),
-      status: { not: "DRAFT" },
-      OR: [{ id: { in: pageIds } }, { slipId: { in: pageIds } }],
-    },
-    select: BET_HISTORY_SELECT,
-  });
+  /*
+   * D1 รับ query parameters ได้สูงสุด 100 ค่า ขณะที่ OR ด้านล่างใช้ id ชุดเดียวกัน
+   * สองครั้ง (id และ slipId) ถ้าส่งออก 75 บิลจะกลายเป็นอย่างน้อย 150 parameters
+   * และ endpoint ตอบ 500 แบ่งครั้งละ 40 จึงเหลือพื้นที่ให้ organization/agent/status
+   * โดยหน้าปกติที่มี 5–100 รายการยังได้ผลลัพธ์เหมือนเดิมทุกประการ
+   */
+  const displayedParts: BetHistoryPart[] = [];
+  const detailChunkSize = 40;
+  for (let offset = 0; offset < pageIds.length; offset += detailChunkSize) {
+    const ids = pageIds.slice(offset, offset + detailChunkSize);
+    displayedParts.push(...await prisma.bill.findMany({
+      where: {
+        ...scope,
+        ...(filter.agentId && actor.role !== "AGENT" && { agentId: filter.agentId }),
+        status: { not: "DRAFT" },
+        OR: [{ id: { in: ids } }, { slipId: { in: ids } }],
+      },
+      select: BET_HISTORY_SELECT,
+    }));
+  }
   const displayedBySlip = new Map<string, BetHistoryPart[]>();
   for (const part of displayedParts) {
     const id = part.slipId ?? part.id;
@@ -1972,7 +1983,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
 }
 
 /** ส่งออกบิลตามตัวกรองและการรวมบิลเดียวกับหน้าประวัติ จำกัดจำนวนแถวในไฟล์ */
-export async function exportBetBills(actor: Actor, filter: BetBillFilter, limit = 5000) {
+export async function exportBetBills(actor: Actor, filter: BetBillFilter, limit = 1000) {
   const result = await listBetBills(actor, { ...filter, page: 1, pageSize: limit });
   return result.bills;
 }
