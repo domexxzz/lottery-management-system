@@ -4,6 +4,7 @@ import {
   nextOfficialDrawDate,
   defaultOfficialDrawWindow,
   officialDrawCutoffAt,
+  officialDrawDateKey,
   officialDrawName,
   parseBangkokDateTimeLocal,
   recentOfficialDrawDates,
@@ -85,13 +86,20 @@ describe("official draw schedule", () => {
     expect(parseBangkokDateTimeLocal("2026-02-30T15:00")).toBeNull();
   });
 
-  it("defaults to opening five days before and closing one day before at 14:00 Bangkok", () => {
+  it("defaults to opening five days before and closing one day before at 20:00 Bangkok", () => {
     const window = defaultOfficialDrawWindow("2026-11-16");
     expect(window && toBangkokDateTimeLocal(window.opensAt)).toBe("2026-11-11T00:00");
-    expect(window && toBangkokDateTimeLocal(window.cutoffAt)).toBe("2026-11-15T14:00");
+    expect(window && toBangkokDateTimeLocal(window.cutoffAt)).toBe("2026-11-15T20:00");
 
+    // งวดวันที่ 1 ปิดรับวันสุดท้ายของเดือนก่อน (ข้ามเดือนและข้ามปีได้)
     const first = defaultOfficialDrawWindow("2026-12-01");
     expect(first && toBangkokDateTimeLocal(first.opensAt)).toBe("2026-11-26T00:00");
-    expect(first && toBangkokDateTimeLocal(first.cutoffAt)).toBe("2026-11-30T14:00");
+    expect(first && toBangkokDateTimeLocal(first.cutoffAt)).toBe("2026-11-30T20:00");
+    const newYear = defaultOfficialDrawWindow("2027-01-01");
+    expect(newYear && toBangkokDateTimeLocal(newYear.cutoffAt)).toBe("2026-12-31T20:00");
+  });
+
+  it("officialDrawDateKey returns the stored draw date as YYYY-MM-DD", () => {
+    expect(officialDrawDateKey(new Date("2026-12-16T00:00:00.000Z"))).toBe("2026-12-16");
   });
 });

@@ -75,7 +75,10 @@ export function officialDrawCutoffAt(raw: string): Date | null {
   ));
 }
 
-/** ค่าเริ่มต้นของช่วงรับบิล: เปิดก่อนวันงวด 5 วัน และปิดก่อนวันงวด 1 วัน เวลา 14:00 น. */
+/** เวลาปิดรับเริ่มต้นของงวดหวยรัฐบาล: วันก่อนวันออกผล เวลานี้ (เวลาไทย) */
+export const DEFAULT_OFFICIAL_CUTOFF_HOUR = 20;
+
+/** ค่าเริ่มต้นของช่วงรับบิล: เปิดก่อนวันงวด 5 วัน และปิดก่อนวันงวด 1 วัน เวลา 20:00 น. แก้ได้ทั้งตอนสร้างและหลังสร้าง */
 export function defaultOfficialDrawWindow(raw: string): { opensAt: Date; cutoffAt: Date } | null {
   const date = parseDatePart(raw);
   if (!date || (date.day !== 1 && date.day !== 16)) return null;
@@ -91,7 +94,7 @@ export function defaultOfficialDrawWindow(raw: string): { opensAt: Date; cutoffA
       date.year,
       date.month,
       date.day - 1,
-      14 - BANGKOK_UTC_OFFSET_HOURS,
+      DEFAULT_OFFICIAL_CUTOFF_HOUR - BANGKOK_UTC_OFFSET_HOURS,
     )),
   };
 }
@@ -109,6 +112,11 @@ export function recommendedOfficialDrawDate(now: Date): string {
     ? new Date(Date.UTC(year, month, 16))
     : new Date(Date.UTC(year, month + 1, 1));
   return `${selected.getUTCFullYear()}-${String(selected.getUTCMonth() + 1).padStart(2, "0")}-${String(selected.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** วันที่ของงวดในรูป YYYY-MM-DD (drawDate เก็บเป็นเที่ยงคืน UTC ของวันงวด) */
+export function officialDrawDateKey(drawDate: Date): string {
+  return drawDate.toISOString().slice(0, 10);
 }
 
 /** งวดวันที่ 1 และ 16 ของเดือนปัจจุบันตามเวลาไทย */

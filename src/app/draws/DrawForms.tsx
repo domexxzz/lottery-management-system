@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { defaultOfficialDrawWindow, officialDrawName, parseBangkokDateTimeLocal, toBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { AppDropdown } from "../AppDropdown";
-import { createDrawAction, createLaoDrawAction, deleteDrawAction, lockDrawAction, reopenDrawAction, type ActionState } from "./actions";
+import { createDrawAction, createLaoDrawAction, deleteDrawAction, lockDrawAction, reopenDrawAction, updateDrawScheduleAction, type ActionState } from "./actions";
 import { DatePicker, DateTimePicker } from "@/components/calendar";
 import { LAO_DEFAULT_TIMES, isLaoDrawDay } from "@/lib/lao/rules";
 
@@ -63,11 +63,11 @@ export function CreateDrawForm({ drawDates, automaticDrawDate, createdDrawDates,
       {prepared && <section className="draw-schedule-preview" aria-label="ข้อมูลก่อนสร้างงวด" aria-live="polite">
         <div><span>งวดที่จะสร้าง</span><strong>{drawName ?? "ยังไม่มีงวดที่เปิดได้"}</strong><small>เลือกอัตโนมัติตามวันที่ปัจจุบัน</small></div>
         <div><span>วันเวลาเปิดรับ</span><strong>{displayDateTime(opensAt)}</strong><small>ก่อนวันงวด 5 วัน</small></div>
-        <div><span>วันเวลาปิดรับ</span><strong>{displayDateTime(cutoffAt)}</strong><small>ก่อนวันงวด 1 วัน เวลา 14:00 น.</small></div>
+        <div><span>วันเวลาปิดรับ</span><strong>{displayDateTime(cutoffAt)}</strong><small>ก่อนวันงวด 1 วัน เวลา 20:00 น.</small></div>
       </section>}
 
       {prepared && <section className="draw-manual-settings" aria-label="แก้ไขงวดและวันเวลา">
-        <p className="draw-edit-hint"><strong>แก้ไขข้อมูลก่อนยืนยัน</strong><span>สามารถเปลี่ยนงวด วันเวลาเปิดรับ และวันเวลาปิดรับได้</span></p>
+        <p className="draw-edit-hint"><strong>แก้ไขข้อมูลก่อนยืนยัน</strong><span>สามารถเปลี่ยนงวด วันเวลาเปิดรับ และวันเวลาปิดรับได้ · สร้างแล้วยังแก้ได้อีกที่ปุ่ม “แก้ไขวันและเวลา” ในตารางงวด</span></p>
         <label htmlFor="drawDate">เลือกงวดที่จะเปิด<AppDropdown id="drawDate" value={drawDate} onValueChange={(value) => {
           const window = defaultWindow(value);
           setDrawDate(value);
@@ -120,6 +120,64 @@ export function LockDrawForm({ drawId, paired = false }: { drawId: string; paire
       </button>
     </form>
   );
+}
+
+/**
+ * แก้วันออกผล เวลาเปิดรับ และเวลาปิดรับของงวดหวยรัฐบาลที่ยังเปิดรับ
+ * เปลี่ยนงวดแล้วเวลาเปิด/ปิดรับถูกตั้งเป็นค่ามาตรฐานของงวดใหม่ให้ (แก้ต่อได้)
+ */
+export function EditDrawScheduleForm({
+  drawId,
+  drawName,
+  drawDate: initialDrawDate,
+  opensAt: initialOpensAt,
+  cutoffAt: initialCutoffAt,
+  drawDates,
+}: {
+  drawId: string;
+  drawName: string;
+  drawDate: string;
+  opensAt: string;
+  cutoffAt: string;
+  drawDates: string[];
+}) {
+  const [state, formAction, pending] = useActionState(updateDrawScheduleAction, INITIAL);
+  const [drawDate, setDrawDate] = useState(initialDrawDate);
+  const [opensAt, setOpensAt] = useState(initialOpensAt);
+  const [cutoffAt, setCutoffAt] = useState(initialCutoffAt);
+  const options = drawDates.includes(initialDrawDate) ? drawDates : [initialDrawDate, ...drawDates];
+  const unchanged = drawDate === initialDrawDate && opensAt === initialOpensAt && cutoffAt === initialCutoffAt;
+
+  return <details className="reopen-draw-form edit-draw-schedule-form">
+    <summary>แก้ไขวันและเวลา</summary>
+    <form action={formAction} onSubmit={(event) => {
+      const newName = officialDrawName(drawDate) ?? drawDate;
+      const message = `บันทึกวันและเวลาของงวด “${drawName}”${newName !== drawName ? ` (เปลี่ยนเป็นงวด ${newName})` : ""} ใช่ไหม?\nปิดรับ ${displayDateTime(cutoffAt)}`;
+      if (!window.confirm(message)) event.preventDefault();
+    }}>
+      <input type="hidden" name="drawId" value={drawId} />
+      <input type="hidden" name="drawDate" value={drawDate} />
+      <input type="hidden" name="opensAt" value={opensAt} />
+      <input type="hidden" name="cutoffAt" value={cutoffAt} />
+      <label htmlFor={`edit-draw-date-${drawId}`}>งวด (วันออกผล)<AppDropdown id={`edit-draw-date-${drawId}`} value={drawDate} onValueChange={(value) => {
+        setDrawDate(value);
+        if (value !== initialDrawDate) {
+          const window = defaultWindow(value);
+          setOpensAt(window.opensAt);
+          setCutoffAt(window.cutoffAt);
+        } else {
+          setOpensAt(initialOpensAt);
+          setCutoffAt(initialCutoffAt);
+        }
+      }} required options={options.map((date) => ({ value: date, label: officialDrawName(date) ?? date, description: date === initialDrawDate ? "งวดปัจจุบันของรายการนี้" : "งวดวันที่ 1 หรือ 16" }))} /></label>
+      <label htmlFor={`edit-opens-${drawId}`}>วันเวลาเปิดรับ<DateTimePicker id={`edit-opens-${drawId}`} value={opensAt} onChange={setOpensAt} required /></label>
+      <label htmlFor={`edit-cutoff-${drawId}`}>วันเวลาปิดรับ<DateTimePicker id={`edit-cutoff-${drawId}`} value={cutoffAt} onChange={setCutoffAt} required /></label>
+      <small>แก้ได้จนกว่าจะปิดรับ · ปิดรับต้องไม่เกิน 15:00 น. ของวันออกผล · บิลที่ยืนยันแล้วไม่เปลี่ยน</small>
+      {state.error !== null && <p className="error" role="alert">{state.error}</p>}
+      {state.message !== null && <p role="status">{state.message}</p>}
+      <button type="submit" disabled={pending || unchanged || !drawDate || !opensAt || !cutoffAt}>{pending ? "กำลังบันทึก..." : "บันทึกวันและเวลา"}</button>
+    </form>
+  </details>;
 }
 
 export function ReopenDrawForm({

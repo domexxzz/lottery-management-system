@@ -223,7 +223,8 @@ describe("คำถามที่พบบ่อย", () => {
   test("ระบุข้อเท็จจริงที่ผู้ช่วยเคยเดาผิด", () => {
     const faq = faqSection();
     expect(faq).toContain("Owner ตั้งค่าคอมราย Agent ได้ที่เมนู \"จัดการผู้ใช้งาน\" → \"แก้ไข\"");
-    expect(faq).toContain("หลังสร้างแล้วยังไม่มีหน้าจอแก้เวลา");
+    expect(faq).toContain("ระบบเสนอปิดรับ 20:00 น. ก่อนวันงวด 1 วัน");
+    expect(faq).toContain("หลังสร้างแล้วแก้วันงวดและเวลาเปิด/ปิดรับได้ที่ปุ่ม \"แก้ไขวันและเวลา\"");
     expect(faq).toContain("Agent เห็นเมนู \"งวด\"");
     expect(fullGuide()).toContain("■ คำถามที่พบบ่อย");
   });

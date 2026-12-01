@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { DashboardIcon } from "../DashboardIcon";
-import { DeleteDrawForm, LockDrawForm, ReopenDrawForm } from "./DrawForms";
-import { toBangkokDateTimeLocal } from "@/lib/draws/schedule";
+import { DeleteDrawForm, EditDrawScheduleForm, LockDrawForm, ReopenDrawForm } from "./DrawForms";
+import { officialDrawDateKey, toBangkokDateTimeLocal, upcomingOfficialDrawDates } from "@/lib/draws/schedule";
 import { DrawReviewButton } from "./DrawReviewButton";
 import type { listDraws } from "@/lib/draws/service";
 import {
@@ -38,6 +38,8 @@ export function DrawTable({
   canDelete: boolean;
 }) {
   const columnCount = 5 + Number(canEnterResults) + Number(canReviewResults) + Number(canManage || canDelete);
+  // ตัวเลือกงวดตอนแก้วันของงวดหวยรัฐบาล: งวดวันที่ 1/16 ที่ยังมาไม่ถึง
+  const officialDrawDates = upcomingOfficialDrawDates(new Date(), 12);
 
   return <div className="table-wrap"><table className="draw-list-table">
     <thead>
@@ -61,6 +63,13 @@ export function DrawTable({
           && draw._count.results === 0
           && draw.settlements.length === 0;
         const suggestedCutoffAt = toBangkokDateTimeLocal(new Date(Math.max(draw.cutoffAt.getTime(), Date.now() + 60 * 60 * 1000)));
+        // แก้วัน/เวลาได้เฉพาะงวดหวยรัฐบาลที่ยังเปิดรับและยังไม่มีผล (บริการตรวจซ้ำใน SQL ตอนบันทึก)
+        const canEditSchedule = canManage
+          && draw.lotteryType === "THAI_GOVERNMENT"
+          && draw.status === "OPEN"
+          && draw.drawDate !== null
+          && draw._count.results === 0
+          && draw.settlements.length === 0;
         return <tr key={draw.id}>
           <td><Link href={`/draws/${draw.id}`}>{draw.name}</Link></td>
           <td>{BANGKOK.format(draw.opensAt)}</td>
@@ -88,6 +97,14 @@ export function DrawTable({
             </button> : <DrawReviewButton href={`/draws/${draw.id}#result-entry-list`} drawName={draw.name} label={draw.status === "RESULT_PENDING" ? "ตรวจผลรางวัล" : "ดูผลรางวัล"} />}
           </td>}
           {(canManage || canDelete) && <td><div className="draw-management-actions">
+            {canEditSchedule && <EditDrawScheduleForm
+              drawId={draw.id}
+              drawName={draw.name}
+              drawDate={officialDrawDateKey(draw.drawDate!)}
+              opensAt={toBangkokDateTimeLocal(draw.opensAt)}
+              cutoffAt={toBangkokDateTimeLocal(draw.cutoffAt)}
+              drawDates={officialDrawDates}
+            />}
             {canManage && draw.status === "OPEN" && <LockDrawForm drawId={draw.id} paired={draw.laoFamilyId !== null} />}
             {canReopen && <ReopenDrawForm drawId={draw.id} drawName={draw.name} paired={draw.laoFamilyId !== null} suggestedCutoffAt={suggestedCutoffAt} />}
             {canDelete && <DeleteDrawForm drawId={draw.id} drawName={draw.name} billCount={draw._count.bills} />}

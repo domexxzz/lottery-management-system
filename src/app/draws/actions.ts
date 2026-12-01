@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireActor } from "@/lib/auth/context";
-import { createDraw, deleteDrawPermanently, lockDrawManually, reopenDrawManually } from "@/lib/draws/service";
+import { createDraw, deleteDrawPermanently, lockDrawManually, reopenDrawManually, updateThaiDrawSchedule } from "@/lib/draws/service";
 import { createLaoDraws } from "@/lib/lao/service";
 import { AppError } from "@/lib/errors";
 
@@ -61,6 +61,35 @@ export async function lockDrawAction(
       error: null,
       message: `ปิดงวด "${outcome.drawName}" แล้ว · ล็อกบิล ${outcome.billsLocked} ใบ · ยกเลิกร่างค้าง ${outcome.draftsCancelled} ใบ`,
     };
+  } catch (error) {
+    if (error instanceof AppError) return { error: error.message, message: null };
+    throw error;
+  }
+}
+
+/** แก้วันออกผลและเวลาเปิด/ปิดรับของงวดหวยรัฐบาลที่ยังเปิดรับ */
+export async function updateDrawScheduleAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const actor = await requireActor();
+  const parsed = CreateSchema.extend({ drawId: z.string().min(1, "ไม่พบงวด") }).safeParse({
+    drawId: formData.get("drawId"),
+    drawDate: formData.get("drawDate"),
+    opensAt: formData.get("opensAt"),
+    cutoffAt: formData.get("cutoffAt"),
+  });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "ข้อมูลไม่ถูกต้อง", message: null };
+
+  try {
+    const { drawId, ...input } = parsed.data;
+    const outcome = await updateThaiDrawSchedule(actor, drawId, input);
+    revalidatePath("/draws");
+    revalidatePath("/draws/all");
+    revalidatePath(`/draws/${drawId}`);
+    revalidatePath("/bills");
+    revalidatePath("/bills/new");
+    return { error: null, message: `บันทึกวันและเวลาของ "${outcome.drawName}" แล้ว` };
   } catch (error) {
     if (error instanceof AppError) return { error: error.message, message: null };
     throw error;

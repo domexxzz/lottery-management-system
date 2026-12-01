@@ -57,12 +57,17 @@ export async function listDraws(
   });
 }
 
-export async function createDraw(actor: Actor, input: DrawInput): Promise<{ drawId: string; duplicate: boolean }> {
-  requirePermission(actor, "draw.manage");
-
+/**
+ * ตรวจวันและเวลาของงวดหวยรัฐบาล ใช้ทั้งตอนสร้างและตอนแก้
+ *
+ * งวดต้องเป็นวันที่ 1 หรือ 16 · ปิดรับหลังเปิดรับ · ปิดรับไม่เกิน 15:00 น. ของวันออกผล
+ * (ผลออกบ่ายวันนั้น ถ้าปิดรับช้ากว่านี้จะรับบิลหลังรู้ผลได้)
+ */
+function validateThaiDrawWindow(input: DrawInput): { name: string; drawDate: Date; opensAt: Date; cutoffAt: Date } {
   const officialCutoff = officialDrawCutoffAt(input.drawDate);
   const name = officialCutoff ? officialDrawName(input.drawDate) : null;
-  if (!officialCutoff || !name) throw new ValidationError("เลือกงวดได้เฉพาะวันที่ 1 หรือ 16 เท่านั้น");
+  const drawDate = officialCutoff ? nextOfficialDrawDate(input.drawDate) : null;
+  if (!officialCutoff || !name || !drawDate) throw new ValidationError("เลือกงวดได้เฉพาะวันที่ 1 หรือ 16 เท่านั้น");
 
   const opensAt = parseBangkokDateTimeLocal(input.opensAt);
   const cutoffAt = parseBangkokDateTimeLocal(input.cutoffAt);
@@ -72,6 +77,16 @@ export async function createDraw(actor: Actor, input: DrawInput): Promise<{ draw
   if (cutoffAt.getTime() <= opensAt.getTime()) {
     throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
   }
+  if (cutoffAt.getTime() > officialCutoff.getTime()) {
+    throw new ValidationError("เวลาปิดรับต้องไม่เกิน 15:00 น. ของวันออกผล");
+  }
+  return { name, drawDate, opensAt, cutoffAt };
+}
+
+export async function createDraw(actor: Actor, input: DrawInput): Promise<{ drawId: string; duplicate: boolean }> {
+  requirePermission(actor, "draw.manage");
+
+  const { name, drawDate, opensAt, cutoffAt } = validateThaiDrawWindow(input);
 
   // จำนวนงวดชื่อซ้ำใช้บอกผู้ใช้และบันทึกใน audit เท่านั้น ไม่ได้ใช้ตัดสินอะไร
   const duplicateCount = await prisma.draw.count({ where: { ...orgScope(actor), name } });
@@ -82,7 +97,7 @@ export async function createDraw(actor: Actor, input: DrawInput): Promise<{ draw
     execute(Prisma.sql`
       INSERT INTO ${table("draws")}
         ("id", "organizationId", "name", "lotteryType", "drawDate", "opensAt", "cutoffAt", "status", "numberCap", "billSequence", "createdAt", "updatedAt")
-      VALUES (${drawId}, ${actor.organizationId}, ${name}, 'THAI_GOVERNMENT', ${nextOfficialDrawDate(input.drawDate)}, ${opensAt}, ${cutoffAt},
+      VALUES (${drawId}, ${actor.organizationId}, ${name}, 'THAI_GOVERNMENT', ${drawDate}, ${opensAt}, ${cutoffAt},
               'OPEN', 200000, 0, ${now}, ${now})`),
     auditStatement({
       organizationId: actor.organizationId,
@@ -103,6 +118,88 @@ export async function createDraw(actor: Actor, input: DrawInput): Promise<{ draw
   ]);
 
   return { drawId, duplicate: duplicateCount > 0 };
+}
+
+export type UpdateDrawScheduleOutcome = { drawId: string; drawName: string; changed: string[] };
+
+/**
+ * แก้วันออกผล เวลาเปิดรับ และเวลาปิดรับของงวดหวยรัฐบาลหลังสร้างแล้ว
+ *
+ * แก้ได้เฉพาะงวดที่ยังเปิดรับ (OPEN) ยังไม่มีผลรางวัลและยังไม่คำนวณยอด เปลี่ยนวันงวดแล้วชื่องวดเปลี่ยนตาม
+ * เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน (ถ้าต้องการปิดทันทีใช้ "ปิดงวดตอนนี้") และไม่เกิน 15:00 น. ของวันออกผล
+ *
+ * batch เดียว: เขียนเมื่อสถานะและ writeToken ยังเหมือนที่อ่านมา และยังไม่มีผลรางวัล/ยอดคำนวณ ตรวจใน SQL ณ ตอนเขียน
+ * ถ้างวดถูกปิดรับ (cron) หรือถูกแก้พร้อมกัน จะไม่เขียนทับ พร้อม audit ค่าก่อน/หลัง
+ */
+export async function updateThaiDrawSchedule(actor: Actor, drawId: string, input: DrawInput): Promise<UpdateDrawScheduleOutcome> {
+  requirePermission(actor, "draw.manage");
+  const next = validateThaiDrawWindow(input);
+  if (next.cutoffAt.getTime() <= Date.now()) {
+    throw new ValidationError("เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน ถ้าต้องการปิดรับทันทีให้ใช้ปุ่มปิดงวดตอนนี้");
+  }
+
+  const draw = await prisma.draw.findFirst({
+    where: { id: drawId, ...orgScope(actor) },
+    select: {
+      id: true, name: true, lotteryType: true, status: true, drawDate: true, opensAt: true, cutoffAt: true,
+      officialNumber: true, writeToken: true,
+      _count: { select: { results: true, settlements: true } },
+    },
+  });
+  if (!draw) throw new NotFoundError("ไม่พบงวด");
+  if (draw.lotteryType !== "THAI_GOVERNMENT") throw new ValidationError("แก้วันและเวลาได้เฉพาะงวดหวยรัฐบาล");
+  const notEditable = () => new ConflictError(`งวด "${draw.name}" แก้วันและเวลาไม่ได้ เพราะปิดรับแล้วหรือมีผลรางวัล/ยอดคำนวณแล้ว`);
+  if (draw.status !== "OPEN" || draw.officialNumber !== null || draw._count.results > 0 || draw._count.settlements > 0) throw notEditable();
+
+  const changed = [
+    draw.drawDate?.getTime() !== next.drawDate.getTime() ? "drawDate" : null,
+    draw.opensAt.getTime() !== next.opensAt.getTime() ? "opensAt" : null,
+    draw.cutoffAt.getTime() !== next.cutoffAt.getTime() ? "cutoffAt" : null,
+  ].filter((field): field is string => field !== null);
+  if (changed.length === 0) throw new ValidationError("ไม่มีวันหรือเวลาที่เปลี่ยน");
+
+  const now = new Date();
+  const token = newToken();
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${table("draws")} SET "name" = ${next.name}, "drawDate" = ${next.drawDate}, "opensAt" = ${next.opensAt}, "cutoffAt" = ${next.cutoffAt},
+               "writeToken" = ${token}, "updatedAt" = ${now}
+         WHERE "id" = ${draw.id} AND "organizationId" = ${actor.organizationId}
+           AND "lotteryType" = 'THAI_GOVERNMENT' AND "status" = 'OPEN' AND "officialNumber" IS NULL
+           AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}
+           AND NOT EXISTS (SELECT 1 FROM ${table("results")} r WHERE r."drawId" = ${draw.id})
+           AND NOT EXISTS (SELECT 1 FROM ${table("settlements")} st WHERE st."drawId" = ${draw.id})`),
+      guardClaimed("draws", draw.id, token),
+      auditStatement({
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        requestId: actor.requestId,
+        ipAddress: actor.ipAddress,
+        action: "UPDATE",
+        entityType: "Draw",
+        entityId: draw.id,
+        before: {
+          name: draw.name,
+          drawDate: draw.drawDate?.toISOString() ?? null,
+          opensAt: draw.opensAt.toISOString(),
+          cutoffAt: draw.cutoffAt.toISOString(),
+        },
+        after: {
+          name: next.name,
+          drawDate: next.drawDate.toISOString(),
+          opensAt: next.opensAt.toISOString(),
+          cutoffAt: next.cutoffAt.toISOString(),
+          changed,
+        },
+        reason: "แก้วันและเวลาของงวด",
+      }, now),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw notEditable();
+    throw error;
+  }
+  return { drawId: draw.id, drawName: next.name, changed };
 }
 
 export type LockOutcome = {
