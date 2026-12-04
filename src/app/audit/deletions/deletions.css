@@ -97,3 +97,4 @@
   .deletion-row { grid-template-columns: 1fr; }
   .deletion-filters > label { min-width: 0; width: 100%; }
 }
+.deletion-restore{display:grid;gap:.3rem;margin-top:.7rem}.deletion-restore button{min-height:36px;padding:0 .8rem;border:0;border-radius:9px;background:linear-gradient(135deg,#1687f8,#0755d9);color:#fff;font-weight:800;cursor:pointer}.deletion-restore button:disabled{opacity:.6}.deletion-restore small{color:#c8324b}.deletion-restored-label{display:block;margin-top:.65rem;color:#718096;line-height:1.45}

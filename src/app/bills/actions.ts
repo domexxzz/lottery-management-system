@@ -5,6 +5,7 @@ import { refresh, revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireActor } from "@/lib/auth/context";
 import {
+  addBillItemBeforeCutoff,
   confirmBill,
   createDraftBill,
   deleteBillItemBeforeCutoff,
@@ -93,6 +94,32 @@ export async function deleteBillItemAction(_prev: ActionState, formData: FormDat
     throw error;
   }
   revalidatePath(`/bills/${billId}`);
+  revalidatePath("/bills");
+  revalidatePath("/reports");
+  refresh();
+  return { error: null, saved: true };
+}
+
+export async function addBillItemAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const actor = await requireActor();
+  const parsed = z.object({
+    billId: z.string().min(1),
+    prizeTypeId: z.string().min(1, "กรุณาเลือกประเภทเลข"),
+    number: z.string().trim().regex(/^\d{1,6}$/, "เลขที่แทงไม่ถูกต้อง"),
+    stake: z.string().trim().min(1, "กรุณากรอกยอดเดิมพัน"),
+    quantity: z.coerce.number().int().min(1).optional().default(1),
+  }).safeParse({
+    billId: formData.get("billId"), prizeTypeId: formData.get("prizeTypeId"),
+    number: formData.get("number"), stake: formData.get("stake"), quantity: formData.get("quantity") || "1",
+  });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "ข้อมูลไม่ถูกต้อง" };
+  try {
+    await addBillItemBeforeCutoff(actor, parsed.data.billId, parsed.data);
+  } catch (error) {
+    if (error instanceof AppError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath(`/bills/${parsed.data.billId}`);
   revalidatePath("/bills");
   revalidatePath("/reports");
   refresh();

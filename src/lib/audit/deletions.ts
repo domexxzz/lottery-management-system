@@ -33,6 +33,8 @@ export type DeletionLogEntry = {
   reason: string | null;
   ipAddress: string | null;
   impact: DeletionImpact[];
+  /** บิลลบเชิงระบบยังอยู่ในฐานข้อมูลจึงดึงกลับได้; งวดที่ลบถาวรแบบเดิมไม่มีข้อมูลต้นฉบับพอ */
+  restorable: boolean;
 };
 
 export type DeletionLogFilter = {
@@ -135,6 +137,11 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
     },
   });
 
+  const deletedBillIds = rows.filter((row) => row.entityType === "Bill").map((row) => row.entityId);
+  const restorableBills = new Set((deletedBillIds.length ? await prisma.bill.findMany({
+    where: { organizationId: actor.organizationId, id: { in: deletedBillIds }, status: "CANCELLED" }, select: { id: true },
+  }) : []).map((bill) => bill.id));
+
   return rows.map((row): DeletionLogEntry => {
     const before = (row.before && typeof row.before === "object" && !Array.isArray(row.before)
       ? row.before
@@ -160,6 +167,7 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
       reason: row.reason,
       ipAddress: row.ipAddress,
       impact: parsed.impact,
+      restorable: kind === "BILL" && restorableBills.has(row.entityId),
     };
   });
 }

@@ -382,13 +382,14 @@ export async function updateBillBeforeCutoff(
   input: { title: string; items: readonly ItemInput[] },
   reasonOverride?: string,
   allowItemRemoval = false,
+  allowItemAddition = false,
 ): Promise<void> {
   requirePermission(actor, "bill.editBeforeCutoff");
   const title = input.title.trim();
   if (!title) throw new ValidationError("กรุณากรอกชื่อลูกค้า");
   if (input.items.length === 0) throw new ValidationError("บิลต้องมีอย่างน้อยหนึ่งรายการ");
 
-  const plan = await planBillEdit(actor, billId, input, allowItemRemoval);
+  const plan = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
   const { bill, rules, numberCap, parsed, before, managerOverride } = plan;
   const now = new Date();
   const token = newToken();
@@ -467,7 +468,7 @@ export async function updateBillBeforeCutoff(
        * (สถานะเปลี่ยน งวดปิด วงเงินเต็ม) ถ้าผ่าน แปลว่าบิลถูกแก้เป็นอย่างอื่นพร้อมกัน ให้ผู้ใช้ดูรายการ
        * ล่าสุดก่อน ไม่แก้ทับอัตโนมัติ
        */
-      const current = await planBillEdit(actor, billId, input, allowItemRemoval);
+      const current = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
       if (sameBillContent(current.before, after)) return;
       throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาเปิดบิลใหม่แล้วแก้อีกครั้ง");
     }
@@ -496,6 +497,8 @@ async function planBillEdit(
   billId: string,
   input: { title: string; items: readonly ItemInput[] },
   allowItemRemoval: boolean,
+  allowItemAddition = false,
+  allowCancelled = false,
 ) {
   const bill = await prisma.bill.findFirst({
     where: { id: billId, ...billScope(actor) },
@@ -519,7 +522,7 @@ async function planBillEdit(
   });
   if (!bill) throw new NotFoundError("ไม่พบบิล");
   const managerOverride = isBillManager(actor);
-  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")) {
+  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED") && !(allowCancelled && bill.status === "CANCELLED")) {
     throw new ConflictError("บิลนี้แก้ไขไม่ได้แล้ว");
   }
   assertBillMutationAllowed(actor, bill.draw);
@@ -538,9 +541,9 @@ async function planBillEdit(
       const key = signature(item.prizeTypeId, toDecimal(item.stake));
       nextCounts.set(key, (nextCounts.get(key) ?? 0) + 1);
     }
-    const changedPackage = (!allowItemRemoval && input.items.length !== bill.items.length)
-      || input.items.length > bill.items.length
-      || [...nextCounts].some(([key, count]) => count > (existingCounts.get(key) ?? 0))
+    const changedPackage = (!allowItemRemoval && !allowItemAddition && input.items.length !== bill.items.length)
+      || (!allowItemAddition && input.items.length > bill.items.length)
+      || (!allowItemAddition && [...nextCounts].some(([key, count]) => count > (existingCounts.get(key) ?? 0)))
       || (!allowItemRemoval && [...existingCounts].some(([key, count]) => count !== (nextCounts.get(key) ?? 0)));
     if (changedPackage) throw new ValidationError("หวยลาวชุดแก้ได้เฉพาะตัวเลข ประเภทชุด 30/60/120 บาทและประเภทตรง/โต๊ดแก้ไม่ได้");
   }
@@ -617,6 +620,22 @@ export async function updateBillItemBeforeCutoff(
       ? { ...editableItemInput(item), number: input.number, stake: input.stake, quantity: input.quantity ?? item.quantity }
       : editableItemInput(item)),
   }, `แก้ไขรายการเลข ${input.number} จากการ์ดบิล`);
+}
+
+/** เพิ่มรายการใหม่เข้าบิลเดิม โดยตรวจวงเงิน เลขอั้น และเพดานด้วยกฎเดียวกับการแก้ไขทั้งบิล */
+export async function addBillItemBeforeCutoff(actor: Actor, billId: string, input: ItemInput): Promise<void> {
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, ...billScope(actor) },
+    select: {
+      title: true,
+      items: { orderBy: { createdAt: "asc" }, select: { prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
+    },
+  });
+  if (!bill) throw new NotFoundError("ไม่พบบิล");
+  await updateBillBeforeCutoff(actor, billId, {
+    title: bill.title,
+    items: [...bill.items.map(editableItemInput), input],
+  }, `เพิ่มรายการเลข ${input.number} เข้าบิล`, false, true);
 }
 
 /** ลบเฉพาะรายการเดียวจากบิล รายการสุดท้ายต้องใช้การลบทั้งบิลเพื่อคงประวัติให้ครบ */
@@ -725,6 +744,65 @@ export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): 
     // ถ้าไม่ใช่ ตรวจใหม่เพื่อให้ได้เหตุผลจริง (งวดปิด มีผลรางวัล สถานะเปลี่ยน)
     if ((await loadBillForDeletion(actor, billId)) === "already-deleted") return;
     throw new ConflictError("บิลถูกแก้ไขระหว่างลบ กรุณาลองใหม่");
+  }
+}
+
+/** Owner ดึงบิลที่ลบเชิงระบบกลับมา พร้อมจองยอดต่อเลขและนำกลับเข้าการคำนวณ */
+export async function restoreDeletedBill(actor: Actor, billId: string): Promise<void> {
+  requirePermission(actor, "audit.viewDeletions");
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, ...orgScope(actor), status: "CANCELLED" },
+    select: {
+      id: true, title: true,
+      items: { orderBy: { createdAt: "asc" }, select: { prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
+    },
+  });
+  if (!bill) throw new NotFoundError("ไม่พบบิลที่สามารถดึงกลับได้");
+  const deleted = await prisma.auditEvent.findFirst({
+    where: { organizationId: actor.organizationId, entityType: "Bill", entityId: bill.id, action: "DELETE" },
+    orderBy: { createdAt: "desc" }, select: { before: true },
+  });
+  const beforeStatus = deleted?.before && typeof deleted.before === "object" && !Array.isArray(deleted.before)
+    ? (deleted.before as Record<string, unknown>).status : null;
+  const restoredStatus: BillStatus = beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
+  const input = { title: bill.title, items: bill.items.map(editableItemInput) };
+  const plan = await planBillEdit(actor, bill.id, input, false, false, true);
+  const { rules, numberCap, parsed } = plan;
+  const now = new Date();
+  const token = newToken();
+  const reservations = parsed.map((item) => {
+    const rule = rules.get(item.prizeTypeId);
+    if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
+    return {
+      prizeTypeId: item.prizeTypeId,
+      number: normalizedNumber(item.number, rule.matchRule),
+      stake: item.stake,
+      itemCount: 1,
+      cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
+    };
+  });
+  try {
+    await runBatch([
+      execute(Prisma.sql`
+        UPDATE ${batchTable("bills")} SET "status" = ${enumLiteral(BillStatusEnum, restoredStatus)},
+          "cancelledById" = NULL, "cancelledAt" = NULL, "cancelReason" = NULL,
+          "writeToken" = ${token}, "updatedAt" = ${now}
+        WHERE "id" = ${bill.id} AND "organizationId" = ${actor.organizationId} AND "status" = 'CANCELLED'
+          AND ${billMutationAllowedSql(actor, plan.bill.drawId, now)}
+          ${restoredStatus === "DRAFT" ? Prisma.empty : Prisma.sql`AND ${creditLimitAllowsSql(plan.bill, totalStake(parsed))}`}`),
+      guardClaimed("bills", bill.id, token),
+      ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: plan.bill.drawId, reservations }, now)),
+      auditStatement({
+        organizationId: actor.organizationId, actorId: actor.userId, requestId: actor.requestId, ipAddress: actor.ipAddress,
+        action: "UPDATE", entityType: "Bill", entityId: bill.id,
+        before: { status: "CANCELLED" }, after: { status: restoredStatus, restoredAt: now.toISOString() },
+        reason: "Owner ดึงบิลที่ลบกลับมา",
+      }, now),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw new ConflictError("บิลถูกเปลี่ยนแปลงหรือไม่สามารถดึงกลับได้แล้ว");
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") throw new ValidationError("ดึงบิลกลับไม่ได้ เพราะมีเลขเต็มแล้ว");
+    throw error;
   }
 }
 

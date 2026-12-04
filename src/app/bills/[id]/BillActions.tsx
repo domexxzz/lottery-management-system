@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect } from "react";
 import {
+  addBillItemAction,
   confirmBillAction,
   deleteBillItemAction,
   deleteBillAction,
@@ -11,6 +12,28 @@ import {
 } from "../actions";
 
 const INITIAL: ActionState = { error: null };
+
+type AddPrizeType = { id: string; name: string; digits: number };
+
+export function AddBillItemForm({ billId, prizeTypes, packagePrices }: { billId: string; prizeTypes: AddPrizeType[]; packagePrices?: number[] }) {
+  const [state, action, pending] = useActionState(addBillItemAction, INITIAL);
+  const selected = prizeTypes[0];
+  if (!selected) return <p className="notice">ไม่พบประเภทเลขที่เปิดใช้งานสำหรับงวดนี้</p>;
+  return (
+    <form className="bill-add-item-form" action={action}>
+      <input type="hidden" name="billId" value={billId} />
+      <label>ประเภทเลข<select name="prizeTypeId" defaultValue={selected.id} required>{prizeTypes.map((type) => <option key={type.id} value={type.id}>{type.name} · {type.digits} หลัก</option>)}</select></label>
+      <label>เลขที่ซื้อ<input name="number" inputMode="numeric" pattern="\d{1,6}" maxLength={6} required placeholder="กรอกตัวเลข" /></label>
+      {packagePrices?.length ? <>
+        <label>ราคาชุด<select name="stake" defaultValue={packagePrices[0]}>{packagePrices.map((price) => <option key={price} value={price}>{price} บาท</option>)}</select></label>
+        <label>จำนวนชุด<input name="quantity" type="number" min="1" step="1" defaultValue="1" required /></label>
+      </> : <><label>ยอดเดิมพัน (บาท)<input name="stake" type="number" min="1" step="1" required /></label><input type="hidden" name="quantity" value="1" /></>}
+      <div className="bill-add-item-submit"><button type="submit" disabled={pending}>{pending ? "กำลังเพิ่ม…" : "+ เพิ่มรายการเข้าบิล"}</button></div>
+      {state.error && <p className="slip-card-action-error" role="alert">{state.error}</p>}
+      {state.saved && <p className="bill-edit-success" role="status">เพิ่มรายการเข้าบิลแล้ว ยอดรวมได้รับการคำนวณใหม่ทันที</p>}
+    </form>
+  );
+}
 
 export type InlineEditableItem = {
   billId: string;

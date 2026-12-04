@@ -6,7 +6,7 @@ import { can } from "@/lib/auth/permissions";
 import { getBill } from "@/lib/bills/service";
 import { canTransition } from "@/lib/bills/lifecycle";
 import { NotFoundError } from "@/lib/errors";
-import { ConfirmButton, DeleteBillForm, EditBillForm } from "./BillActions";
+import { AddBillItemForm, ConfirmButton, DeleteBillForm, EditBillForm } from "./BillActions";
 import { EvidenceManager } from "./EvidenceManager";
 import { SlipDetail } from "./SlipDetail";
 import { SlipAllDetail } from "./SlipAllDetail";
@@ -17,7 +17,7 @@ import { getStorageConfig } from "@/lib/storage/config";
 import { listBillAttachments } from "@/lib/evidence/service";
 import { BET_STATUS_LABEL, betStatusOf, drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
 import { LotteryFlag } from "../ThaiFlag";
-import { laoSetPackageLabel } from "@/lib/lao/rules";
+import { laoSetPackageLabel, LAO_SET_ACTIVE_CODES, LAO_SET_PACKAGE_PRICES } from "@/lib/lao/rules";
 import { publicSlipCode } from "@/lib/bills/numbering";
 import { moneyDecimal } from "@/lib/money";
 
@@ -59,7 +59,7 @@ export default async function BillDetailPage({
   const evidenceConfig = getStorageConfig();
   // บิลเดียวหลายประเภทหวย: ใบหลักคือส่วนแรก ส่วนอื่นชี้มาที่ใบหลักด้วย slipId
   const primaryId = bill.slipId ?? bill.id;
-  const [attachmentDetails, settlement, billHistory, slipParts] = await Promise.all([
+  const [attachmentDetails, settlement, billHistory, slipParts, availablePrizeTypes] = await Promise.all([
     listBillAttachments(actor, bill.id),
     bill.status === "SETTLED"
       ? prisma.settlement.findUnique({ where: { drawId_agentId: { drawId: bill.drawId, agentId: bill.agentId } }, select: { calculatedAt: true } })
@@ -79,6 +79,16 @@ export default async function BillDetailPage({
         draw: { select: { name: true, drawDate: true, cutoffAt: true, lotteryType: true } },
         _count: { select: { items: true } },
       },
+    }),
+    prisma.prizeType.findMany({
+      where: {
+        organizationId: actor.organizationId,
+        lotteryType: bill.draw.lotteryType,
+        isActive: true,
+        ...(bill.draw.lotteryType === "LAO_SET" ? { code: { in: [...LAO_SET_ACTIVE_CODES] } } : {}),
+      },
+      orderBy: { code: "asc" },
+      select: { id: true, name: true, digits: true },
     }),
   ]);
   const isMultiSlip = slipParts.length > 1;
@@ -219,6 +229,16 @@ export default async function BillDetailPage({
                       packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
                       lockedStake: bill.draw.lotteryType === "LAO_SET",
                     }))}
+                  />
+                </details>
+              )}
+              {canEditBill && (
+                <details className="slip-panel bill-edit-panel bill-add-item-panel">
+                  <summary><span>เพิ่มรายการเข้าบิล</span><small>เพิ่มได้เฉพาะงวดที่ยังเปิดรับ · ยอดรวมเปลี่ยนทันที</small></summary>
+                  <AddBillItemForm
+                    billId={bill.id}
+                    prizeTypes={availablePrizeTypes}
+                    packagePrices={bill.draw.lotteryType === "LAO_SET" ? [...LAO_SET_PACKAGE_PRICES] : undefined}
                   />
                 </details>
               )}

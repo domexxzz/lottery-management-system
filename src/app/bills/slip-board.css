@@ -470,6 +470,12 @@
 .bill-edit-rows fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; padding: 12px; border: 1px solid #d9e7f8; border-radius: 12px; background: #f7faff; }
 .bill-edit-rows legend { padding: 0 6px; color: #0755d9; font-weight: 800; }
 .bill-edit-form button { min-height: 44px; padding: 0 22px; border: 0; border-radius: 11px; background: #087f8c; color: #fff; font-weight: 800; }
+.bill-add-item-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 18px 18px; border-top: 1px solid #e3edfc; }
+.bill-add-item-form label { display: grid; gap: 6px; color: #294765; font-weight: 700; }
+.bill-add-item-form input, .bill-add-item-form select { min-height: 42px; padding: 8px 12px; border: 1px solid #c9dbf4; border-radius: 10px; background: #fff; color: #142747; font: inherit; }
+.bill-add-item-submit { display: flex; align-items: end; }
+.bill-add-item-submit button { width: 100%; min-height: 42px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #1687f8, #0755d9); color: #fff; font-weight: 800; }
+.bill-add-item-form > p { grid-column: 1 / -1; margin: 0; }
 .bill-edit-success { color: #52708f; font-size: 13px; }
 .bill-change-history .slip-panel-head span { color: #52708f; font-size: 13px; }
 .bill-change-history ol { margin: 0; padding: 0; list-style: none; }
@@ -482,6 +488,7 @@
 
 @media (max-width: 760px) {
   .bill-edit-rows, .bill-edit-rows fieldset { grid-template-columns: 1fr; }
+  .bill-add-item-form { grid-template-columns: 1fr; }
   .bill-change-history li { grid-template-columns: 32px 1fr; }
   .bill-history-who { grid-column: 2; justify-items: start; white-space: normal; }
 }

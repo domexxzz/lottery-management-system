@@ -5,6 +5,7 @@ import { can } from "@/lib/auth/permissions";
 import { listDeletionLog, type DeletionKind } from "@/lib/audit/deletions";
 import { DashboardIcon } from "../../DashboardIcon";
 import { DeletionFilters } from "./DeletionFilters";
+import { RestoreButton } from "./RestoreButton";
 import "../audit.css";
 import "./deletions.css";
 
@@ -52,7 +53,7 @@ export default async function DeletionLogPage({
         <h1>ประวัติการลบงวดและบิล</h1>
         <p>ใครลบอะไร เมื่อไร และพาอะไรหายไปด้วย · การลบงวดลบบิล รายการแทง ผลรางวัล และ Settlement ทิ้งถาวรพร้อมกัน</p>
       </div>
-      <span className="audit-readonly"><DashboardIcon name="lock" /> เห็นเฉพาะเจ้าของกิจการ<small>กู้คืนจากหน้านี้ไม่ได้ เป็นบันทึกอย่างเดียว</small></span>
+      <span className="audit-readonly"><DashboardIcon name="lock" /> เห็นเฉพาะเจ้าของกิจการ<small>บิลที่ยังอยู่ในระบบสามารถดึงกลับได้</small></span>
     </header>
 
     <DeletionFilters kind={kind} from={from ?? ""} to={to ?? ""} />
@@ -95,6 +96,9 @@ export default async function DeletionLogPage({
             {entry.impact.length === 0
               ? <small>ไม่มีข้อมูลผูกอยู่</small>
               : <ul>{entry.impact.map((item) => <li key={item.label}><b>{item.value}</b> {item.label}</li>)}</ul>}
+            {entry.restorable && <RestoreButton billId={entry.entityId} label={entry.title} />}
+            {entry.kind === "BILL" && !entry.restorable && <small className="deletion-restored-label">ดึงกลับแล้ว หรือบิลต้นทางไม่อยู่แล้ว</small>}
+            {entry.kind === "DRAW" && <small className="deletion-restored-label">งวดเดิมถูกลบถาวรพร้อมข้อมูลลูก จึงดึงกลับจากบันทึกเก่านี้ไม่ได้</small>}
           </div>
         </article>)}
       </section>}

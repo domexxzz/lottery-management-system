@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
-import { deleteBillItemBeforeCutoff, listBetBills, placeBill, recentCustomerNames, softDeleteBillBeforeCutoff, updateBillBeforeCutoff, updateBillItemBeforeCutoff } from "./service";
+import { addBillItemBeforeCutoff, deleteBillItemBeforeCutoff, listBetBills, placeBill, recentCustomerNames, restoreDeletedBill, softDeleteBillBeforeCutoff, updateBillBeforeCutoff, updateBillItemBeforeCutoff } from "./service";
 import { addRestriction, removeRestriction } from "@/lib/draws/restrictions";
 import { BillItemsRejectedError } from "@/lib/errors";
 import { lockDrawManually } from "@/lib/draws/service";
@@ -147,6 +147,34 @@ describe("กันบิลซ้ำและเลขที่ถูกปฏ�
 });
 
 describe("แก้ไขและลบบิลก่อนปิดรับ", () => {
+  test("เพิ่มรายการเข้าบิลเดิมและคำนวณยอดใหม่ทันที", async () => {
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: f.draw.id, title: "บิลเพิ่มรายการ",
+      items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake: "10" }],
+    });
+    await addBillItemBeforeCutoff(f.actors.AGENT1, placed.billId, {
+      prizeTypeId: f.prizeTypes.threeTop.id, number: "456", stake: "25", quantity: 1,
+    });
+    const bill = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } });
+    expect(bill.items.map((item) => item.number).sort()).toEqual(["123", "456"]);
+    expect(moneyDecimal(bill.totalStake).toFixed(2)).toBe("35.00");
+    expect(await prisma.auditEvent.findFirst({ where: { entityId: placed.billId, reason: "เพิ่มรายการเลข 456 เข้าบิล" } })).not.toBeNull();
+  });
+
+  test("Owner ดึงบิลที่ลบกลับมาและนำยอดกลับเข้าการคำนวณ", async () => {
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: f.draw.id, title: "บิลดึงกลับ",
+      items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "789", stake: "40" }],
+    });
+    await softDeleteBillBeforeCutoff(f.actors.ADMIN, placed.billId);
+    await restoreDeletedBill(f.actors.OWNER, placed.billId);
+    const bill = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId } });
+    expect(bill.status).toBe("CONFIRMED");
+    expect(bill.cancelledAt).toBeNull();
+    expect(bill.cancelledById).toBeNull();
+    expect(await prisma.auditEvent.findFirst({ where: { entityId: placed.billId, reason: "Owner ดึงบิลที่ลบกลับมา" } })).not.toBeNull();
+  });
+
   test("แก้และลบเฉพาะรายการจากการ์ด พร้อมคำนวณยอดบิลใหม่", async () => {
     const placed = await placeBill(f.actors.AGENT1, {
       drawId: f.draw.id,
