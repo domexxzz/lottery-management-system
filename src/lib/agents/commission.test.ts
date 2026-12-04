@@ -28,6 +28,19 @@ describe("โปรโมชั่นค่าคอม Agent", () => {
     expect(effectiveCommissionRate({ agent, lotteryType: "LAO", drawDay: "2026-12-02", gross: d("99999") }).toString()).toBe("28");
   });
 
+  test("ยอดของหลายงวดรวมกันถึงเกณฑ์ ใช้เรตโปรโมชั่นกับงวดในช่วงทั้งหมด", () => {
+    const first = commissionDecision({
+      agent, lotteryType: "LAO", drawDay: "2026-11-16", gross: d("7000"), promotionGross: d("17853"),
+    });
+    const second = commissionDecision({
+      agent, lotteryType: "LAO_SET", drawDay: "2026-11-17", gross: d("10853"), promotionGross: d("17853"),
+    });
+    expect(first.rate.toString()).toBe("30");
+    expect(second.rate.toString()).toBe("30");
+    expect(first.promotionApplied).toBe(true);
+    expect(second.promotionApplied).toBe(true);
+  });
+
   test("ไม่ตั้งโปรโมชั่นครบ ใช้เรตปกติ", () => {
     expect(effectiveCommissionRate({
       agent: { ...agent, commissionPromotionStartsOn: null },

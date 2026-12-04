@@ -1,4 +1,4 @@
-import { commissionDecision, agentPromotionOf } from "@/lib/agents/commission";
+import { commissionDecision, agentPromotionOf, promotionGroupOf } from "@/lib/agents/commission";
 import { execute, runBatch, table, type BatchStatement } from "@/lib/batch";
 import { prisma } from "@/lib/db";
 import { commissionOf, moneyDecimal, netOf, toRateE4, toSatang } from "@/lib/money";
@@ -29,11 +29,27 @@ export async function repriceAgentCommission(organizationId: string, agentId: st
   if (!agent || settlements.length === 0) return;
 
   const policy = agentPromotionOf(agent);
+  const startsOn = agent.commissionPromotionStartsOn?.toISOString().slice(0, 10) ?? null;
+  const endsOn = agent.commissionPromotionEndsOn?.toISOString().slice(0, 10) ?? null;
+  const promotionGross = { THAI: new Prisma.Decimal(0), LAO: new Prisma.Decimal(0) };
+  for (const row of settlements) {
+    const day = commissionDrawDateKey(row.draw.drawDate ?? row.draw.cutoffAt);
+    if (startsOn && endsOn && day >= startsOn && day <= endsOn) {
+      const group = promotionGroupOf(row.draw.lotteryType);
+      promotionGross[group] = promotionGross[group].plus(moneyDecimal(row.gross));
+    }
+  }
   const repriced = settlements.map((row) => {
     const gross = moneyDecimal(row.gross);
     const payout = moneyDecimal(row.payout);
     const drawDay = commissionDrawDateKey(row.draw.drawDate ?? row.draw.cutoffAt);
-    const decision = commissionDecision({ agent: policy, lotteryType: row.draw.lotteryType, drawDay, gross });
+    const decision = commissionDecision({
+      agent: policy,
+      lotteryType: row.draw.lotteryType,
+      drawDay,
+      gross,
+      promotionGross: promotionGross[promotionGroupOf(row.draw.lotteryType)],
+    });
     const commission = commissionOf({ gross, payout, commissionRatePercent: decision.rate });
     return {
       ...row,

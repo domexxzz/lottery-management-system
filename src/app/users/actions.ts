@@ -13,6 +13,7 @@ import {
   setManagedUserPassword,
   setManagedUserStatus,
   updateManagedUser,
+  getManagedUser,
 } from "@/lib/users/service";
 
 /**
@@ -101,6 +102,22 @@ export async function updateUserAction(_previous: UserActionState, formData: For
     };
   } catch (error) {
     return fail(error);
+  }
+}
+
+/** ลบโปรโมชั่นของ Agent คนเดียวจากหน้าแก้ไข โดยคงเรตค่าคอมปกติไว้ */
+export async function clearUserPromotionAction(formData: FormData): Promise<void> {
+  const actor = await requireActor();
+  const userId = String(formData.get("userId") ?? "");
+  try {
+    const user = await getManagedUser(actor, userId);
+    if (!user.agent) throw new Error("บัญชีนี้ไม่มีข้อมูล Agent");
+    await clearCommissionPromotion(actor, [user.agent.id]);
+    refreshPromotions();
+    revalidatePath(`/users/${userId}/edit`);
+  } catch (error) {
+    if (error instanceof AppError) throw new Error(error.message);
+    throw error;
   }
 }
 

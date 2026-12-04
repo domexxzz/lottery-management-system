@@ -169,6 +169,9 @@ describe("แก้ไขและลบบิลก่อนปิดรับ"
       items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "789", stake: "40" }],
     });
     await softDeleteBillBeforeCutoff(f.actors.ADMIN, placed.billId);
+    // หลังลบ บิลอื่นอาจใช้วงเงิน/เพดานไปแล้ว Owner ยังต้องดึงข้อมูลเดิมกลับได้
+    await prisma.agent.update({ where: { id: f.agents.agent1.id }, data: { creditLimit: 100n } });
+    await prisma.draw.update({ where: { id: f.draw.id }, data: { numberCap: 100n } });
     await restoreDeletedBill(f.actors.OWNER, placed.billId);
     const bill = await prisma.bill.findUniqueOrThrow({ where: { id: placed.billId } });
     expect(bill.status).toBe("CONFIRMED");

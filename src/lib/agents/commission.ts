@@ -81,6 +81,8 @@ export function commissionDecision(input: {
   lotteryType: LotteryType;
   drawDay: string;
   gross: Prisma.Decimal;
+  /** ยอดสะสมของหวยกลุ่มเดียวกันตลอดช่วงโปรโมชั่น; ไม่ส่งมาจะใช้ยอดงวดปัจจุบัน */
+  promotionGross?: Prisma.Decimal;
 }): CommissionDecision {
   const baseRate = commissionRateForLottery(input.agent, input.lotteryType);
   const miss: CommissionDecision = { rate: baseRate, baseRate, promotionApplied: false };
@@ -92,7 +94,7 @@ export function commissionDecision(input: {
 
   const target = promotionTargetFor(input.agent, promotionGroupOf(input.lotteryType));
   if (!target) return miss;
-  if (input.gross.lessThan(target.minGross)) return miss;
+  if ((input.promotionGross ?? input.gross).lessThan(target.minGross)) return miss;
   return { rate: target.rate, baseRate, promotionApplied: true };
 }
 

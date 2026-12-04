@@ -1034,9 +1034,14 @@ async function writePromotionToAgents(actor: Actor, agentIds: string[], fields: 
       && row.commissionPromotionLaoMinGross === db.commissionPromotionLaoMinGross
       && row.commissionPromotionThaiRate === db.commissionPromotionThaiRate
       && row.commissionPromotionLaoRate === db.commissionPromotionLaoRate);
-    if (applied) return targets.length;
+    if (applied) {
+      await Promise.all(targets.map((target) => repriceAgentCommission(actor.organizationId, target.id)));
+      return targets.length;
+    }
     throw new ConflictError("ข้อมูล Agent ถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง");
   }
+  // โปรโมชั่นมีผลกับ Settlement และรายงานเดิมทันที ไม่ต้องรอคำนวณงวดใหม่
+  await Promise.all(targets.map((target) => repriceAgentCommission(actor.organizationId, target.id)));
   return targets.length;
 }
 

@@ -770,8 +770,19 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
   const bill = await prisma.bill.findFirst({
     where: { id: billId, ...orgScope(actor), status: "CANCELLED" },
     select: {
-      id: true, title: true,
-      items: { orderBy: { createdAt: "asc" }, select: { prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
+      id: true, title: true, drawId: true,
+      draw: {
+        select: {
+          status: true, laoFamilyId: true,
+          _count: { select: { results: true, settlements: true } },
+        },
+      },
+      items: {
+        orderBy: { createdAt: "asc" },
+        select: {
+          prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true,
+        },
+      },
     },
   });
   if (!bill) throw new NotFoundError("ไม่พบบิลที่สามารถดึงกลับได้");
@@ -781,22 +792,28 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
   });
   const beforeStatus = deleted?.before && typeof deleted.before === "object" && !Array.isArray(deleted.before)
     ? (deleted.before as Record<string, unknown>).status : null;
-  const input = { title: bill.title, items: bill.items.map(editableItemInput) };
-  const plan = await planBillEdit(actor, bill.id, input, false, false, true);
-  const { rules, numberCap, parsed } = plan;
-  const wasClosed = plan.bill.draw.status === "CLOSED";
-  const restoredStatus: BillStatus = wasClosed ? "LOCKED" : beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
+  // การดึงกลับเป็นคำสั่งของ Owner โดยตรง จึงไม่ใช้ด่านแก้บิลปกติ (เวลาปิดรับ วงเงิน
+  // เลขอั้น และเพดานเลข) ซึ่งเป็นสาเหตุที่ปุ่มแสดงแต่ดึงไม่ได้ ทั้งที่ข้อมูลเดิมยังครบ
+  const shouldRecalculate = bill.draw.status === "CLOSED" || bill.draw._count.results > 0 || bill.draw._count.settlements > 0;
+  const restoredStatus: BillStatus = shouldRecalculate || bill.draw.status !== "OPEN"
+    ? "LOCKED"
+    : beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
   const now = new Date();
   const token = newToken();
-  const reservations = parsed.map((item) => {
-    const rule = rules.get(item.prizeTypeId);
-    if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
+  const prizeRules = new Map((await prisma.prizeType.findMany({
+    where: { organizationId: actor.organizationId, id: { in: bill.items.map((item) => item.prizeTypeId) } },
+    select: { id: true, matchRule: true },
+  })).map((rule) => [rule.id, rule.matchRule]));
+  const reservations = bill.items.map((item) => {
+    const matchRule = prizeRules.get(item.prizeTypeId);
+    if (!matchRule) throw new ValidationError("ไม่พบประเภทรางวัลเดิมของบิล");
     return {
       prizeTypeId: item.prizeTypeId,
-      number: normalizedNumber(item.number, rule.matchRule),
-      stake: item.stake,
+      number: normalizedNumber(item.number, matchRule),
+      stake: moneyDecimal(item.stake),
       itemCount: 1,
-      cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
+      // ดึงข้อมูลเดิมกลับโดยไม่บล็อกเพดาน แม้หลังลบจะมีบิลอื่นใช้โควตาไปแล้ว
+      cap: null,
     };
   });
   try {
@@ -806,15 +823,13 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
           "cancelledById" = NULL, "cancelledAt" = NULL, "cancelReason" = NULL,
           "writeToken" = ${token}, "updatedAt" = ${now}
         WHERE "id" = ${bill.id} AND "organizationId" = ${actor.organizationId} AND "status" = 'CANCELLED'
-          ${wasClosed ? Prisma.empty : Prisma.sql`AND ${billMutationAllowedSql(actor, plan.bill.drawId, now)}`}
-          ${restoredStatus === "DRAFT" ? Prisma.empty : Prisma.sql`AND ${creditLimitAllowsSql(plan.bill, totalStake(parsed))}`}`),
+      `),
       guardClaimed("bills", bill.id, token),
-      ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: plan.bill.drawId, reservations }, now)),
-      ...(wasClosed ? [execute(Prisma.sql`
+      ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: bill.drawId, reservations }, now)),
+      ...(shouldRecalculate ? [execute(Prisma.sql`
         UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
          WHERE "organizationId" = ${actor.organizationId}
-           AND ("id" = ${plan.bill.drawId}${plan.bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${plan.bill.draw.laoFamilyId}` : Prisma.empty})
-           AND "status" = 'CLOSED'`)] : []),
+           AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
       auditStatement({
         organizationId: actor.organizationId, actorId: actor.userId, requestId: actor.requestId, ipAddress: actor.ipAddress,
         action: "UPDATE", entityType: "Bill", entityId: bill.id,
@@ -824,13 +839,12 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
     ]);
   } catch (error) {
     if (error instanceof BatchGuardError) throw new ConflictError("บิลถูกเปลี่ยนแปลงหรือไม่สามารถดึงกลับได้แล้ว");
-    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") throw new ValidationError("ดึงบิลกลับไม่ได้ เพราะมีเลขเต็มแล้ว");
     throw error;
   }
-  if (wasClosed) {
+  if (shouldRecalculate) {
     // งวดที่ปิดบัญชีแล้วต้องคำนวณผลและ Settlement ใหม่ทั้งคู่ ก่อนปิดบัญชีกลับอัตโนมัติ
-    await calculateSettlement(actor, plan.bill.drawId);
-    await approveSettlement(actor, plan.bill.drawId);
+    await calculateSettlement(actor, bill.drawId);
+    await approveSettlement(actor, bill.drawId);
   }
 }
 

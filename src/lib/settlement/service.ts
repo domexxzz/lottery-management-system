@@ -27,6 +27,7 @@ import {
   type LaoSetPrizeKey,
 } from "@/lib/lao/rules";
 import { agentPromotionOf, commissionDecision, type AgentCommissionPromotion } from "@/lib/agents/commission";
+import { repriceAgentCommission } from "@/lib/agents/reprice-commission";
 import { drawDay as resolveDrawDay } from "@/lib/draws/range";
 
 /**
@@ -561,6 +562,8 @@ export async function calculateSettlement(actor: Actor, drawId: string): Promise
     if (sameInputs) return replans.flatMap((plan) => plan.previews);
     throw new ConflictError("ผลรางวัลหรือสถานะงวดเปลี่ยนระหว่างคำนวณ กรุณาคำนวณอีกครั้ง");
   }
+  const agentIds = [...new Set(plans.flatMap((plan) => plan.previews.map((preview) => preview.agentId)))];
+  await Promise.all(agentIds.map((agentId) => repriceAgentCommission(actor.organizationId, agentId)));
   return plans.flatMap((plan) => plan.previews);
 }
 
