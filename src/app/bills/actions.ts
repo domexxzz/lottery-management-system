@@ -14,6 +14,7 @@ import {
   softDeleteBillBeforeCutoff,
   updateBillBeforeCutoff,
   updateBillItemBeforeCutoff,
+  updateBillWithAddedItemsBeforeCutoff,
 } from "@/lib/bills/service";
 import { AppError, BillItemsRejectedError, type RejectedBillItem } from "@/lib/errors";
 
@@ -344,6 +345,32 @@ export async function placeBillAction(_prev: ActionState, formData: FormData): P
 
   revalidatePath("/bills");
   redirect(`/bills/${billId}?placed=1${duplicate ? "&dup=1" : ""}`);
+}
+
+/** โหมดเพิ่มรายการจากหน้ารายละเอียด: ใช้ UI สร้างบิลเดิม แต่บันทึกกลับบิลเดิม */
+export async function addItemsFromSlipAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const actor = await requireActor();
+  const billId = String(formData.get("appendTo") ?? "").trim();
+  if (!billId) return { error: "ไม่พบบิลที่ต้องการเพิ่มรายการ" };
+  const slip = readSlipParts(formData);
+  if ("error" in slip) return { error: slip.error ?? "ข้อมูลไม่ถูกต้อง" };
+  if (slip.data.parts.length !== 1) return { error: "เพิ่มรายการได้ครั้งละหนึ่งงวดของบิล" };
+
+  try {
+    await updateBillWithAddedItemsBeforeCutoff(actor, billId, {
+      title: slip.data.title,
+      items: slip.data.parts[0]!.items,
+    });
+  } catch (error) {
+    if (error instanceof BillItemsRejectedError) return { error: error.message, rejected: error.rejected };
+    if (error instanceof AppError) return { error: error.message };
+    throw error;
+  }
+
+  revalidatePath(`/bills/${billId}`);
+  revalidatePath("/bills");
+  revalidatePath("/reports");
+  redirect(`/bills/${billId}?view=${billId}`);
 }
 
 /** หน้าสร้างบิล: บันทึกเป็นร่างไว้ก่อน แก้หรือยืนยันภายหลังได้จากหน้ารายละเอียด */

@@ -12,7 +12,8 @@ import { buildLaoSetPayoutRows, LAO_SET_PAYOUT_COLUMNS } from "@/lib/lao/set-pac
 import { LotteryTypePicker } from "./LotteryTypePicker";
 import "./new-bill.css";
 import "./bet-slip.css";
-import { rateDecimal } from "@/lib/money";
+import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { getBill } from "@/lib/bills/service";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +26,7 @@ const CUTOFF_LABEL = new Intl.DateTimeFormat("th-TH", {
 });
 
 const ROLE_LABEL = { OWNER: "Owner", ADMIN: "Admin", AGENT: "Agent" } as const;
-type NewBillSearchParams = { lottery?: string | string[] };
+type NewBillSearchParams = { lottery?: string | string[]; appendTo?: string | string[] };
 type SupportedLottery = "THAI_GOVERNMENT" | "LAO" | "LAO_SET";
 const SUPPORTED: readonly SupportedLottery[] = ["THAI_GOVERNMENT", "LAO", "LAO_SET"];
 
@@ -47,8 +48,10 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
   if (!can(actor.role, "bill.create")) redirect("/bills");
 
   const query = await searchParams;
+  const appendTo = first(query.appendTo);
+  const appendBill = appendTo ? await getBill(actor, appendTo) : null;
   const rawLottery = first(query.lottery);
-  const selectedLottery = SUPPORTED.find((value) => value === rawLottery);
+  const selectedLottery = SUPPORTED.find((value) => value === (appendBill?.draw.lotteryType ?? rawLottery));
   const drawSelect = { id: true, name: true, drawDate: true, lotteryType: true, cutoffAt: true, status: true, numberCap: true } as const;
   const allOpenDraws = await prisma.draw.findMany({
     where: { ...orgScope(actor), lotteryType: { in: [...SUPPORTED] }, status: "OPEN", cutoffAt: { gt: new Date() } },
@@ -56,6 +59,17 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
     take: 36,
     select: drawSelect,
   });
+  if (appendBill && !allOpenDraws.some((draw) => draw.id === appendBill.drawId)) {
+    allOpenDraws.push({
+      id: appendBill.drawId,
+      name: appendBill.draw.name,
+      drawDate: appendBill.draw.drawDate,
+      lotteryType: appendBill.draw.lotteryType,
+      cutoffAt: appendBill.draw.cutoffAt,
+      status: appendBill.draw.status,
+      numberCap: null,
+    });
+  }
   if (!selectedLottery) {
     const firstOf = (type: SupportedLottery) => {
       const draw = allOpenDraws.find((row) => row.lotteryType === type);
@@ -79,7 +93,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
   // บิลเดียวเพิ่มได้ทุกประเภทหวย จึงแสดงครบทั้ง 3 แท็บเสมอ
   // ถ้าประเภทใดยังไม่มีงวดเปิดรับ จะแสดงงวดล่าสุดเป็นสถานะปิดรับแทนการซ่อนแท็บ
   // ผู้ใช้จึงเข้าใจได้ทันทีว่าประเภทนั้นมีในระบบ แต่ต้องรอสร้าง/เปิดงวดก่อนจึงแทงได้
-  const slipTypes = [...SUPPORTED];
+  const slipTypes = appendBill ? [appendBill.draw.lotteryType as SupportedLottery] : [...SUPPORTED];
   const missingOpenTypes = slipTypes.filter((type) => !allOpenDraws.some((draw) => draw.lotteryType === type));
   const latestMissingDraws = await Promise.all(missingOpenTypes.map((type) => prisma.draw.findFirst({
     where: { ...orgScope(actor), lotteryType: type },
@@ -195,11 +209,14 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
     commissionRate: user.agent ? rateDecimal(user.agent.commissionRate).toFixed(4) : null,
     nextBillSequenceByDraw: nextByDraw(user.agent),
   })) ?? null;
+  const initialRepresentativeId = appendBill && representatives
+    ? representatives.find((user) => user.agent?.id === appendBill.agentId)?.id ?? ""
+    : "";
 
   return (
     <main className="workspace-page new-bill-page bet-slip-page">
       <nav className="bs-breadcrumb" aria-label="ตำแหน่งหน้า">
-        <Link href="/">หน้าหลัก</Link><span aria-hidden="true">/</span><Link href="/bills">รายการบิล</Link><span aria-hidden="true">/</span><span>สร้างบิลใหม่</span>
+        <Link href="/">หน้าหลัก</Link><span aria-hidden="true">/</span><Link href="/bills">รายการบิล</Link><span aria-hidden="true">/</span><span>{appendBill ? "เพิ่มรายการเข้าบิล" : "สร้างบิลใหม่"}</span>
       </nav>
       {selectedDraws.length === 0 ? (
         <p className="error">ยังไม่มีงวดในระบบ</p>
@@ -217,7 +234,9 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
               dateLabel: drawDateLabel(draw),
               cutoffAt: draw.cutoffAt.toISOString(),
               cutoffLabel: CUTOFF_LABEL.format(draw.cutoffAt),
-              open: draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now(),
+              open: draw.id === appendBill?.drawId
+                ? draw.status !== "CLOSED" && appendBill.draw.officialNumber === null && appendBill.draw._count.results === 0 && appendBill.draw._count.settlements === 0
+                : draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now(),
             })),
             prizeTypes: prizeTypes
               .filter((prizeType) => prizeType.lotteryType === type)
@@ -231,7 +250,21 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
           ownNextBillSequenceByDraw={nextByDraw(ownAgent)}
           serverNow={Date.now()}
           // ร่างเดียวต่อผู้ใช้ เพราะบิลเดียวรวมได้หลายประเภทหวย
-          draftScope={`${actor.userId}:slip`}
+          draftScope={appendBill ? `${actor.userId}:append:${appendBill.id}` : `${actor.userId}:slip`}
+          initialBill={appendBill ? {
+            id: appendBill.id,
+            title: appendBill.title,
+            representativeId: initialRepresentativeId,
+            lotteryType: appendBill.draw.lotteryType,
+            drawId: appendBill.drawId,
+            entries: appendBill.items.map((item) => ({
+              drawId: appendBill.drawId,
+              prizeTypeId: item.prizeTypeId,
+              number: item.number,
+              stake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
+              quantity: item.quantity,
+            })),
+          } : undefined}
         />
       )}
     </main>

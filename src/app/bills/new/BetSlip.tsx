@@ -14,7 +14,7 @@ import {
   type BetGroup,
   type BetPrizeType,
 } from "@/lib/bills/betting";
-import { placeBillAction, type ActionState } from "../actions";
+import { addItemsFromSlipAction, placeBillAction, type ActionState } from "../actions";
 import { clearDraft, newSubmissionKey, readDraft, useServerClockOffset, writeDraft, type SlipDraft, type SlipEntry } from "./slip-safety";
 import { CustomerNameCombobox } from "./BillForm";
 import { LaoFlag, ThaiFlag } from "../ThaiFlag";
@@ -150,7 +150,9 @@ function useCutoffAlert(draw: SlipDraw | undefined, offset: number): 5 | 1 | nul
  */
 async function submitBill(previous: ActionState, formData: FormData): Promise<ActionState> {
   try {
-    return await placeBillAction(previous, formData);
+    return formData.get("appendTo")
+      ? await addItemsFromSlipAction(previous, formData)
+      : await placeBillAction(previous, formData);
   } catch (error) {
     unstable_rethrow(error);
     return {
@@ -203,6 +205,7 @@ export function BetSlip({
   ownNextBillSequenceByDraw,
   serverNow,
   draftScope,
+  initialBill,
 }: {
   /** ประเภทหวยที่แทงได้ในบิลนี้ บิลเดียวรวมได้หลายประเภท */
   lotteries: SlipLottery[];
@@ -220,6 +223,15 @@ export function BetSlip({
   serverNow: number;
   /** แยกร่างในเครื่องตามผู้ใช้และประเภทหวย เครื่องที่ใช้ร่วมกันจะไม่เห็นร่างของคนอื่น */
   draftScope: string;
+  /** เมื่อมาจากรายละเอียดบิล โหลดข้อมูลเดิมและบันทึกกลับบิลเดิมแทนการสร้างใหม่ */
+  initialBill?: {
+    id: string;
+    title: string;
+    representativeId: string;
+    lotteryType: string;
+    drawId: string;
+    entries: SlipEntry[];
+  };
 }) {
   const [placeState, placeAction, placing] = useActionState(submitBill, INITIAL);
   const pending = placing;
@@ -228,7 +240,7 @@ export function BetSlip({
   // บิลเดียวแทงได้หลายประเภทหวย แท็บด้านบนสลับแป้นไปยังหวยแต่ละประเภท
   // รายการทุกประเภทอยู่ในบิลเดียวกัน แต่ละรายการรู้งวดของตัวเอง
   const [activeType, setActiveType] = useState(() =>
-    lotteries.some((item) => item.type === initialLottery) ? initialLottery : lotteries[0]?.type ?? "");
+    lotteries.some((item) => item.type === (initialBill?.lotteryType ?? initialLottery)) ? (initialBill?.lotteryType ?? initialLottery) : lotteries[0]?.type ?? "");
   const lottery = lotteries.find((item) => item.type === activeType) ?? lotteries[0];
   const isLaoSet = lottery?.type === "LAO_SET";
   const draws = useMemo(() => lottery?.draws ?? [], [lottery]);
@@ -241,13 +253,13 @@ export function BetSlip({
 
   const clockOffset = useServerClockOffset(serverNow);
   const [drawByType, setDrawByType] = useState<Record<string, string>>(() =>
-    Object.fromEntries(lotteries.map((item) => [item.type, item.draws[0]?.id ?? ""])));
+    Object.fromEntries(lotteries.map((item) => [item.type, item.type === initialBill?.lotteryType ? initialBill.drawId : item.draws[0]?.id ?? ""])));
   const drawId = (lottery && drawByType[lottery.type]) || draws[0]?.id || "";
   const draw = draws.find((item) => item.id === drawId) ?? draws[0];
   const isOpen = useStillOpen(draw, clockOffset);
   const cutoffAlert = useCutoffAlert(draw, clockOffset);
 
-  const [representativeId, setRepresentativeId] = useState("");
+  const [representativeId, setRepresentativeId] = useState(initialBill?.representativeId ?? "");
   const representative = representatives?.find((item) => item.id === representativeId);
 
   // หมวดเลขและตัวเลือกจำแยกตามประเภทหวย สลับแท็บไปมาแล้วค่ายังอยู่
@@ -265,13 +277,13 @@ export function BetSlip({
   const [amount, setAmount] = useState<number>(() => initialLottery === "LAO_SET" ? LAO_SET_PACKAGE_PRICES[0] : MIN_STAKE_PER_ITEM);
   const [packageQuantity, setPackageQuantity] = useState(1);
   const [digits, setDigits] = useState("");
-  const [entries, setEntries] = useState<SlipEntry[]>([]);
+  const [entries, setEntries] = useState<SlipEntry[]>(initialBill?.entries ?? []);
   const previewDrawIds = entries.length > 0 ? [...new Set(entries.map((entry) => entry.drawId))] : draw ? [draw.id] : [];
   const previewByDraw = representatives === null ? ownNextBillSequenceByDraw : representative?.nextBillSequenceByDraw;
   const previewBillSequence = previewByDraw && previewDrawIds.length > 0
     ? Math.max(...previewDrawIds.map((id) => previewByDraw[id] ?? 1)) : null;
   const [editing, setEditing] = useState<number | null>(null);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialBill?.title ?? "");
   const [notice, setNotice] = useState<Notice>(null);
 
   // ---------------------------------------------------------------- กันกดยืนยันซ้ำ
@@ -658,7 +670,7 @@ export function BetSlip({
   // ---------------------------------------------------------------- เตือนก่อนออกจากหน้า
   // ปิดแท็บ/รีเฟรช ใช้ beforeunload ส่วนลิงก์ในแอป (เมนู เปลี่ยนประเภทหวย breadcrumb) ดักคลิกก่อน Next.js
   // ปุ่มย้อนกลับของเบราว์เซอร์ดักไม่ได้ จึงมีร่างในเครื่องไว้กู้คืนอีกชั้น
-  const unsavedCount = placing ? 0 : entries.length;
+  const unsavedCount = placing ? 0 : initialBill ? Math.max(0, entries.length - initialBill.entries.length) : entries.length;
   useEffect(() => {
     if (unsavedCount === 0) return;
     function onBeforeUnload(event: BeforeUnloadEvent) {
@@ -727,6 +739,7 @@ export function BetSlip({
 
   return (
     <form ref={formRef} action={placeAction} onSubmit={onSubmit} className="bet-slip bill-create-form" aria-busy={placing}>
+      {initialBill && <input type="hidden" name="appendTo" value={initialBill.id} />}
       <input ref={keyInputRef} type="hidden" name="submissionKey" defaultValue="" />
       <input
         type="hidden"
@@ -744,8 +757,8 @@ export function BetSlip({
             <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5" /><path d="M14 3v5h5" /><path d="M19 8v4" /><path d="M18 16v6M15 19h6" /></svg>
           </span>
           <div>
-            <h1>สร้างบิลใหม่</h1>
-            <p>เพิ่มรายการเลข ตรวจสอบยอด และยืนยันบิล</p>
+            <h1>{initialBill ? "เพิ่มรายการเข้าบิล" : "สร้างบิลใหม่"}</h1>
+            <p>{initialBill ? "ข้อมูลบิลเดิมถูกโหลดแล้ว เพิ่มรายการและบันทึกกลับบิลเดิม" : "เพิ่มรายการเลข ตรวจสอบยอด และยืนยันบิล"}</p>
           </div>
         </div>
         {lotteries.length > 1 && (
@@ -948,7 +961,7 @@ export function BetSlip({
             )}
             {missing && isOpen && <p className="bs-sheet-missing">ยังขาด: {missing.label}</p>}
             <button type="submit" className="bs-confirm bs-sheet-confirm" disabled={!ready}>
-              {placing ? "กำลังสร้างบิล…" : "✓ ยืนยันบิล"}
+              {placing ? "กำลังบันทึก…" : initialBill ? "✓ บันทึกเข้าบิลเดิม" : "✓ ยืนยันบิล"}
             </button>
           </footer>
           </div>

@@ -640,6 +640,21 @@ export async function addBillItemBeforeCutoff(actor: Actor, billId: string, inpu
   }, `เพิ่มรายการเลข ${input.number} เข้าบิล`, false, true);
 }
 
+/** บันทึกรายการทั้งชุดจากหน้าเพิ่มรายการ โดยคงเลขบิลเดิมและอนุญาตให้จำนวนรายการเพิ่มขึ้น */
+export async function updateBillWithAddedItemsBeforeCutoff(
+  actor: Actor,
+  billId: string,
+  input: { title: string; items: readonly ItemInput[] },
+): Promise<void> {
+  const current = await prisma.bill.findFirst({
+    where: { id: billId, ...billScope(actor) },
+    select: { _count: { select: { items: true } } },
+  });
+  if (!current) throw new NotFoundError("ไม่พบบิล");
+  if (input.items.length < current._count.items) throw new ValidationError("หน้าสำหรับเพิ่มรายการไม่สามารถลบรายการเดิมได้");
+  await updateBillBeforeCutoff(actor, billId, input, "เพิ่มรายการเข้าบิลจากหน้าสร้างบิล", false, true);
+}
+
 /** ลบเฉพาะรายการเดียวจากบิล รายการสุดท้ายต้องใช้การลบทั้งบิลเพื่อคงประวัติให้ครบ */
 export async function deleteBillItemBeforeCutoff(actor: Actor, billId: string, itemId: string): Promise<void> {
   const bill = await prisma.bill.findFirst({
