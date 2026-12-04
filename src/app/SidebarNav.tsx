@@ -26,7 +26,7 @@ export function SidebarNav({ role, onNavigate }: { role: Role; onNavigate?: () =
         {ITEMS.filter((item) => item.roles.includes(role)).map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
           return (
-            <Link key={item.href} className={active ? "active" : undefined} href={item.href}
+            <Link key={item.href} className={active ? "active" : undefined} href={item.href} prefetch={false}
               aria-label={item.label} title={item.label} aria-current={active ? "page" : undefined} onNavigate={onNavigate}
               onMouseEnter={(event) => showTooltip(event.currentTarget, item.label)}
               onMouseLeave={() => setTooltip(null)}
