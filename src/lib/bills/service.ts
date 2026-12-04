@@ -43,6 +43,7 @@ import { assertBillEvidenceReady } from "@/lib/evidence/service";
 import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
 import { moneyDecimal, moneyDecimalOrNull, moneyText, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
+import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
 
 export type ItemInput = {
   prizeTypeId: string;
@@ -510,6 +511,7 @@ async function planBillEdit(
           numberCap: true,
           lotteryType: true,
           officialNumber: true,
+          laoFamilyId: true,
           _count: { select: { results: true, settlements: true } },
         },
       },
@@ -525,7 +527,7 @@ async function planBillEdit(
   if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED") && !(allowCancelled && bill.status === "CANCELLED")) {
     throw new ConflictError("บิลนี้แก้ไขไม่ได้แล้ว");
   }
-  assertBillMutationAllowed(actor, bill.draw);
+  if (!allowCancelled) assertBillMutationAllowed(actor, bill.draw);
 
   // ราคา 30/60/120 คือประเภทย่อยของหวยลาวชุด ไม่ใช่ยอดที่แก้ภายหลังได้
   // ตรวจซ้ำฝั่ง server เพื่อกันการแก้ hidden field หรือยิง Server Action โดยตรง
@@ -764,10 +766,11 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
   });
   const beforeStatus = deleted?.before && typeof deleted.before === "object" && !Array.isArray(deleted.before)
     ? (deleted.before as Record<string, unknown>).status : null;
-  const restoredStatus: BillStatus = beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
   const input = { title: bill.title, items: bill.items.map(editableItemInput) };
   const plan = await planBillEdit(actor, bill.id, input, false, false, true);
   const { rules, numberCap, parsed } = plan;
+  const wasClosed = plan.bill.draw.status === "CLOSED";
+  const restoredStatus: BillStatus = wasClosed ? "LOCKED" : beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
   const now = new Date();
   const token = newToken();
   const reservations = parsed.map((item) => {
@@ -788,10 +791,15 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
           "cancelledById" = NULL, "cancelledAt" = NULL, "cancelReason" = NULL,
           "writeToken" = ${token}, "updatedAt" = ${now}
         WHERE "id" = ${bill.id} AND "organizationId" = ${actor.organizationId} AND "status" = 'CANCELLED'
-          AND ${billMutationAllowedSql(actor, plan.bill.drawId, now)}
+          ${wasClosed ? Prisma.empty : Prisma.sql`AND ${billMutationAllowedSql(actor, plan.bill.drawId, now)}`}
           ${restoredStatus === "DRAFT" ? Prisma.empty : Prisma.sql`AND ${creditLimitAllowsSql(plan.bill, totalStake(parsed))}`}`),
       guardClaimed("bills", bill.id, token),
       ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: plan.bill.drawId, reservations }, now)),
+      ...(wasClosed ? [execute(Prisma.sql`
+        UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
+         WHERE "organizationId" = ${actor.organizationId}
+           AND ("id" = ${plan.bill.drawId}${plan.bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${plan.bill.draw.laoFamilyId}` : Prisma.empty})
+           AND "status" = 'CLOSED'`)] : []),
       auditStatement({
         organizationId: actor.organizationId, actorId: actor.userId, requestId: actor.requestId, ipAddress: actor.ipAddress,
         action: "UPDATE", entityType: "Bill", entityId: bill.id,
@@ -803,6 +811,11 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
     if (error instanceof BatchGuardError) throw new ConflictError("บิลถูกเปลี่ยนแปลงหรือไม่สามารถดึงกลับได้แล้ว");
     if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") throw new ValidationError("ดึงบิลกลับไม่ได้ เพราะมีเลขเต็มแล้ว");
     throw error;
+  }
+  if (wasClosed) {
+    // งวดที่ปิดบัญชีแล้วต้องคำนวณผลและ Settlement ใหม่ทั้งคู่ ก่อนปิดบัญชีกลับอัตโนมัติ
+    await calculateSettlement(actor, plan.bill.drawId);
+    await approveSettlement(actor, plan.bill.drawId);
   }
 }
 

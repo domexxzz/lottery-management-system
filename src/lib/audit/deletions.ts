@@ -35,6 +35,9 @@ export type DeletionLogEntry = {
   impact: DeletionImpact[];
   /** บิลลบเชิงระบบยังอยู่ในฐานข้อมูลจึงดึงกลับได้; งวดที่ลบถาวรแบบเดิมไม่มีข้อมูลต้นฉบับพอ */
   restorable: boolean;
+  restoredAt: Date | null;
+  restoredByName: string | null;
+  restoredByLogin: string | null;
 };
 
 export type DeletionLogFilter = {
@@ -141,6 +144,15 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
   const restorableBills = new Set((deletedBillIds.length ? await prisma.bill.findMany({
     where: { organizationId: actor.organizationId, id: { in: deletedBillIds }, status: "CANCELLED" }, select: { id: true },
   }) : []).map((bill) => bill.id));
+  const restoreRows = deletedBillIds.length ? await prisma.auditEvent.findMany({
+    where: {
+      organizationId: actor.organizationId, entityType: "Bill", entityId: { in: deletedBillIds },
+      action: "UPDATE", reason: "Owner ดึงบิลที่ลบกลับมา",
+    },
+    orderBy: { createdAt: "desc" },
+    select: { entityId: true, createdAt: true, actor: { select: { displayName: true, login: true } } },
+  }) : [];
+  const restoreByBill = new Map(restoreRows.map((row) => [row.entityId, row]));
 
   return rows.map((row): DeletionLogEntry => {
     const before = (row.before && typeof row.before === "object" && !Array.isArray(row.before)
@@ -168,6 +180,9 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
       ipAddress: row.ipAddress,
       impact: parsed.impact,
       restorable: kind === "BILL" && restorableBills.has(row.entityId),
+      restoredAt: restoreByBill.get(row.entityId)?.createdAt ?? null,
+      restoredByName: restoreByBill.get(row.entityId)?.actor?.displayName ?? null,
+      restoredByLogin: restoreByBill.get(row.entityId)?.actor?.login ?? null,
     };
   });
 }

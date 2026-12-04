@@ -97,7 +97,8 @@ export default async function DeletionLogPage({
               ? <small>ไม่มีข้อมูลผูกอยู่</small>
               : <ul>{entry.impact.map((item) => <li key={item.label}><b>{item.value}</b> {item.label}</li>)}</ul>}
             {entry.restorable && <RestoreButton billId={entry.entityId} label={entry.title} />}
-            {entry.kind === "BILL" && !entry.restorable && <small className="deletion-restored-label">ดึงกลับแล้ว หรือบิลต้นทางไม่อยู่แล้ว</small>}
+            {entry.kind === "BILL" && !entry.restorable && entry.restoredAt && <small className="deletion-restored-label is-restored">ดึงกลับแล้วโดย <b>{entry.restoredByName ?? "บัญชีเดิม"}</b>{entry.restoredByLogin ? ` · @${entry.restoredByLogin}` : ""}<br />เมื่อ {DATE_TIME.format(entry.restoredAt)}</small>}
+            {entry.kind === "BILL" && !entry.restorable && !entry.restoredAt && <small className="deletion-restored-label">บิลต้นทางไม่อยู่แล้ว</small>}
             {entry.kind === "DRAW" && <small className="deletion-restored-label">งวดเดิมถูกลบถาวรพร้อมข้อมูลลูก จึงดึงกลับจากบันทึกเก่านี้ไม่ได้</small>}
           </div>
         </article>)}

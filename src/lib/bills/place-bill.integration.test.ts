@@ -5,6 +5,8 @@ import { addBillItemBeforeCutoff, deleteBillItemBeforeCutoff, listBetBills, plac
 import { addRestriction, removeRestriction } from "@/lib/draws/restrictions";
 import { BillItemsRejectedError } from "@/lib/errors";
 import { lockDrawManually } from "@/lib/draws/service";
+import { enterResult } from "@/lib/results/service";
+import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
 import { moneyDecimal, rateDecimal } from "@/lib/money";
 
 let f: Fixtures;
@@ -173,6 +175,32 @@ describe("แก้ไขและลบบิลก่อนปิดรับ"
     expect(bill.cancelledAt).toBeNull();
     expect(bill.cancelledById).toBeNull();
     expect(await prisma.auditEvent.findFirst({ where: { entityId: placed.billId, reason: "Owner ดึงบิลที่ลบกลับมา" } })).not.toBeNull();
+  });
+
+  test("Owner ดึงบิลกลับหลังปิดงวด แล้วระบบคำนวณ Settlement ใหม่และปิดบัญชีกลับ", async () => {
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: f.draw.id, title: "บิลปิดงวดแล้ว",
+      items: [{ prizeTypeId: f.prizeTypes.threeTop.id, number: "123", stake: "40" }],
+    });
+    await softDeleteBillBeforeCutoff(f.actors.ADMIN, placed.billId);
+    await lockDrawManually(f.actors.ADMIN, f.draw.id);
+    await enterResult(f.actors.ADMIN, { drawId: f.draw.id, prizeTypeId: f.prizeTypes.threeTop.id, value: "999" });
+    await calculateSettlement(f.actors.ADMIN, f.draw.id);
+    await approveSettlement(f.actors.OWNER, f.draw.id);
+
+    await restoreDeletedBill(f.actors.OWNER, placed.billId);
+
+    const [bill, draw, settlement, restoreAudit] = await Promise.all([
+      prisma.bill.findUniqueOrThrow({ where: { id: placed.billId } }),
+      prisma.draw.findUniqueOrThrow({ where: { id: f.draw.id } }),
+      prisma.settlement.findFirstOrThrow({ where: { drawId: f.draw.id, agentId: f.agents.agent1.id } }),
+      prisma.auditEvent.findFirstOrThrow({ where: { entityId: placed.billId, reason: "Owner ดึงบิลที่ลบกลับมา" }, include: { actor: true } }),
+    ]);
+    expect(bill.status).toBe("SETTLED");
+    expect(draw.status).toBe("CLOSED");
+    expect(moneyDecimal(settlement.gross).toFixed(2)).toBe("40.00");
+    expect(restoreAudit.actor?.displayName).toBe(f.actors.OWNER.displayName);
+    expect(restoreAudit.createdAt).toBeInstanceOf(Date);
   });
 
   test("แก้และลบเฉพาะรายการจากการ์ด พร้อมคำนวณยอดบิลใหม่", async () => {
