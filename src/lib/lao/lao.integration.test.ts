@@ -165,6 +165,35 @@ describe("รับบิลหวยลาว", () => {
     })).rejects.toThrow(/ประเภทตรง\/โต๊ดแก้ไม่ได้/);
   });
 
+  test("Owner แก้เลข ราคาชุด และจำนวนชุดได้หลังปิดบัญชี แล้วระบบคำนวณและปิดบัญชีใหม่", async () => {
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: laoSet.id,
+      title: "Owner แก้หลังปิดงวด",
+      items: [bet(201, "1234", "60")],
+    });
+    await lockDrawManually(f.actors.ADMIN, laoSet.id);
+    await enterLaoResult(f.actors.ADMIN, laoSet.id, "561234");
+    await calculateSettlement(f.actors.ADMIN, laoSet.id);
+    await approveSettlement(f.actors.OWNER, laoSet.id);
+
+    await updateBillBeforeCutoff(f.actors.OWNER, placed.billId, {
+      title: "Owner แก้ครบทุกช่อง",
+      items: [bet(201, "9999", "120", 2)],
+    });
+
+    const [bill, draw, audit] = await Promise.all([
+      prisma.bill.findUniqueOrThrow({ where: { id: placed.billId }, include: { items: true } }),
+      prisma.draw.findUniqueOrThrow({ where: { id: laoSet.id } }),
+      prisma.auditEvent.findFirst({ where: { entityId: placed.billId, reason: "Owner แก้ไขบิลหลังปิดงวดและคำนวณผลใหม่" } }),
+    ]);
+    expect(draw.status).toBe("CLOSED");
+    expect(bill.status).toBe("SETTLED");
+    expect(bill.title).toBe("Owner แก้ครบทุกช่อง");
+    expect(bill.items.map((item) => [item.number, Number(moneyDecimal(item.packagePrice)), item.quantity, Number(moneyDecimal(item.stake))]))
+      .toEqual([["9999", 120, 2, 240]]);
+    expect(audit).not.toBeNull();
+  });
+
   test("หวยลาวชุดลบเฉพาะรายการจากการ์ดได้ โดยไม่ถูกมองว่าเปลี่ยนราคาชุด", async () => {
     const placed = await placeBill(f.actors.AGENT1, {
       drawId: laoSet.id,

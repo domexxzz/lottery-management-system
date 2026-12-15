@@ -17,7 +17,7 @@ import { getStorageConfig } from "@/lib/storage/config";
 import { listBillAttachments } from "@/lib/evidence/service";
 import { BET_STATUS_LABEL, betStatusOf, drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
 import { LotteryFlag } from "../ThaiFlag";
-import { laoSetPackageLabel } from "@/lib/lao/rules";
+import { laoSetPackageLabel, LAO_SET_PACKAGE_PRICES } from "@/lib/lao/rules";
 import { publicSlipCode } from "@/lib/bills/numbering";
 import { moneyDecimal } from "@/lib/money";
 
@@ -52,7 +52,8 @@ export default async function BillDetailPage({
   const noResultYet = bill.draw.officialNumber === null && bill.draw._count.results === 0 && bill.draw._count.settlements === 0;
   const managerWindow = isManager && noResultYet && (bill.draw.status === "OPEN" || bill.draw.status === "LOCKED");
   const editableStatus = bill.status === "CONFIRMED" || bill.status === "DRAFT" || (isManager && bill.status === "LOCKED");
-  const canEditBill = (beforeCutoff || managerWindow) && editableStatus && can(actor.role, "bill.editBeforeCutoff");
+  const ownerCanEdit = actor.role === "OWNER" && bill.status !== "CANCELLED";
+  const canEditBill = ownerCanEdit || ((beforeCutoff || managerWindow) && editableStatus && can(actor.role, "bill.editBeforeCutoff"));
   const canDeleteBill = (beforeCutoff || managerWindow) && editableStatus && can(actor.role, "bill.delete");
   const canDeleteEvidence = can(actor.role, "evidence.delete");
 
@@ -93,7 +94,8 @@ export default async function BillDetailPage({
     const partNoResult = part.draw.officialNumber === null && part.draw._count.results === 0 && part.draw._count.settlements === 0;
     const partManagerWindow = isManager && partNoResult && (part.draw.status === "OPEN" || part.draw.status === "LOCKED");
     const partEditableStatus = part.status === "CONFIRMED" || part.status === "DRAFT" || (isManager && part.status === "LOCKED");
-    return (partBeforeCutoff || partManagerWindow) && partEditableStatus && can(actor.role, "bill.editBeforeCutoff");
+    return (actor.role === "OWNER" && part.status !== "CANCELLED")
+      || ((partBeforeCutoff || partManagerWindow) && partEditableStatus && can(actor.role, "bill.editBeforeCutoff"));
   }).map((part) => part.id);
   const activeParts = slipParts.filter((part) => part.status !== "CANCELLED");
   const slipTotal = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalStake).toNumber(), 0);
@@ -218,7 +220,8 @@ export default async function BillDetailPage({
                       quantity: item.quantity,
                       digits: item.prizeType.digits,
                       packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
-                      lockedStake: bill.draw.lotteryType === "LAO_SET",
+                      lockedStake: bill.draw.lotteryType === "LAO_SET" && actor.role !== "OWNER",
+                      packagePrices: bill.draw.lotteryType === "LAO_SET" && actor.role === "OWNER" ? [...LAO_SET_PACKAGE_PRICES] : undefined,
                     }))}
                   />
                 </details>
@@ -228,8 +231,9 @@ export default async function BillDetailPage({
                   <header className="slip-panel-head"><h2 id="bill-history-heading">ประวัติการแก้ไขบิล</h2><span>{billHistory.length} ครั้ง</span></header>
                   <ol>
                     {billHistory.map((event) => {
-                      const before = event.before as { title?: string; totalStake?: string; items?: Array<{ number?: string; stake?: string; prizeTypeName?: string }> } | null;
-                      const after = event.after as { title?: string; totalStake?: string; items?: Array<{ number?: string; stake?: string; prizeTypeName?: string }>; status?: string } | null;
+                      type HistoryItem = { number?: string; stake?: string; packagePrice?: string | null; quantity?: number; prizeTypeName?: string };
+                      const before = event.before as { title?: string; totalStake?: string; items?: HistoryItem[] } | null;
+                      const after = event.after as { title?: string; totalStake?: string; items?: HistoryItem[]; status?: string } | null;
                       const changes: string[] = [];
                       if (event.action === "DELETE") changes.push("ลบบิลแล้ว และนำออกจากการคำนวณ");
                       const deletedOneItem = event.action === "UPDATE" && event.reason?.startsWith("ลบรายการเลข");
@@ -242,12 +246,21 @@ export default async function BillDetailPage({
                         if (oldItem && newItem) {
                           const prefix = `รายการ ${index + 1} ${newItem.prizeTypeName ?? oldItem.prizeTypeName ?? ""}`.trim();
                           if (oldItem.number !== newItem.number) changes.push(`${prefix}: เลข ${oldItem.number} → ${newItem.number}`);
-                          if (oldItem.stake !== newItem.stake) changes.push(`${prefix}: เดิมพัน ${oldItem.stake} → ${newItem.stake} บาท`);
+                          if (oldItem.packagePrice !== newItem.packagePrice && (oldItem.packagePrice !== undefined || newItem.packagePrice !== undefined)) {
+                            changes.push(`${prefix}: ราคาต่อชุด ${oldItem.packagePrice ?? "-"} → ${newItem.packagePrice ?? "-"} บาท`);
+                          }
+                          if (oldItem.quantity !== newItem.quantity && (oldItem.quantity !== undefined || newItem.quantity !== undefined)) {
+                            changes.push(`${prefix}: จำนวนชุด ${oldItem.quantity ?? "-"} → ${newItem.quantity ?? "-"} ชุด`);
+                          }
+                          if (oldItem.stake !== newItem.stake) changes.push(`${prefix}: ยอดเดิมพันรวม ${oldItem.stake} → ${newItem.stake} บาท`);
                         } else if (oldItem && !newItem) {
                           changes.push(`ลบรายการ ${index + 1} ${oldItem.prizeTypeName ?? ""} เลข ${oldItem.number ?? "-"}`.trim());
                         } else if (!oldItem && newItem) {
                           changes.push(`เพิ่มรายการ ${index + 1} ${newItem.prizeTypeName ?? ""} เลข ${newItem.number ?? "-"}`.trim());
                         }
+                      }
+                      if (before?.totalStake !== undefined && after?.totalStake !== undefined && before.totalStake !== after.totalStake) {
+                        changes.push(`ยอดรวมทั้งบิล ${before.totalStake} → ${after.totalStake} บาท`);
                       }
                       if (changes.length === 0) changes.push(event.reason ?? "ปรับปรุงข้อมูลบิล");
                       return (

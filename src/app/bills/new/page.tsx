@@ -235,7 +235,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
               cutoffAt: draw.cutoffAt.toISOString(),
               cutoffLabel: CUTOFF_LABEL.format(draw.cutoffAt),
               open: draw.id === appendBill?.drawId
-                ? draw.status !== "CLOSED" && appendBill.draw.officialNumber === null && appendBill.draw._count.results === 0 && appendBill.draw._count.settlements === 0
+                ? actor.role === "OWNER" || (draw.status !== "CLOSED" && appendBill.draw.officialNumber === null && appendBill.draw._count.results === 0 && appendBill.draw._count.settlements === 0)
                 : draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now(),
             })),
             prizeTypes: prizeTypes

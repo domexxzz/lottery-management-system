@@ -392,6 +392,12 @@ export async function updateBillBeforeCutoff(
 
   const plan = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
   const { bill, rules, numberCap, parsed, before, managerOverride } = plan;
+  const ownerOverride = actor.role === "OWNER";
+  const shouldRecalculate = ownerOverride && (
+    bill.status === "SETTLED" || bill.draw.status === "CLOSED"
+    || bill.draw._count.results > 0 || bill.draw._count.settlements > 0
+  );
+  const statusAfterWrite: BillStatus = shouldRecalculate ? "LOCKED" : bill.status;
   const now = new Date();
   const token = newToken();
   const total = totalStake(parsed);
@@ -404,7 +410,7 @@ export async function updateBillBeforeCutoff(
       number: normalizedNumber(item.number, rule.matchRule),
       stake: item.stake,
       itemCount: 1,
-      cap: numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
+      cap: ownerOverride ? null : numberCap.overrides.get(dedupeKey(item.prizeTypeId, item.number, rule.matchRule)) ?? numberCap.cap,
     };
   });
   const after = { title, totalStake: total.toFixed(2), items: parsed.map(itemSnapshot) };
@@ -426,13 +432,14 @@ export async function updateBillBeforeCutoff(
         UPDATE ${batchTable("bills")} SET
           "title" = ${title},
           "totalStake" = CAST(${toSatang(total)} AS BIGINT),
+          "status" = ${enumLiteral(BillStatusEnum, statusAfterWrite)},
           "writeToken" = ${token},
           "updatedAt" = ${now}
         WHERE "id" = ${bill.id}
           AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
           AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
-          AND ${billMutationAllowedSql(actor, bill.drawId, now)}
-          ${countedBeforeEdit ? Prisma.sql`AND ${creditLimitAllowsSql(bill, total)}` : Prisma.empty}`),
+          ${ownerOverride ? Prisma.empty : Prisma.sql`AND ${billMutationAllowedSql(actor, bill.drawId, now)}`}
+          ${countedBeforeEdit && !ownerOverride ? Prisma.sql`AND ${creditLimitAllowsSql(bill, total)}` : Prisma.empty}`),
       guardClaimed("bills", bill.id, token),
       ...(countedBeforeEdit ? releaseNumbersStatements({
         drawId: bill.drawId,
@@ -445,6 +452,10 @@ export async function updateBillBeforeCutoff(
         })),
       }, now) : []),
       ...(countedBeforeEdit ? reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations: reservationsOf() }, now) : []),
+      ...(shouldRecalculate ? [execute(Prisma.sql`
+        UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
+         WHERE "organizationId" = ${bill.organizationId}
+           AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
       ...replaceItemsStatements({ id: bill.id, organizationId: bill.organizationId, drawId: bill.drawId }, parsed, rules, now),
       auditStatement({
         organizationId: bill.organizationId,
@@ -456,7 +467,9 @@ export async function updateBillBeforeCutoff(
         entityId: bill.id,
         before,
         after,
-        reason: reasonOverride ?? (managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
+        reason: reasonOverride ?? (ownerOverride && shouldRecalculate
+          ? "Owner แก้ไขบิลหลังปิดงวดและคำนวณผลใหม่"
+          : managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
           ? "ผู้ดูแลแก้ไขบิลหลังปิดรับก่อนกรอกผล"
           : "แก้ไขบิลก่อนปิดรับ"),
       }, now),
@@ -479,6 +492,10 @@ export async function updateBillBeforeCutoff(
       throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${detail}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
     }
     throw error;
+  }
+  if (shouldRecalculate) {
+    await calculateSettlement(actor, bill.drawId);
+    await approveSettlement(actor, bill.drawId);
   }
 }
 
@@ -524,14 +541,16 @@ async function planBillEdit(
   });
   if (!bill) throw new NotFoundError("ไม่พบบิล");
   const managerOverride = isBillManager(actor);
-  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED") && !(allowCancelled && bill.status === "CANCELLED")) {
+  const ownerOverride = actor.role === "OWNER";
+  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(managerOverride && bill.status === "LOCKED")
+    && !(ownerOverride && bill.status === "SETTLED") && !(allowCancelled && bill.status === "CANCELLED")) {
     throw new ConflictError("บิลนี้แก้ไขไม่ได้แล้ว");
   }
-  if (!allowCancelled) assertBillMutationAllowed(actor, bill.draw);
+  if (!allowCancelled && !ownerOverride) assertBillMutationAllowed(actor, bill.draw);
 
   // ราคา 30/60/120 คือประเภทย่อยของหวยลาวชุด ไม่ใช่ยอดที่แก้ภายหลังได้
   // ตรวจซ้ำฝั่ง server เพื่อกันการแก้ hidden field หรือยิง Server Action โดยตรง
-  if (bill.draw.lotteryType === "LAO_SET") {
+  if (bill.draw.lotteryType === "LAO_SET" && !ownerOverride) {
     const signature = (prizeTypeId: string, packagePrice: Prisma.Decimal) => `${prizeTypeId}:${packagePrice.toFixed(2)}`;
     const existingCounts = new Map<string, number>();
     for (const item of bill.items) {
@@ -551,8 +570,10 @@ async function planBillEdit(
   }
 
   const rules = await loadPrizeRules(prisma, bill.organizationId, bill.draw.lotteryType);
-  const restrictions = await loadRestrictions(prisma, bill.drawId);
-  const numberCap = await loadNumberCapInTx(prisma, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
+  const restrictions = ownerOverride ? new Map<string, NumberRestriction>() : await loadRestrictions(prisma, bill.drawId);
+  const numberCap = ownerOverride
+    ? { cap: null, used: new Map<string, Prisma.Decimal>(), overrides: new Map<string, Prisma.Decimal>() }
+    : await loadNumberCapInTx(prisma, bill.drawId, moneyDecimalOrNull(bill.draw.numberCap), bill.id, input.items.map((item) => item.prizeTypeId));
   const parsed = parseItems(input.items, rules);
   const committed = await prisma.bill.aggregate({
     where: {
@@ -567,7 +588,7 @@ async function planBillEdit(
   const issues = validateBill({
     items: parsed,
     rules,
-    agent: agentLimitsOf(bill.agent),
+    agent: ownerOverride ? { creditLimit: null, perNumberLimit: null } : agentLimitsOf(bill.agent),
     draw: bill.draw,
     existingStakeInDraw: moneyDecimal(moneyDecimal(committed._sum.totalStake)),
     now: new Date(),
