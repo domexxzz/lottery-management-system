@@ -196,13 +196,14 @@ export default async function BillDetailPage({
         )}
 
         {viewAll ? (
-          <SlipAllDetail parts={detailedParts} manageableBillIds={manageableBillIds} />
+          <SlipAllDetail parts={detailedParts} manageableBillIds={manageableBillIds} canEditPackagePrice={actor.role === "OWNER"} />
         ) : (
         <SlipDetail
           bill={bill}
           settledAt={settlement?.calculatedAt ?? null}
           showDrawLink={actor.role !== "AGENT"}
           canManageItems={canEditBill}
+          canEditPackagePrice={actor.role === "OWNER"}
           beforeItems={(
             <div className="bill-change-zone">
               {canEditBill && (

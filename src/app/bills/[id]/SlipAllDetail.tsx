@@ -33,7 +33,7 @@ function baht(value: number): string {
 }
 
 /** มุมมองเริ่มต้นของบิลหลายหวย: รวมรายการทุกส่วนไว้หน้าเดียว แต่ยังคงชื่อหวยกำกับทุกรายการ */
-export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPart[]; manageableBillIds?: string[] }) {
+export function SlipAllDetail({ parts, manageableBillIds = [], canEditPackagePrice = false }: { parts: SlipPart[]; manageableBillIds?: string[]; canEditPackagePrice?: boolean }) {
   let order = 0;
   const rows: SlipItemRow[] = parts.flatMap((part) => part.items.map((item) => {
     order += 1;
@@ -59,6 +59,7 @@ export function SlipAllDetail({ parts, manageableBillIds = [] }: { parts: SlipPa
       unitStake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
       digits: item.prizeType.digits,
       canManage: manageableBillIds.includes(part.id),
+      canEditPackagePrice,
       stake: moneyDecimal(item.stake).toNumber(),
       rate: part.status === "DRAFT" ? null : compactRate(rateDecimal(item.payoutRateSnapshot)),
       rateText: part.draw.lotteryType === "LAO_SET"

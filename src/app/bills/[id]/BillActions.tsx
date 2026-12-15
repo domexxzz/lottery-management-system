@@ -43,6 +43,7 @@ export type InlineEditableItem = {
   unitStake: number;
   quantity: number;
   packageLabel: string | null;
+  packagePrices?: number[];
 };
 
 export function DeleteBillItemButton({ billId, itemId, label }: { billId: string; itemId: string; label: string }) {
@@ -70,7 +71,12 @@ export function InlineEditBillItemForm({ item, onClose }: { item: InlineEditable
       <input type="hidden" name="billId" value={item.billId} />
       <input type="hidden" name="itemId" value={item.itemId} />
       <label>เลขที่ซื้อ<input name="number" defaultValue={item.number} inputMode="numeric" pattern={`\\d{${item.digits}}`} maxLength={item.digits} required /></label>
-      {item.packageLabel ? (
+      {item.packagePrices?.length ? (
+        <>
+          <label>ราคาชุด<select name="stake" defaultValue={item.unitStake.toFixed(2)} required>{item.packagePrices.map((price) => <option key={price} value={price.toFixed(2)}>{price} บาท</option>)}</select></label>
+          <label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" step="1" required /></label>
+        </>
+      ) : item.packageLabel ? (
         <>
           <label>ราคาชุด<input value={item.packageLabel} disabled /><input type="hidden" name="stake" value={item.unitStake} /></label>
           <label>จำนวนชุด<input name="quantity" type="number" defaultValue={item.quantity} min="1" step="1" required /></label>

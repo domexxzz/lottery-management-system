@@ -71,7 +71,7 @@ function profitOf(status: BetStatus, item: SlipItem): number | null {
   return null;
 }
 
-export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = false, beforeItems }: { bill: SlipBill; settledAt: Date | null; showDrawLink: boolean; canManageItems?: boolean; beforeItems?: ReactNode }) {
+export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = false, canEditPackagePrice = false, beforeItems }: { bill: SlipBill; settledAt: Date | null; showDrawLink: boolean; canManageItems?: boolean; canEditPackagePrice?: boolean; beforeItems?: ReactNode }) {
   const rows: SlipItemRow[] = bill.items.map((item, index) => {
     const status = itemBetStatus(bill.status, item.isWinner);
     const winningPrizes = item.winningPrizes.map((prize) => ({
@@ -95,6 +95,7 @@ export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = fal
       unitStake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
       digits: item.prizeType.digits,
       canManage: canManageItems,
+      canEditPackagePrice,
       stake: moneyDecimal(item.stake).toNumber(),
       rate: bill.status === "DRAFT" ? null : compactRate(rateDecimal(item.payoutRateSnapshot)),
       rateText: bill.draw.lotteryType === "LAO_SET"

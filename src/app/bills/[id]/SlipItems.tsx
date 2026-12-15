@@ -19,6 +19,7 @@ export type SlipItemRow = {
   unitStake: number;
   digits: number;
   canManage: boolean;
+  canEditPackagePrice: boolean;
   stake: number;
   rate: string | null;
   rateText: string;
@@ -220,7 +221,7 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
               </footer>
               {editingId === row.id && (
                 <InlineEditBillItemForm
-                  item={{ billId: row.billId, itemId: row.id, number: row.number, unitStake: row.unitStake, quantity: row.quantity, digits: row.digits, packageLabel: row.packageLabel }}
+                  item={{ billId: row.billId, itemId: row.id, number: row.number, unitStake: row.unitStake, quantity: row.quantity, digits: row.digits, packageLabel: row.packageLabel, packagePrices: row.canEditPackagePrice && row.lotteryType === "LAO_SET" ? [30, 60, 120] : undefined }}
                   onClose={() => setEditingId(null)}
                 />
               )}
