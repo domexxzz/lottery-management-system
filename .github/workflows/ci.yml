@@ -77,6 +77,11 @@ jobs:
       - name: Integration tests
         run: npm run test:integration
 
+      # production รันบน D1 ไม่ใช่ Postgres ข้อจำกัดของ D1 (100 พารามิเตอร์ต่อคำสั่ง แถวที่อ่าน) ไม่โผล่ในชุดด้านบน
+      # บิล 99 รายการขึ้นไปเปิดไม่ได้บน production โดยที่ CI เขียว เพราะไม่เคยรันชุดนี้ (17 ธ.ค. 2569)
+      - name: Integration tests on D1
+        run: npm run d1:schema && npm run test:d1
+
       - name: Seed smoke test
         run: npx prisma db seed
 

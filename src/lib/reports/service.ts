@@ -3,6 +3,7 @@ import { containsText } from "@/lib/text-search";
 import { rawRows } from "@/lib/raw-rows";
 import { inListSql } from "@/lib/batch";
 import type { BillStatus } from "@prisma/client";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { databaseSchema, prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
@@ -576,7 +577,7 @@ export async function searchBills(actor: Actor, filter: BillSearchFilter) {
       ? { agentId: filter.agentId }
       : {};
 
-  return prisma.bill.findMany({
+  return withItemCounts(prisma.bill.findMany({
     where: {
       ...reportScope(actor),
       ...agentFilter,
@@ -603,7 +604,6 @@ export async function searchBills(actor: Actor, filter: BillSearchFilter) {
       createdAt: true,
       agent: { select: { code: true, name: true } },
       draw: { select: { name: true } },
-      _count: { select: { items: true } },
     },
-  });
+  }));
 }

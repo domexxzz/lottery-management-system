@@ -6,6 +6,7 @@ import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { prisma } from "@/lib/db";
 import { BET_STATUS_LABEL, betStatusOf } from "@/lib/bills/betting";
 import { customerProfileKey } from "@/lib/customers/profile-key";
@@ -96,7 +97,7 @@ export default async function AgentProfilePage({
     prisma.bill.aggregate({ where: billWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.aggregate({ where: { bill: billWhere }, _count: { _all: true } }),
     prisma.bill.findMany({ where: { ...billWhere, totalPayout: { gt: 0 } }, distinct: ["title"], select: { title: true } }),
-    prisma.bill.findMany({ where: billWhere, orderBy: { createdAt: "desc" }, skip: (billPage - 1) * billPageSize, take: billPageSize, select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } }, _count: { select: { items: true } } } }),
+    withItemCounts(prisma.bill.findMany({ where: billWhere, orderBy: { createdAt: "desc" }, skip: (billPage - 1) * billPageSize, take: billPageSize, select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } } } })),
     prisma.bill.groupBy({ by: ["drawId"], where: billWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.groupBy({ by: ["prizeTypeId"], where: { bill: billWhere }, _count: { _all: true }, _sum: { stake: true, payout: true } }),
     prisma.billItem.count({ where: { bill: billWhere, isWinner: true } }),

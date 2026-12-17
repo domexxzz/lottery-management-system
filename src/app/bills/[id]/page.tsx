@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { prisma } from "@/lib/db";
 import { can } from "@/lib/auth/permissions";
 import { getBill } from "@/lib/bills/service";
@@ -67,10 +68,10 @@ export default async function BillDetailPage({
       : Promise.resolve(null),
     prisma.auditEvent.findMany({
       where: { organizationId: actor.organizationId, entityType: "Bill", entityId: bill.id, action: { in: ["UPDATE", "DELETE"] } },
-      orderBy: { createdAt: "desc" },
+      // ไม่ใส่ orderBy: SQLite จะเลือก index ของเวลาแล้วไล่ประวัติทั้งองค์กร (วัดได้ ~3,000 แถวต่อครั้ง) แทน index ของบิลใบนี้
       select: { id: true, action: true, before: true, after: true, reason: true, createdAt: true, actor: { select: { displayName: true, role: true } } },
-    }),
-    prisma.bill.findMany({
+    }).then((events) => events.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())),
+    withItemCounts(prisma.bill.findMany({
       where: { organizationId: actor.organizationId, agentId: bill.agentId, OR: [{ id: primaryId }, { slipId: primaryId }] },
       orderBy: { createdAt: "asc" },
       select: {
@@ -78,9 +79,8 @@ export default async function BillDetailPage({
         status: true,
         totalStake: true,
         draw: { select: { name: true, drawDate: true, cutoffAt: true, lotteryType: true } },
-        _count: { select: { items: true } },
       },
-    }),
+    })),
   ]);
   const isMultiSlip = slipParts.length > 1;
   const slipCode = publicSlipCode(bill.drawSequence, slipParts);

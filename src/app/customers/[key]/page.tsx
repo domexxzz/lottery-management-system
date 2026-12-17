@@ -7,6 +7,7 @@ import { billScope, getActor, orgScope } from "@/lib/auth/context";
 import { statusLabel } from "@/lib/bills/lifecycle";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { customerNameFromProfileKey } from "@/lib/customers/profile-key";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { prisma } from "@/lib/db";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
 import "./profile.css";
@@ -47,7 +48,7 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
   ] = await Promise.all([
     prisma.bill.aggregate({ where: customerWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.aggregate({ where: { bill: customerWhere }, _count: { _all: true } }),
-    prisma.bill.findMany({ where: customerWhere, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, drawSequence: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { id: true, name: true } }, agent: { select: { id: true, code: true, name: true } }, _count: { select: { items: true } } } }),
+    withItemCounts(prisma.bill.findMany({ where: customerWhere, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, drawSequence: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { id: true, name: true } }, agent: { select: { id: true, code: true, name: true } } } })),
     prisma.bill.count({ where: { ...customerWhere, totalPayout: { gt: 0 } } }),
     prisma.billItem.count({ where: { isWinner: true, bill: customerWhere } }),
     prisma.billItem.findMany({

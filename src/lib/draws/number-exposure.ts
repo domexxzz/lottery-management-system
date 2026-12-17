@@ -60,7 +60,7 @@ export type ExposureSummary = {
 
 type SqlClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 
-function table(name: "bills" | "bill_items" | "prize_types" | "number_cap_overrides") {
+function table(name: "draws" | "bills" | "bill_items" | "prize_types" | "number_cap_overrides") {
   const schema = databaseSchema().replaceAll('"', '""');
   return Prisma.raw(`"${schema}"."${name}"`);
 }
@@ -95,7 +95,8 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
       JOIN ${table("bills")} b ON b.id = bi."billId"
       WHERE b."drawId" = ${scope.drawId}
         AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
-        ${scope.organizationId ? Prisma.sql`AND b."organizationId" = ${scope.organizationId}` : Prisma.empty}
+        -- ต้องมีองค์กรเสมอ index ของ bills ขึ้นต้นด้วย organizationId ไม่มีแล้วฐานจะไล่ bill_items ทั้งตาราง
+        AND b."organizationId" = ${scope.organizationId ?? Prisma.sql`(SELECT d."organizationId" FROM ${table("draws")} d WHERE d.id = ${scope.drawId})`}
         ${scope.excludeBillId ? Prisma.sql`AND b.id <> ${scope.excludeBillId}` : Prisma.empty}
         ${scope.prizeTypeIds ? (scope.prizeTypeIds.length === 0 ? Prisma.sql`AND FALSE` : Prisma.sql`AND bi."prizeTypeId" IN (${Prisma.join(scope.prizeTypeIds)})`) : Prisma.empty}
       GROUP BY 1, 2

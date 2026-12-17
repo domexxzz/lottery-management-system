@@ -2,6 +2,7 @@ import { Prisma, type BillStatus, type SettlementStatus } from "@prisma/client";
 import { inListSql } from "@/lib/batch";
 import type { Actor } from "@/lib/auth/context";
 import { orgScope, requirePermission } from "@/lib/auth/context";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { databaseSchema, prisma } from "@/lib/db";
 import { ForbiddenError } from "@/lib/errors";
 import { ZERO, moneyDecimal, rateDecimal, sumMoney } from "@/lib/money";
@@ -234,15 +235,15 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
       : Promise.resolve([]),
     wantsPrizes ? prisma.prizeType.findMany({ where: scope, select: { id: true, code: true, name: true } }) : Promise.resolve([]),
     (selectedView === "bills" || selectedView === "winners") && includedDrawIds.length
-      ? prisma.bill.findMany({
+      ? withItemCounts(prisma.bill.findMany({
           where: {
             ...countedBillFilter,
             ...(selectedView === "winners" ? { totalPayout: { gt: 0 } } : {}),
           },
           orderBy: { createdAt: "desc" },
           take: 200,
-          select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } }, _count: { select: { items: true } } },
-        })
+          select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } } },
+        }))
       : Promise.resolve([]),
   ]);
 

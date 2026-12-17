@@ -3,6 +3,7 @@ import { visibleBillNumber } from "@/lib/bills/numbering";
 import { DashboardHeading } from "./DashboardHeading";
 import type { Actor } from "@/lib/auth/context";
 import { orgScope } from "@/lib/auth/context";
+import { withItemCounts } from "@/lib/bills/item-counts";
 import { prisma } from "@/lib/db";
 import { statusLabel } from "@/lib/bills/lifecycle";
 import { DashboardIcon as Icon } from "./DashboardIcon";
@@ -28,7 +29,7 @@ export async function AgentDashboard({ actor, drawId }: { actor: Actor; drawId?:
   const nearCutoffEnd = new Date(Date.now() + 24 * 60 * 60 * 1000);
   // รวมยอดในฐานข้อมูลแทนการดึงบิลทุกใบของ Agent มาวนนับใน Node.js
   const [recentBills, statusRows, countedTotals, settlements, creditTotals, topNumberRows, rejectedEvidence, nearCutoffDraws] = await Promise.all([
-    prisma.bill.findMany({ where: billWhere, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5, select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, createdAt: true, _count: { select: { items: true } } } }),
+    withItemCounts(prisma.bill.findMany({ where: billWhere, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5, select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, createdAt: true } })),
     prisma.bill.groupBy({ by: ["status"], where: billWhere, _count: { _all: true } }),
     prisma.bill.aggregate({ where: { ...billWhere, status: { in: [...COUNTED] } }, _sum: { totalStake: true } }),
     // settlement มีได้ไม่เกินหนึ่งแถวต่องวดต่อ Agent จึงดึงตรง ๆ ได้

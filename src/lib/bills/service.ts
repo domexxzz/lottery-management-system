@@ -4,6 +4,7 @@ import { rawRows } from "@/lib/raw-rows";
 import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
 import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
+import { withItemCounts } from "./item-counts";
 import { prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { NO_AGENT_SENTINEL } from "@/lib/auth/scope";
@@ -669,10 +670,10 @@ export async function updateBillWithAddedItemsBeforeCutoff(
 ): Promise<void> {
   const current = await prisma.bill.findFirst({
     where: { id: billId, ...billScope(actor) },
-    select: { _count: { select: { items: true } } },
+    select: { id: true },
   });
   if (!current) throw new NotFoundError("ไม่พบบิล");
-  if (input.items.length < current._count.items) throw new ValidationError("หน้าสำหรับเพิ่มรายการไม่สามารถลบรายการเดิมได้");
+  if (input.items.length < await prisma.billItem.count({ where: { billId: current.id } })) throw new ValidationError("หน้าสำหรับเพิ่มรายการไม่สามารถลบรายการเดิมได้");
   await updateBillBeforeCutoff(actor, billId, input, "เพิ่มรายการเข้าบิลจากหน้าสร้างบิล", false, true);
 }
 
@@ -1675,7 +1676,7 @@ async function placeSlipBatch(
 export async function listBills(actor: Actor, filter: { drawId?: string; status?: BillStatus }) {
   requirePermission(actor, "bill.viewOwn");
 
-  return prisma.bill.findMany({
+  return withItemCounts(prisma.bill.findMany({
     where: {
       ...billScope(actor),
       ...(filter.drawId !== undefined && { drawId: filter.drawId }),
@@ -1694,9 +1695,8 @@ export async function listBills(actor: Actor, filter: { drawId?: string; status?
       createdAt: true,
       agent: { select: { code: true, name: true } },
       draw: { select: { name: true } },
-      _count: { select: { items: true } },
     },
-  });
+  }));
 }
 
 export async function getBill(actor: Actor, billId: string) {
@@ -1786,10 +1786,9 @@ const BET_HISTORY_SELECT = {
   createdAt: true, confirmedAt: true,
   agent: { select: { code: true, name: true } },
   draw: { select: { name: true, drawDate: true, cutoffAt: true, lotteryType: true, status: true } },
-  _count: { select: { items: true } },
 } satisfies Prisma.BillSelect;
 
-type BetHistoryPart = Prisma.BillGetPayload<{ select: typeof BET_HISTORY_SELECT }>;
+type BetHistoryPart = Prisma.BillGetPayload<{ select: typeof BET_HISTORY_SELECT }> & { _count: { items: number } };
 const BET_HISTORY_CORE_SELECT = {
   id: true, slipId: true, status: true, totalStake: true, totalPayout: true, createdAt: true, drawSequence: true,
 } satisfies Prisma.BillSelect;
@@ -2086,7 +2085,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
   const detailChunkSize = 40;
   for (let offset = 0; offset < pageIds.length; offset += detailChunkSize) {
     const ids = pageIds.slice(offset, offset + detailChunkSize);
-    displayedParts.push(...await prisma.bill.findMany({
+    displayedParts.push(...await withItemCounts(prisma.bill.findMany({
       where: {
         ...scope,
         ...(filter.agentId && actor.role !== "AGENT" && { agentId: filter.agentId }),
@@ -2094,7 +2093,7 @@ export async function listBetBills(actor: Actor, filter: BetBillFilter & { page?
         OR: [{ id: { in: ids } }, { slipId: { in: ids } }],
       },
       select: BET_HISTORY_SELECT,
-    }));
+    })));
   }
   const displayedBySlip = new Map<string, BetHistoryPart[]>();
   for (const part of displayedParts) {
