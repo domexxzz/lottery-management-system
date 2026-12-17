@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import type { LotteryType } from "@prisma/client";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db";
@@ -7,13 +8,16 @@ import { rateDecimal } from "@/lib/money";
 import { parseHistoryFilter, type HistoryParams } from "@/lib/bills/history-filter";
 import { resolveHistoryScope } from "@/lib/bills/history-scope";
 import { fullNumbersByDraw } from "@/lib/draws/number-cap";
-import { listExposure, type ExposureRow } from "@/lib/draws/number-exposure";
+import { topNumbersByDigits, type ExposureRow } from "@/lib/draws/number-exposure";
 import { AgentBillBoard, TOP_NUMBER_COUNT, type RestrictionAnnouncement } from "./AgentBillBoard";
 import "./slip-board.css";
 
 export const dynamic = "force-dynamic";
 
 const ANNOUNCE_DRAW_SELECT = { id: true, name: true, drawDate: true, opensAt: true, cutoffAt: true, numberCap: true, lotteryType: true, status: true } as const;
+
+/** จำนวนหลักที่หวยแต่ละประเภทเปิดขาย (1 = เลขวิ่ง) */
+const SOLD_DIGIT_GROUPS: Record<LotteryType, readonly number[]> = { THAI_GOVERNMENT: [2, 3, 1], LAO: [2, 3], LAO_SET: [4] };
 
 export default async function BillsPage({ searchParams }: { searchParams: Promise<HistoryParams> }) {
   const actor = await getActor();
@@ -56,7 +60,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
     : openDraws;
   const drawIds = announceDraws.map((draw) => draw.id);
   const [restrictedNumbers, fullByDraw, topByDraw] = drawIds.length === 0
-    ? [[], new Map(), new Map<string, ExposureRow[]>()]
+    ? [[], new Map(), new Map<string, Map<number, ExposureRow[]>>()]
     : await Promise.all([
         prisma.restrictedNumber.findMany({
           where: { ...orgScope(actor), drawId: { in: drawIds } },
@@ -71,10 +75,10 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           },
         }),
         fullNumbersByDraw(prisma, actor.organizationId, announceDraws),
-        // เลขที่มีคนซื้อมากที่สุด (รวมทุก Agent) ใช้เป็น "เลขใกล้เต็ม" เหมือนหน้าภาพรวม
+        // เลขที่มีคนซื้อมากที่สุด (รวมทุก Agent) แยกตามจำนวนหลัก คิวรีเดียวต่องวด
         Promise.all(announceDraws.map(async (draw) => [
           draw.id,
-          (await listExposure(prisma, { drawId: draw.id, cap: draw.numberCap, organizationId: actor.organizationId }, { sort: "used", direction: "desc", pageSize: TOP_NUMBER_COUNT })).rows,
+          await topNumbersByDigits(prisma, { drawId: draw.id, cap: draw.numberCap, organizationId: actor.organizationId }, TOP_NUMBER_COUNT),
         ] as const)).then((entries) => new Map(entries)),
       ]);
 
@@ -93,7 +97,10 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
       ...rows.filter((row) => row.kind === "CLOSED").map((row) => ({ id: row.id, number: row.number, prizeTypeName: row.prizeType.name })),
       ...autoFull,
     ]) if (!fullByNumber.has(entry.number)) fullByNumber.set(entry.number, entry);
-    const top = topByDraw.get(draw.id) ?? [];
+    const top = topByDraw.get(draw.id) ?? new Map<number, ExposureRow[]>();
+    // กลุ่มที่หวยประเภทนั้นเปิดขายแสดงเสมอแม้ยังไม่มีคนซื้อ กลุ่มอื่นแสดงเมื่อมียอดจริง เลขวิ่ง (1) อยู่ท้ายสุด
+    const digitGroups = [...new Set([...SOLD_DIGIT_GROUPS[draw.lotteryType], ...top.keys()])]
+      .sort((a, b) => (a === 1 ? 99 : a) - (b === 1 ? 99 : b));
     return {
       drawId: draw.id,
       drawName: draw.name,
@@ -112,11 +119,16 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
         })),
       full: [...fullByNumber.values()],
-      near: top.map((row) => ({
-        id: `top:${row.prizeTypeId}:${row.number}`,
-        number: row.number,
-        prizeTypeName: row.prizeTypeName,
-        used: Number(row.used).toLocaleString("th-TH", { maximumFractionDigits: 2 }),
+      top: digitGroups.map((digits) => ({
+        key: String(digits),
+        label: digits === 1 ? "เลขวิ่ง" : `${digits} ตัว`,
+        rows: (top.get(digits) ?? []).map((row) => ({
+          id: `top:${row.prizeTypeId}:${row.number}`,
+          number: row.number,
+          // หัวกลุ่มบอก "2 ตัว" แล้ว ในแถวเหลือแค่ "บน" "ล่าง" "บนโต๊ด"
+          kind: row.prizeTypeName.replace(/^\d ตัว/, "").trim() || row.prizeTypeName,
+          used: Number(row.used).toLocaleString("th-TH", { maximumFractionDigits: 2 }),
+        })),
       })),
     };
   });

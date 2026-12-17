@@ -4,7 +4,7 @@ import { runBatch, execute } from "@/lib/batch";
 import { Prisma } from "@prisma/client";
 import { getBill, listBetBills } from "@/lib/bills/service";
 import { withItemCounts } from "@/lib/bills/item-counts";
-import { exposureMap, listExposure } from "@/lib/draws/number-exposure";
+import { exposureMap, topNumbersByDigits } from "@/lib/draws/number-exposure";
 import { SQL_DIALECT } from "@/lib/sql-dialect";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 
@@ -67,7 +67,7 @@ describe.runIf(SQL_DIALECT === "sqlite")("แถวที่ D1 อ่านไ�
   test("ยอดรับต่อเลขของงวด (ใช้ทุกครั้งที่ยืนยันบิล) ทั้งแบบระบุและไม่ระบุองค์กร", async () => {
     const scope = { drawId: f.draw.id, cap: null, excludeBillId: "new-0", prizeTypeIds: [f.prizeTypes.threeTop.id] };
     expect(await rowsRead(() => exposureMap(prisma, scope))).toBeLessThan(500);
-    expect(await rowsRead(() => listExposure(prisma, { drawId: f.draw.id, cap: null, organizationId: f.org.id }, { sort: "used", pageSize: 10 }))).toBeLessThan(1_000);
+    expect(await rowsRead(() => topNumbersByDigits(prisma, { drawId: f.draw.id, cap: null, organizationId: f.org.id }, 10))).toBeLessThan(1_000);
     expect((await exposureMap(prisma, scope)).size).toBe(40);
   });
 

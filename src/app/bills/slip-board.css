@@ -504,17 +504,36 @@
 .slip-filter-select .app-dropdown { margin-top: 0; }
 .slip-filter-select .app-dropdown-trigger { min-height: 46px; padding: 0 .7rem; border-color: #c8dbef; border-radius: 12px; color: var(--sb-text); font-size: .92rem; font-weight: 600; }
 
-/* ประกาศ 3 กล่อง: ใกล้เต็ม (ส้ม) · เต็ม (แดง) · อั้น (เหลือง) */
-.slip-restriction-boxes.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.slip-restriction-box.is-near { border-color: #f2b77a; background: #fff8f1; }
-.slip-restriction-box.is-near h3 { color: #8a3a00; background: #ffe3c7; }
-.slip-restriction-box.is-near td strong { color: #9a4a00; }
-.slip-rank { display: inline-grid; width: 22px; height: 22px; margin-right: .45rem; place-items: center; border-radius: 50%; color: #fff; background: #e07b1a; font-size: .75rem; vertical-align: 3px; }
+/* ประกาศ: คนซื้อเยอะ (ส้ม เต็มแถว แยกตามประเภท) แล้วเลขเต็ม (แดง) คู่กับเลขอั้น (เหลือง) */
+.slip-restriction-box.slip-top { margin-top: .7rem; border-color: #f2b77a; background: #fff; }
+.slip-restriction-box.slip-top h3 { color: #8a3a00; background: #ffe3c7; }
+.slip-top-groups { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.slip-top-group + .slip-top-group { border-left: 1px solid #f6dcc0; }
+.slip-top-group > input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.app-page .slip-top-group > label { display: block; margin: 0; padding: .5rem .85rem; color: #8a3a00; background: #fff4e8; font-size: 1.05rem; font-weight: 900; text-align: center; }
+.slip-top-group > ol { margin: 0; padding: 0; list-style: none; }
+.slip-top-group li { display: grid; grid-template-columns: 26px auto minmax(0, 1fr) auto; align-items: center; gap: .55rem; min-height: 40px; padding: .25rem .85rem; border-top: 1px solid #f6ead9; }
+.slip-top-group li:nth-child(-n+3) { background: #fff9f2; }
+.slip-top-group li strong { color: #7a3600; font-size: 1.35rem; font-weight: 900; font-variant-numeric: tabular-nums; letter-spacing: .04em; line-height: 1.2; }
+.slip-top-group li small { overflow: hidden; color: #3f4c59; font-size: .85rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.slip-top-group li span { color: var(--sb-text); font-size: 1.1rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.slip-rank { display: inline-grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; color: #7a4a1c; background: #f7e3cc; font-size: .78rem; }
+.slip-top-group li:nth-child(-n+3) .slip-rank { color: #fff; background: #d96f0e; }
 .slip-restriction-draw-head strong svg { vertical-align: -2px; margin-right: .2rem; }
 .slip-restriction-draw-head > span.is-closed { color: #5b6976; background: #edf1f5; }
-/* แต่ละงวดกว้างเต็มแถว กล่อง 3 กล่องจะได้ไม่เบียด */
+/* แต่ละงวดกว้างเต็มแถว อันดับ 3 ประเภทจะได้ไม่เบียด */
 .slip-restriction-draws { grid-template-columns: 1fr; }
-@media (max-width: 900px) { .slip-restriction-boxes.is-three { grid-template-columns: 1fr; } }
+@media (max-width: 900px) {
+  /* จอเล็ก: ชื่อประเภทเป็นปุ่มเรียงแถวบน แสดงรายการเฉพาะประเภทที่เลือก */
+  .slip-top-groups { display: flex; flex-wrap: wrap; }
+  .slip-top-group { display: contents; }
+  .app-page .slip-top-group > label { order: 1; flex: 1 1 0; min-height: 46px; padding: .65rem .4rem; border-bottom: 3px solid transparent; cursor: pointer; }
+  .app-page .slip-top-group > input:checked + label { border-bottom-color: #d96f0e; background: #fff; }
+  .slip-top-group > input:focus-visible + label { outline: 3px solid #1f86ff; outline-offset: -3px; }
+  .slip-top-group > ol, .slip-top-group > p { display: none; order: 2; flex: 0 0 100%; }
+  .slip-top-group > input:checked ~ ol, .slip-top-group > input:checked ~ p { display: block; }
+}
+@media (min-width: 901px) { .slip-top-group > input { display: none; } }
 
 /*
  * มือถือ: หน้าประวัติรายการ

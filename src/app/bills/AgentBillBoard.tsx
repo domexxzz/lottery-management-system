@@ -88,7 +88,7 @@ function pageNumbers(page: number, pageCount: number): (number | "gap")[] {
   return result;
 }
 
-/** จำนวนอันดับในกล่อง "เลขที่คนซื้อเยอะในงวดนี้" ใช้ทั้งตอนดึงข้อมูลและข้อความบนหน้า */
+/** จำนวนอันดับต่อประเภท (2 ตัว, 3 ตัว, เลขวิ่ง) ในกล่อง "เลขที่คนซื้อเยอะในงวดนี้" ใช้ทั้งตอนดึงข้อมูลและข้อความบนหน้า */
 export const TOP_NUMBER_COUNT = 10;
 
 export type RestrictionAnnouncement = {
@@ -102,9 +102,42 @@ export type RestrictionAnnouncement = {
   cutoffAt: Date;
   reduced: { id: string; number: string; prizeTypeName: string; payoutRate: string; normalRate: string }[];
   full: { id: string; number: string; prizeTypeName: string }[];
-  /** เลขที่มีคนซื้อมากที่สุด ไม่เกิน TOP_NUMBER_COUNT อันดับ */
-  near: { id: string; number: string; prizeTypeName: string; used: string }[];
+  /** เลขที่มีคนซื้อมากที่สุด แยกตามประเภท ประเภทละไม่เกิน TOP_NUMBER_COUNT อันดับ */
+  top: { key: string; label: string; rows: { id: string; number: string; kind: string; used: string }[] }[];
 };
+
+/**
+ * อันดับเลขแยกตามประเภท จอใหญ่เห็นทุกประเภทเรียงข้างกัน จอเล็กกดสลับทีละประเภท
+ * สลับด้วย radio กับ CSS ล้วน ไม่ต้องส่ง JavaScript เพิ่มและไม่โหลดหน้าใหม่
+ */
+function TopNumbers({ drawId, groups }: { drawId: string; groups: RestrictionAnnouncement["top"] }) {
+  const first = groups.find((group) => group.rows.length > 0)?.key;
+  return (
+    <div className="slip-top-groups">
+      {groups.map((group) => {
+        const id = `top-${drawId}-${group.key}`;
+        return (
+          <div className="slip-top-group" key={group.key}>
+            <input type="radio" id={id} name={`top-${drawId}`} defaultChecked={group.key === first} />
+            <label htmlFor={id}>{group.label}</label>
+            {group.rows.length === 0 ? <p className="slip-restriction-empty">ยังไม่มีคนซื้อ{group.label}</p> : (
+              <ol aria-label={`${group.label}ที่คนซื้อเยอะ`}>
+                {group.rows.map((row, index) => (
+                  <li key={row.id}>
+                    <b className="slip-rank">{index + 1}</b>
+                    <strong>{row.number}</strong>
+                    <small>{row.kind}</small>
+                    <span>{row.used}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 /** หน้าประวัติรายการ ใช้ร่วมกันทุกบทบาท Agent เห็นเฉพาะบิลของตนเองผ่าน billScope */
 export async function AgentBillBoard({
@@ -209,7 +242,7 @@ export async function AgentBillBoard({
             <span aria-hidden="true">!</span>
             <div>
               <h2 id="restriction-announcement-heading">ประกาศเลขที่คนซื้อเยอะ / เลขเต็ม / เลขอั้น</h2>
-              <p>เลขที่คนซื้อเยอะ {TOP_NUMBER_COUNT} อันดับแรกของงวด · เลขเต็มปิดรับแล้ว แทงไม่ได้ · เลขอั้นรับแต่จ่ายลด มีผลกับทั้งบิลเดิมและบิลใหม่</p>
+              <p>เลขที่คนซื้อเยอะ {TOP_NUMBER_COUNT} อันดับแรกของแต่ละประเภท · เลขเต็มปิดรับแล้ว แทงไม่ได้ · เลขอั้นรับแต่จ่ายลด มีผลกับทั้งบิลเดิมและบิลใหม่</p>
             </div>
           </header>
           <div className="slip-restriction-draws">
@@ -228,13 +261,13 @@ export async function AgentBillBoard({
                     </div>
                     <span className={announcement.open ? (future ? "is-future" : "is-open") : "is-closed"}>{!announcement.open ? "ปิดรับแล้ว" : future ? "ประกาศล่วงหน้า" : "เปิดรับแล้ว"}</span>
                   </div>
-                  <div className="slip-restriction-boxes is-three">
-                    <section className="slip-restriction-box is-near" aria-label={`เลขที่คนซื้อเยอะในงวดนี้ ${announcement.drawName}`}>
-                      <h3>เลขที่คนซื้อเยอะในงวดนี้ <small>{TOP_NUMBER_COUNT} อันดับ</small></h3>
-                      {announcement.near.length === 0 ? <p className="slip-restriction-empty">ยังไม่มีคนซื้อเลขในงวดนี้</p> : (
-                        <table><thead><tr><th scope="col">เลข</th><th scope="col">ยอดซื้อ</th></tr></thead><tbody>{announcement.near.map((entry, index) => <tr key={entry.id}><td><strong><b className="slip-rank">{index + 1}</b>{entry.number}</strong><small>{entry.prizeTypeName}</small></td><td><strong>{entry.used}</strong><small>บาท</small></td></tr>)}</tbody></table>
-                      )}
-                    </section>
+                  <section className="slip-restriction-box slip-top" aria-label={`เลขที่คนซื้อเยอะในงวดนี้ ${announcement.drawName}`}>
+                    <h3>เลขที่คนซื้อเยอะในงวดนี้ <small>ประเภทละ {TOP_NUMBER_COUNT} อันดับ · ยอดซื้อเป็นบาท</small></h3>
+                    {announcement.top.every((group) => group.rows.length === 0) ? <p className="slip-restriction-empty">ยังไม่มีคนซื้อเลขในงวดนี้</p> : (
+                      <TopNumbers drawId={announcement.drawId} groups={announcement.top} />
+                    )}
+                  </section>
+                  <div className="slip-restriction-boxes">
                     <section className="slip-restriction-box is-full" aria-label={`เลขเต็ม ${announcement.drawName}`}>
                       <h3>เลขเต็ม <small>{announcement.full.length.toLocaleString("th-TH")} เลข · ปิดรับ</small></h3>
                       {announcement.full.length === 0 ? <p className="slip-restriction-empty">ยังไม่มีเลขเต็ม</p> : (

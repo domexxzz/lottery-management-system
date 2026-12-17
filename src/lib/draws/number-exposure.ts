@@ -115,6 +115,8 @@ function exposureCte(scope: ExposureScope): Prisma.Sql {
       SELECT c.prize_type_id, c.num, c.used, c.item_count, c.eff_cap AS cap,
              pt.name AS prize_type_name, pt.code AS prize_type_code,
              (pt."matchRule" = 'PERMUTATION') AS is_perm,
+             -- กลุ่มสำหรับจัดอันดับ: จำนวนหลักของเลข เลขวิ่งเป็น 1
+             CASE WHEN pt."matchRule" = 'CONTAINS_DIGIT' THEN 1 ELSE pt.digits END AS digit_group,
              (c.eff_cap - c.used) AS remaining,
              -- คีย์สำหรับเรียงลำดับเท่านั้น เป็นสัดส่วนในหน่วยหนึ่งในหมื่น
              -- เปอร์เซ็นต์ที่แสดงคำนวณด้วย Decimal ที่ toRow เพื่อไม่ให้
@@ -147,6 +149,7 @@ type RawRow = {
   /** สัดส่วนในหน่วยหนึ่งในหมื่น ใช้เรียงลำดับ ไม่ใช่ค่าที่แสดง */
   percent: bigint | null;
   status: ExposureStatus;
+  digit_group: number;
   total_count?: bigint;
 };
 
@@ -266,6 +269,32 @@ export async function listExposure(
     pageSize,
     pageCount: Math.max(Math.ceil(total / pageSize), 1),
   };
+}
+
+/**
+ * เลขที่ยอดซื้อสูงสุดของงวด แยกตามจำนวนหลัก (1 = เลขวิ่ง, 2 ตัว, 3 ตัว ...) กลุ่มละไม่เกิน limit อันดับ
+ *
+ * จัดอันดับทุกกลุ่มในคิวรีเดียว จึงอ่านรายการของงวดรอบเดียวไม่ว่าจะมีกี่กลุ่ม
+ */
+export async function topNumbersByDigits(
+  client: SqlClient,
+  scope: ExposureScope,
+  limit: number,
+): Promise<Map<number, ExposureRow[]>> {
+  const raw = await rawRows<RawRow>(Prisma.sql`
+    ${exposureCte(scope)}
+    SELECT * FROM (
+      SELECT *, CAST(ROW_NUMBER() OVER (
+        PARTITION BY digit_group ORDER BY used DESC, prize_type_code ASC, num ASC
+      ) AS INTEGER) AS pos
+      FROM exposure
+    ) ranked
+    WHERE pos <= ${limit}
+    ORDER BY digit_group ASC, pos ASC
+  `, ROW_KINDS, client);
+  const groups = new Map<number, ExposureRow[]>();
+  for (const row of raw) groups.set(row.digit_group, [...(groups.get(row.digit_group) ?? []), toRow(row)]);
+  return groups;
 }
 
 /** ยอดรวมทุกเลขแบบ map คีย์ตาม dedupeKey ("prizeTypeId:เลข") ใช้ตอนตรวจบิล */

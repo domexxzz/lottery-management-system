@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { createDraftBill, placeBill, replaceDraftItems, softDeleteBillBeforeCutoff } from "@/lib/bills/service";
-import { exposureMap, exposureSummary, listExposure } from "./number-exposure";
+import { exposureMap, exposureSummary, listExposure, topNumbersByDigits } from "./number-exposure";
 import { moneyDecimal } from "@/lib/money";
 
 let f: Fixtures;
@@ -88,6 +88,24 @@ describe("ยอดรับต่อเลข (SQL aggregation)", () => {
     expect(byUsed.rows.map((row) => row.used.toNumber())).toEqual([1800, 300, 100, 50]);
     const byPercentAsc = await listExposure(prisma, scope(), { sort: "percent", direction: "asc" });
     expect(byPercentAsc.rows[0]?.used.toNumber()).toBe(50);
+  });
+
+  test("อันดับเลขแยกตามจำนวนหลัก กลุ่มละไม่เกินที่กำหนด เรียงยอดมากไปน้อย ไม่นับบิลที่ลบ", async () => {
+    const { threeTop, threeTod, runTop } = f.prizeTypes;
+    const twoTop = await prisma.prizeType.create({ data: { organizationId: f.org.id, code: 5, name: "2 ตัวบน", digits: 2, payoutRate: 900_000n } });
+    const numbers = Array.from({ length: 12 }, (_, index) => String(index + 10));
+    await place("AGENT1", ...numbers.map((number, index) => bet(twoTop.id, number, String((index + 1) * 10))));
+    await place("AGENT1", bet(threeTop.id, "704", "50"), bet(threeTod.id, "321", "70"), bet(runTop.id, "5", "900"));
+    await place("AGENT2", bet(threeTop.id, "704", "40"));
+    const removed = await place("AGENT2", bet(threeTop.id, "999", "1500"));
+    await softDeleteBillBeforeCutoff(f.actors.AGENT2, removed.billId);
+
+    const groups = await topNumbersByDigits(prisma, scope(), 10);
+    expect([...groups.keys()].sort()).toEqual([1, 2, 3]);
+    expect(groups.get(2)!.map((row) => [row.number, row.used.toNumber()]))
+      .toEqual([...numbers].reverse().slice(0, 10).map((number, index) => [number, 120 - index * 10]));
+    expect(groups.get(3)!.map((row) => [row.number, row.used.toNumber()])).toEqual([["704", 90], ["123", 70]]);
+    expect(groups.get(1)!.map((row) => [row.number, row.used.toNumber()])).toEqual([["5", 900]]);
   });
 
   test("แบ่งหน้าฝั่ง Server และหน้าที่เกินจำนวนจริงพาไปหน้าสุดท้าย", async () => {
