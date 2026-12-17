@@ -8,7 +8,7 @@ import { parseHistoryFilter, type HistoryParams } from "@/lib/bills/history-filt
 import { resolveHistoryScope } from "@/lib/bills/history-scope";
 import { fullNumbersByDraw } from "@/lib/draws/number-cap";
 import { listExposure, type ExposureRow } from "@/lib/draws/number-exposure";
-import { AgentBillBoard, type RestrictionAnnouncement } from "./AgentBillBoard";
+import { AgentBillBoard, TOP_NUMBER_COUNT, type RestrictionAnnouncement } from "./AgentBillBoard";
 import "./slip-board.css";
 
 export const dynamic = "force-dynamic";
@@ -71,10 +71,10 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           },
         }),
         fullNumbersByDraw(prisma, actor.organizationId, announceDraws),
-        // 5 อันดับเลขที่มีคนซื้อมากที่สุด (รวมทุก Agent) ใช้เป็น "เลขใกล้เต็ม" เหมือนหน้าภาพรวม
+        // เลขที่มีคนซื้อมากที่สุด (รวมทุก Agent) ใช้เป็น "เลขใกล้เต็ม" เหมือนหน้าภาพรวม
         Promise.all(announceDraws.map(async (draw) => [
           draw.id,
-          (await listExposure(prisma, { drawId: draw.id, cap: draw.numberCap, organizationId: actor.organizationId }, { sort: "used", direction: "desc", pageSize: 5 })).rows,
+          (await listExposure(prisma, { drawId: draw.id, cap: draw.numberCap, organizationId: actor.organizationId }, { sort: "used", direction: "desc", pageSize: TOP_NUMBER_COUNT })).rows,
         ] as const)).then((entries) => new Map(entries)),
       ]);
 

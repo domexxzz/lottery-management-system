@@ -88,6 +88,9 @@ function pageNumbers(page: number, pageCount: number): (number | "gap")[] {
   return result;
 }
 
+/** จำนวนอันดับในกล่อง "เลขที่คนซื้อเยอะในงวดนี้" ใช้ทั้งตอนดึงข้อมูลและข้อความบนหน้า */
+export const TOP_NUMBER_COUNT = 10;
+
 export type RestrictionAnnouncement = {
   drawId: string;
   drawName: string;
@@ -99,7 +102,7 @@ export type RestrictionAnnouncement = {
   cutoffAt: Date;
   reduced: { id: string; number: string; prizeTypeName: string; payoutRate: string; normalRate: string }[];
   full: { id: string; number: string; prizeTypeName: string }[];
-  /** 5 อันดับเลขที่มีคนซื้อมากที่สุด */
+  /** เลขที่มีคนซื้อมากที่สุด ไม่เกิน TOP_NUMBER_COUNT อันดับ */
   near: { id: string; number: string; prizeTypeName: string; used: string }[];
 };
 
@@ -206,7 +209,7 @@ export async function AgentBillBoard({
             <span aria-hidden="true">!</span>
             <div>
               <h2 id="restriction-announcement-heading">ประกาศเลขที่คนซื้อเยอะ / เลขเต็ม / เลขอั้น</h2>
-              <p>เลขที่คนซื้อเยอะ 5 อันดับแรกของงวด · เลขเต็มปิดรับแล้ว แทงไม่ได้ · เลขอั้นรับแต่จ่ายลด มีผลกับทั้งบิลเดิมและบิลใหม่</p>
+              <p>เลขที่คนซื้อเยอะ {TOP_NUMBER_COUNT} อันดับแรกของงวด · เลขเต็มปิดรับแล้ว แทงไม่ได้ · เลขอั้นรับแต่จ่ายลด มีผลกับทั้งบิลเดิมและบิลใหม่</p>
             </div>
           </header>
           <div className="slip-restriction-draws">
@@ -227,7 +230,7 @@ export async function AgentBillBoard({
                   </div>
                   <div className="slip-restriction-boxes is-three">
                     <section className="slip-restriction-box is-near" aria-label={`เลขที่คนซื้อเยอะในงวดนี้ ${announcement.drawName}`}>
-                      <h3>เลขที่คนซื้อเยอะในงวดนี้ <small>5 อันดับ</small></h3>
+                      <h3>เลขที่คนซื้อเยอะในงวดนี้ <small>{TOP_NUMBER_COUNT} อันดับ</small></h3>
                       {announcement.near.length === 0 ? <p className="slip-restriction-empty">ยังไม่มีคนซื้อเลขในงวดนี้</p> : (
                         <table><thead><tr><th scope="col">เลข</th><th scope="col">ยอดซื้อ</th></tr></thead><tbody>{announcement.near.map((entry, index) => <tr key={entry.id}><td><strong><b className="slip-rank">{index + 1}</b>{entry.number}</strong><small>{entry.prizeTypeName}</small></td><td><strong>{entry.used}</strong><small>บาท</small></td></tr>)}</tbody></table>
                       )}
