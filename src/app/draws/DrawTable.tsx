@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { DashboardIcon } from "../DashboardIcon";
 import { DeleteDrawForm, EditDrawScheduleForm, LockDrawForm, ReopenDrawForm } from "./DrawForms";
-import { officialDrawDateKey, toBangkokDateTimeLocal, upcomingOfficialDrawDates } from "@/lib/draws/schedule";
+import { officialDrawDateKey, toBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { DrawReviewButton } from "./DrawReviewButton";
 import type { listDraws } from "@/lib/draws/service";
 import {
@@ -39,7 +39,6 @@ export function DrawTable({
 }) {
   const columnCount = 5 + Number(canEnterResults) + Number(canReviewResults) + Number(canManage || canDelete);
   // ตัวเลือกงวดตอนแก้วันของงวดหวยรัฐบาล: งวดวันที่ 1/16 ที่ยังมาไม่ถึง
-  const officialDrawDates = upcomingOfficialDrawDates(new Date(), 12);
 
   return <div className="table-wrap"><table className="draw-list-table">
     <thead>
@@ -103,7 +102,6 @@ export function DrawTable({
               drawDate={officialDrawDateKey(draw.drawDate!)}
               opensAt={toBangkokDateTimeLocal(draw.opensAt)}
               cutoffAt={toBangkokDateTimeLocal(draw.cutoffAt)}
-              drawDates={officialDrawDates}
             />}
             {canManage && draw.status === "OPEN" && <LockDrawForm drawId={draw.id} paired={draw.laoFamilyId !== null} />}
             {canReopen && <ReopenDrawForm drawId={draw.id} drawName={draw.name} paired={draw.laoFamilyId !== null} suggestedCutoffAt={suggestedCutoffAt} />}

@@ -75,6 +75,25 @@ export function officialDrawCutoffAt(raw: string): Date | null {
   ));
 }
 
+/**
+ * ชื่องวดจากวันที่ที่เลือกตรง ๆ ไม่ดัดให้เป็นวันที่ 1 หรือ 16
+ *
+ * ใช้ตอนสร้างและแก้งวด ตั้งแต่เปิดให้เลือกวันออกผลได้ทุกวัน
+ * ต่างจาก officialDrawName ที่ยังดัดวันให้ตรงปฏิทินสลากทางการ
+ * และยังใช้อยู่ในฝั่งดึงผลสลากทางการซึ่งออกเฉพาะวันที่ 1 และ 16
+ */
+export function drawNameForDate(raw: string): string | null {
+  const date = parseDatePart(raw);
+  if (!date) return null;
+  return THAI_DRAW_DATE.format(new Date(Date.UTC(date.year, date.month, date.day)));
+}
+
+/** วันออกผลจากวันที่ที่เลือกตรง ๆ (เที่ยงคืน UTC ของวันนั้น) */
+export function drawDateFromInput(raw: string): Date | null {
+  const date = parseDatePart(raw);
+  return date ? new Date(Date.UTC(date.year, date.month, date.day)) : null;
+}
+
 /** เวลาปิดรับเริ่มต้นของงวดหวยรัฐบาล: วันก่อนวันออกผล เวลานี้ (เวลาไทย) */
 export const DEFAULT_OFFICIAL_CUTOFF_HOUR = 20;
 
@@ -95,6 +114,39 @@ export function defaultOfficialDrawWindow(raw: string): { opensAt: Date; cutoffA
       date.month,
       date.day - 1,
       DEFAULT_OFFICIAL_CUTOFF_HOUR - BANGKOK_UTC_OFFSET_HOURS,
+    )),
+  };
+}
+
+/** เวลาปิดรับเริ่มต้นของงวดที่ไม่ตรงปฏิทินสลากทางการ (เวลาไทย) */
+const DAILY_DRAW_CUTOFF_HOUR = 15;
+
+/**
+ * ค่าเริ่มต้นของช่วงรับบิลสำหรับงวดวันไหนก็ได้
+ *
+ * วันที่ 1 และ 16 ใช้ค่าเดิมทุกอย่าง (เปิดก่อน 5 วัน ปิดก่อนวันงวด 20:00 น.)
+ * เพื่อไม่ให้งวดหลักที่ใช้ทุกวันนี้เปลี่ยนพฤติกรรม
+ *
+ * วันอื่นเป็นงวดที่เปิดเพิ่มเองรายวัน จึงตั้งให้เปิดรับตั้งแต่ 00:00 น. ของวันงวด
+ * และปิดรับ 15:00 น. ของวันเดียวกัน เพราะงวดรายวันต้องคีย์บิลได้ในวันนั้น
+ * ถ้าใช้ค่าเดิมคือปิดก่อนวันงวดหนึ่งวัน งวดที่สร้างเช้าวันนี้จะปิดรับไปแล้วตั้งแต่ต้น
+ *
+ * ทั้งสองกรณีเป็นแค่ค่าตั้งต้น ผู้ดูแลแก้เวลาได้ทั้งตอนสร้างและหลังสร้าง
+ */
+export function drawWindowDefaults(raw: string): { opensAt: Date; cutoffAt: Date } | null {
+  const official = defaultOfficialDrawWindow(raw);
+  if (official) return official;
+
+  const date = parseDatePart(raw);
+  if (!date) return null;
+
+  return {
+    opensAt: new Date(Date.UTC(date.year, date.month, date.day, -BANGKOK_UTC_OFFSET_HOURS)),
+    cutoffAt: new Date(Date.UTC(
+      date.year,
+      date.month,
+      date.day,
+      DAILY_DRAW_CUTOFF_HOUR - BANGKOK_UTC_OFFSET_HOURS,
     )),
   };
 }

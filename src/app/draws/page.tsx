@@ -80,7 +80,7 @@ export default async function DrawsPage({ searchParams }: { searchParams: Promis
             <div><p className="page-eyebrow">Create New Draw</p><h2 id="create-draw-heading">สร้างงวดใหม่</h2><p>กดสร้างงวด เลือกประเภทหวย แล้วตั้งวันและเวลา ระบบใส่ค่ามาตรฐานให้ แก้ได้ก่อนยืนยัน</p></div>
           </div>
           <CreateDrawWizard
-            thai={{ drawDates: selectableDrawDates, automaticDrawDate, createdDrawDates }}
+            thai={{ automaticDrawDate, createdDrawDates }}
             laoCreated={laoCreated.flatMap((row) => row.drawDate ? [{ date: row.drawDate.toISOString().slice(0, 10), lotteryType: row.lotteryType }] : [])}
             prizeTypes={creationPrizeTypes}
           />

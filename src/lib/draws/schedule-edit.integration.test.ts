@@ -3,11 +3,11 @@ import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import { placeBill } from "@/lib/bills/service";
 import { createDraw, lockDrawManually, updateThaiDrawSchedule } from "./service";
-import { defaultOfficialDrawWindow, officialDrawName, toBangkokDateTimeLocal, upcomingOfficialDrawDates } from "./schedule";
+import { defaultOfficialDrawWindow, drawNameForDate, drawWindowDefaults, officialDrawName, toBangkokDateTimeLocal, upcomingOfficialDrawDates } from "./schedule";
 
 /**
- * งวดหวยรัฐบาล: ค่าเริ่มต้นปิดรับ 20:00 ของวันก่อนงวด และแก้วัน/เวลาได้หลังสร้างจนกว่าจะปิดรับ
- * รันทั้ง Postgres และ D1
+ * งวดหวยรัฐบาล: เปิดงวดวันไหนก็ได้ ค่าเริ่มต้นปิดรับ 20:00 ของวันก่อนงวดสำหรับงวดวันที่ 1/16
+ * และแก้วัน/เวลาได้หลังสร้างจนกว่าจะปิดรับ · รันทั้ง Postgres และ D1
  */
 
 let f: Fixtures;
@@ -15,6 +15,12 @@ let f: Fixtures;
 const targetDate = () => upcomingOfficialDrawDates(new Date(), 2)[1]!;
 const windowOf = (date: string) => {
   const window = defaultOfficialDrawWindow(date)!;
+  return { drawDate: date, opensAt: toBangkokDateTimeLocal(window.opensAt), cutoffAt: toBangkokDateTimeLocal(window.cutoffAt) };
+};
+// วันที่ที่ไม่ใช่ 1 หรือ 16 และอยู่ในอนาคตเสมอ เพราะอิงจากงวดทางการถัดไปอีกงวด
+const dailyDate = () => targetDate().replace(/-(01|16)$/, "-10");
+const dailyWindowOf = (date: string) => {
+  const window = drawWindowDefaults(date)!;
   return { drawDate: date, opensAt: toBangkokDateTimeLocal(window.opensAt), cutoffAt: toBangkokDateTimeLocal(window.cutoffAt) };
 };
 
@@ -32,10 +38,48 @@ describe("สร้างงวดหวยรัฐบาล", () => {
     expect(draw.name).toBe(officialDrawName(input.drawDate));
   });
 
-  test("ปิดรับเกิน 15:00 ของวันออกผลไม่ได้ (ผลออกบ่ายวันนั้น)", async () => {
+  // เพดาน 15:00 ของวันออกผลถูกถอดตามที่ฝ่ายธุรกิจสั่ง (DECISION_LOG T-18)
+  test("ตั้งเวลาปิดรับหลัง 15:00 ของวันออกผลได้", async () => {
     const date = targetDate();
-    await expect(createDraw(f.actors.ADMIN, { ...windowOf(date), cutoffAt: `${date}T15:01` })).rejects.toThrow(/15:00/);
-    await expect(createDraw(f.actors.ADMIN, { ...windowOf(date), cutoffAt: `${date}T15:00` })).resolves.toBeTruthy();
+    const { drawId } = await createDraw(f.actors.ADMIN, { ...windowOf(date), cutoffAt: `${date}T20:30` });
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: drawId } });
+    expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe(`${date}T20:30`);
+  });
+
+  test("สร้างงวดวันไหนก็ได้ ไม่ใช่เฉพาะวันที่ 1 และ 16", async () => {
+    const date = dailyDate();
+    const input = dailyWindowOf(date);
+    const { drawId } = await createDraw(f.actors.ADMIN, input);
+
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: drawId } });
+    expect(draw.name).toBe(drawNameForDate(date));
+    expect(draw.drawDate?.toISOString().slice(0, 10)).toBe(date);
+    expect(draw.lotteryType).toBe("THAI_GOVERNMENT");
+    expect(draw.status).toBe("OPEN");
+  });
+
+  test("งวดวันอื่นได้ค่าเริ่มต้นเปิดรับ 00:00 และปิดรับ 15:00 ของวันนั้น", async () => {
+    const date = dailyDate();
+    const input = dailyWindowOf(date);
+    expect(input.opensAt).toBe(`${date}T00:00`);
+    expect(input.cutoffAt).toBe(`${date}T15:00`);
+    await expect(createDraw(f.actors.ADMIN, input)).resolves.toBeTruthy();
+  });
+
+  test("ชื่องวดตรงกับวันที่ที่เลือก ไม่ถูกดัดไปเป็นวันที่ 1 หรือ 16", async () => {
+    const date = dailyDate();
+    const { drawId } = await createDraw(f.actors.ADMIN, dailyWindowOf(date));
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: drawId } });
+    expect(draw.name).not.toBe(officialDrawName(date));
+    expect(draw.name).toBe(drawNameForDate(date));
+  });
+
+  test("วันที่ที่ไม่มีอยู่จริงยังถูกปฏิเสธ", async () => {
+    await expect(createDraw(f.actors.ADMIN, {
+      drawDate: "2027-02-31",
+      opensAt: "2027-02-20T00:00",
+      cutoffAt: "2027-02-20T15:00",
+    })).rejects.toThrow(/วันออกผลไม่ถูกต้อง/);
   });
 });
 
@@ -87,12 +131,24 @@ describe("แก้วันและเวลาของงวดหลัง�
     expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe(input.cutoffAt);
   });
 
+  test("ย้ายงวดไปเป็นวันไหนก็ได้ ชื่องวดเปลี่ยนตามวันที่ใหม่", async () => {
+    const created = await createDraw(f.actors.ADMIN, windowOf(targetDate()));
+    const date = dailyDate();
+
+    await expect(updateThaiDrawSchedule(f.actors.ADMIN, created.drawId, dailyWindowOf(date)))
+      .resolves.toMatchObject({ changed: expect.arrayContaining(["drawDate"]) });
+
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: created.drawId } });
+    expect(draw.drawDate?.toISOString().slice(0, 10)).toBe(date);
+    expect(draw.name).toBe(drawNameForDate(date));
+  });
+
   test("ค่าที่ไม่ถูกต้องถูกปฏิเสธและงวดไม่เปลี่ยน", async () => {
     const date = targetDate();
     const base = windowOf(date);
     await expect(updateThaiDrawSchedule(f.actors.AGENT1, f.draw.id, base)).rejects.toThrow(/ไม่มีสิทธิ์/);
     await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, opensAt: base.cutoffAt })).rejects.toThrow(/หลังเวลาเปิดรับ/);
-    await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, drawDate: date.replace(/-(01|16)$/, "-10") })).rejects.toThrow(/วันที่ 1 หรือ 16/);
+    await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, drawDate: "2027-02-31" })).rejects.toThrow(/วันออกผลไม่ถูกต้อง/);
     const past = toBangkokDateTimeLocal(new Date(Date.now() - 60_000));
     const yesterday = toBangkokDateTimeLocal(new Date(Date.now() - 2 * 86_400_000));
     await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, opensAt: yesterday, cutoffAt: past })).rejects.toThrow(/หลังเวลาปัจจุบัน/);

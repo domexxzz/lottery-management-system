@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   currentMonthOfficialDrawDates,
+  drawDateFromInput,
+  drawNameForDate,
+  drawWindowDefaults,
   nextOfficialDrawDate,
   defaultOfficialDrawWindow,
   officialDrawCutoffAt,
@@ -101,5 +104,40 @@ describe("official draw schedule", () => {
 
   it("officialDrawDateKey returns the stored draw date as YYYY-MM-DD", () => {
     expect(officialDrawDateKey(new Date("2026-12-16T00:00:00.000Z"))).toBe("2026-12-16");
+  });
+});
+
+describe("งวดวันไหนก็ได้", () => {
+  it("drawNameForDate ใช้วันที่ที่เลือกตรง ๆ ไม่ดัดไปวันที่ 1 หรือ 16", () => {
+    expect(drawNameForDate("2026-12-17")).toBe("17 ธันวาคม 2569");
+    expect(drawNameForDate("2026-12-17T09:30")).toBe("17 ธันวาคม 2569");
+    // ต่างจาก officialDrawName ที่ดัดวันให้ตรงปฏิทินสลากทางการ
+    expect(officialDrawName("2026-12-17")).toBe("1 มกราคม 2570");
+  });
+
+  it("drawNameForDate ปฏิเสธวันที่ที่ไม่มีอยู่จริง", () => {
+    expect(drawNameForDate("2026-02-31")).toBeNull();
+    expect(drawNameForDate("ไม่ใช่วันที่")).toBeNull();
+  });
+
+  it("drawDateFromInput คืนเที่ยงคืน UTC ของวันที่ที่เลือก", () => {
+    expect(drawDateFromInput("2026-12-17")?.toISOString()).toBe("2026-12-17T00:00:00.000Z");
+    expect(drawDateFromInput("2026-13-01")).toBeNull();
+  });
+
+  it("ค่าเริ่มต้นของงวดวันที่ 1 และ 16 ไม่เปลี่ยนจากเดิม", () => {
+    expect(drawWindowDefaults("2026-12-16")).toEqual(defaultOfficialDrawWindow("2026-12-16"));
+    expect(drawWindowDefaults("2027-01-01")).toEqual(defaultOfficialDrawWindow("2027-01-01"));
+  });
+
+  it("งวดวันอื่นเปิดรับ 00:00 และปิดรับ 15:00 ของวันเดียวกัน ตามเวลาไทย", () => {
+    const window = drawWindowDefaults("2026-12-17");
+    // 00:00 และ 15:00 ที่กรุงเทพ = 17:00 ของวันก่อนหน้า และ 08:00 ตาม UTC
+    expect(window?.opensAt.toISOString()).toBe("2026-12-16T17:00:00.000Z");
+    expect(window?.cutoffAt.toISOString()).toBe("2026-12-17T08:00:00.000Z");
+  });
+
+  it("drawWindowDefaults ปฏิเสธวันที่ที่ไม่มีอยู่จริง", () => {
+    expect(drawWindowDefaults("2026-02-31")).toBeNull();
   });
 });
