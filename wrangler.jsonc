@@ -9,6 +9,8 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  // กัน deploy ที่ข้ามการทดสอบ ใช้ npm run cf:deploy (ทุก env สืบทอดค่านี้) ดู scripts/d1/deploy-guard.mjs
+  "build": { "command": "node scripts/d1/deploy-guard.mjs" },
   "observability": {
     "enabled": true
   },
@@ -29,7 +31,8 @@
     }
   ],
   /*
-   * D1 (Phase 5) — ยังไม่ใช่ค่าเริ่มต้น `npm run cf:deploy` ยัง deploy เวอร์ชัน Postgres (Hyperdrive) เหมือนเดิม
+   * D1 (Phase 5) — เว็บจริงใช้ env d1-production และ deploy ด้วย `npm run cf:deploy` เท่านั้น (ทดสอบก่อนเสมอ)
+   * ค่าด้านบนสุดของไฟล์ (Hyperdrive) เป็นเวอร์ชัน Postgres เดิม ไม่ใช้ deploy แล้ว
    *
    * worker ชื่อแยก (lottery789-d1) deploy env นี้แล้วไม่ทับ worker ที่ใช้งานจริง
    * binding ของ env ไม่สืบจากด้านบน env นี้จึงไม่มี HYPERDRIVE ไม่มีทางต่อ Postgres production

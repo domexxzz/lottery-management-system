@@ -394,7 +394,7 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
    → build → **ผูก query compiler (WASM) ของ sqlite ไว้ใน `.open-next/prisma-d1`** → generate client ของ Postgres กลับ
    (ไม่ผูก = worker ได้ compiler ของ Postgres กับ client ของ sqlite "unknown variant `sqlite`" เจอจริงตอนทดสอบ) ·
    env `d1` ใน `wrangler.jsonc`: worker ชื่อแยก `lottery789-d1` ไม่มี HYPERDRIVE `SQL_DIALECT=sqlite` binding `DB` → D1 ของเจ้าของ
-   (ใช้จริงเฉพาะตอน deploy หรือ `--remote`) · `npm run cf:deploy` ยัง deploy เวอร์ชัน Postgres เหมือนเดิม
+   (ใช้จริงเฉพาะตอน deploy หรือ `--remote`) · ขึ้นเว็บจริงด้วย `npm run cf:deploy` เท่านั้น (ดู T-21 ใน `docs/DECISION_LOG.md`)
 8. **ชุดเทส integration ทั้งชุดรันบน D1** `npm run test:d1` (`vitest.d1.config.mts` + `src/test/setup-d1.ts`) — เทสชุดเดียวกับ Postgres
    ไม่ใช่ชุดแยก ตัดเฉพาะ 4 ไฟล์ที่ตัวเทสเองใช้ SQL ของ Postgres โดยเจตนา (รายการและเหตุผลใน config) · เทส 1 ข้อข้ามบน D1
    พร้อมเหตุผล (จำลองแถวเก่าที่เกินเพดานด้วย DDL ของ Postgres ซึ่งเกิดบน D1 ไม่ได้)
@@ -477,7 +477,7 @@ $env:PARITY_SOURCE_URL = "<Render Postgres ?schema=public>"; $env:PARITY_TARGET_
 | Worker | `lottery789` → https://lottery789.aundev169.workers.dev |
 | Hyperdrive | `6243fd332df54545bac458f6cd513788` (ต่อ Render PostgreSQL) |
 | D1 | `b8b5fd09-c67d-4400-958c-9daefa17ab0a` (`lottery789-prod`, APAC) binding `DB` ใน env `d1` และ `d1-production` · D1 เดิม `c09be0d4-…` มีสำเนาทดลองค้างจากสาขา `codex/cloudflare-d1-migration` (schema คนละแบบ ข้อมูลถึง 28 พ.ย.) ไม่ใช้ ยังไม่ลบ |
-| deploy | ตอนนี้ `npm run cf:deploy` (Postgres ผ่าน Hyperdrive) · หลังสลับ `npm run cf:build:d1` แล้ว `npx opennextjs-cloudflare deploy --env d1-production` |
+| deploy | `npm run cf:deploy` (ทดสอบ → build D1 → deploy env `d1-production` → ตรวจเว็บ) · deploy ตรงถูก `scripts/d1/deploy-guard.mjs` ปฏิเสธ |
 | version ที่ใช้งานอยู่ | `f4c7bbf3-b29e-4017-a279-3fee92731eed` (ตรวจ 2026-11-30 · binding ASSETS + HYPERDRIVE · ไม่มี secret) |
 
 **บน Workers ต้องสร้าง Prisma client ใหม่ทุก request** — Workers ผูก socket ไว้กับ request ที่เปิดมัน

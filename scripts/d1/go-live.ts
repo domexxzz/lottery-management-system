@@ -145,9 +145,9 @@ async function main() {
     run("ย้ายข้อมูลไป D1 พร้อมตรวจทุกขั้น", "npm", ["run", "d1:cutover"],
       DRY_RUN ? { CUTOVER_TARGET: "local" } : { CUTOVER_TARGET: "remote", COPY_REMOTE_CONFIRM: d1DatabaseId() });
     if (DRY_RUN) {
-      run("(ซ้อม) bundle แอปที่ใช้ D1 ด้วย config ของ lottery789", "npx", ["wrangler", "deploy", "--env", "d1-production", "--dry-run", "--outdir", ".wrangler/go-live-dry-run"]);
+      run("(ซ้อม) bundle แอปที่ใช้ D1 ด้วย config ของ lottery789", "npx", ["wrangler", "deploy", "--env", "d1-production", "--dry-run", "--outdir", ".wrangler/go-live-dry-run"], { DEPLOY_TESTS_PASSED: "1" });
     } else {
-      run("deploy แอปที่ใช้ D1 เป็น lottery789", "npx", ["opennextjs-cloudflare", "deploy", "--env", "d1-production"]);
+      run("deploy แอปที่ใช้ D1 เป็น lottery789", "npx", ["opennextjs-cloudflare", "deploy", "--env", "d1-production"], { DEPLOY_TESTS_PASSED: "1" });
       ensureJobTokens();
       console.log(`\n▶ ตรวจ ${URL_TO_CHECK}/api/health`);
       if (!(await healthy())) throw new Error("แอปบน D1 ตอบ health ไม่ผ่าน");

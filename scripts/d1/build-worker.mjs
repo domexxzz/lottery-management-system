@@ -67,4 +67,4 @@ try {
   run("generate client ของ Postgres กลับ (dev และเทสบนเครื่อง)", "npx", ["prisma", "generate"]);
 }
 if (failed) process.exit(1);
-console.log("\n✓ build ของ D1 เสร็จ — ทดสอบด้วย npm run cf:preview:d1 · deploy ด้วย npx opennextjs-cloudflare deploy --env d1 (ต้องได้รับอนุมัติ)");
+console.log("\n✓ build ของ D1 เสร็จ — ทดสอบด้วย npm run cf:preview:d1 · ขึ้นเว็บจริงด้วย npm run cf:deploy (ทดสอบและ build ให้ใหม่เอง)");

@@ -234,3 +234,14 @@ a query is deprecated and will be removed in pg@9.0`
 **ป้องกันซ้ำ** CI รัน `npm run test:d1` ด้วย เพราะ production เป็น D1 แต่เดิมทดสอบแค่ Postgres ·
 เลิกใช้ `_count: { items }` กับบิล (นับ bill_items ทั้งตารางทุกครั้ง) ใช้ `withItemCounts` แทน ·
 ยอดรับต่อเลขต้องกรองด้วยองค์กรเสมอเพื่อให้ใช้ index · `rows-read.integration.test.ts` ล็อกงบแถวที่อ่านไว้
+
+### T-21 · ทดสอบอัตโนมัติก่อนขึ้นเว็บจริงทุกครั้ง
+
+**ที่มา** เจ้าของระบบสั่ง (17 ธ.ค. 2569) ต่อจาก T-20: CI รันเฉพาะ PR และ `main` แต่เว็บจริง deploy จากเครื่อง
+เทสที่จับปัญหาได้จึงไม่ถูกรันถ้าลืม
+
+**ที่แก้** `npm run cf:deploy` ตรวจชนิด lint unit test และ integration test บน D1 ก่อน build และ deploy
+ขั้นไหนล้มหยุดทันที · wrangler เรียก `deploy-guard.mjs` ก่อนอัปโหลด deploy ตรงโดยไม่ผ่านคำสั่งนี้ถูกปฏิเสธ ·
+`cf:deploy` เดิมส่งเวอร์ชัน Postgres ขึ้นชื่อ worker เดียวกับเว็บจริง จึงแทนที่ ไม่เก็บไว้
+
+**ข้อจำกัด** เทสรูปหลักฐาน 2 ไฟล์ต้องมี MinIO ถ้าไม่ได้เปิดจะข้ามและเตือนตอนจบ · `wrangler rollback` ไม่ผ่านด่าน ย้อนกลับได้เสมอ
