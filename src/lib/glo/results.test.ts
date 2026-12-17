@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   bangkokDate,
-  buildGloPrizeSuggestions,
   parseGloDrawResult,
 } from "./results";
+import { governmentPrizeSuggestions } from "@/lib/results/government";
 
 const payload = {
   status: true,
@@ -32,7 +32,7 @@ describe("GLO result adapter", () => {
   });
 
   it("maps the first prize and last-two result to every derivable Rulebook code", () => {
-    const suggestions = buildGloPrizeSuggestions(parseGloDrawResult(payload, "2024-03-01"));
+    const suggestions = governmentPrizeSuggestions(parseGloDrawResult(payload, "2024-03-01"));
     expect(suggestions[1]?.values).toEqual(["603"]);
     expect(suggestions[3]?.values).toEqual(["975", "900"]);
     expect(suggestions[4]?.values).toEqual(["382", "703"]);
@@ -48,7 +48,7 @@ describe("GLO result adapter", () => {
 
   it("uses both separately drawn front-three and back-three numbers", () => {
     const official = parseGloDrawResult(payload, "2024-03-01");
-    const suggestions = buildGloPrizeSuggestions(official);
+    const suggestions = governmentPrizeSuggestions(official);
     expect(suggestions[3]).toEqual({ values: ["975", "900"], source: "เลขหน้า 3 ตัวทางการทั้ง 2 เลข" });
     expect(suggestions[4]).toEqual({ values: ["382", "703"], source: "เลขท้าย 3 ตัวทางการทั้ง 2 เลข" });
   });

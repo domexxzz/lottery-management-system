@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { createContext, startTransition, useActionState, useContext, type ReactNode } from "react";
 import {
   approveResultAction,
   approveSettlementAction,
@@ -27,16 +27,74 @@ function Feedback({ state }: { state: ActionState }) {
   );
 }
 
-export function SaveAllResultsForm({ drawId, formId, editableCount }: { drawId: string; formId: string; editableCount: number }) {
-  const [state, formAction, pending] = useActionState(enterResultsBatchAction, INITIAL);
+type BulkSave = { state: ActionState; save: (formData: FormData) => void; pending: boolean };
+
+const BulkSaveContext = createContext<BulkSave | null>(null);
+
+function useBulkSave(): BulkSave {
+  const value = useContext(BulkSaveContext);
+  if (!value) throw new Error("ต้องอยู่ภายใน BulkResultProvider");
+  return value;
+}
+
+/** ให้ปุ่มบันทึกด้านบน (การ์ดกรอกเลข 6 หลัก) กับแถบบันทึกท้ายตารางใช้สถานะเดียวกัน กดซ้ำสองที่ไม่ได้ */
+export function BulkResultProvider({ children }: { children: ReactNode }) {
+  const [state, save, pending] = useActionState(enterResultsBatchAction, INITIAL);
   return (
-    <form id={formId} action={formAction} className="bulk-result-save-bar">
+    <BulkSaveContext value={{ state, save, pending }}>
+      {/* อยู่นอกการ์ดและแถบบันทึก เพราะทั้งสองหายไปเมื่อผลครบ ข้อความว่าบันทึกและคำนวณแล้วต้องยังเห็น */}
+      {state.message !== null && <p className="result-saved-notice" role="status">✓ {state.message}</p>}
+      {children}
+    </BulkSaveContext>
+  );
+}
+
+/** ปุ่มบันทึกชุดเดียวกับท้ายตาราง แต่ทวนเลขทุกรางวัลจากช่องที่จะบันทึกจริงก่อน */
+export function ConfirmSaveResultsButton({ formId, disabled }: { formId: string; disabled: boolean }) {
+  const { state, pending } = useBulkSave();
+
+  function confirmAndSave() {
+    const form = document.getElementById(formId);
+    if (!(form instanceof HTMLFormElement) || !form.reportValidity()) return;
+    const lines = new Map<string, string[]>();
+    document.querySelectorAll<HTMLInputElement>("input[data-prize-code]").forEach((input) => {
+      const name = input.dataset.prizeName ?? "";
+      lines.set(name, [...(lines.get(name) ?? []), input.value]);
+    });
+    const summary = [...lines].map(([name, values]) => `${name}: ${values.join(" · ")}`).join("\n");
+    if (window.confirm(`ยืนยันผลรางวัลนี้ใช่ไหม?\n\n${summary}\n\nกดตกลงแล้วระบบจะบันทึกและคำนวณการเงินทันที`)) form.requestSubmit();
+  }
+
+  return (
+    <>
+      <button type="button" className="result-filler-save" onClick={confirmAndSave} disabled={disabled || pending}>
+        {pending ? "กำลังบันทึกและคำนวณ..." : "✓ บันทึกผลและคำนวณ"}
+      </button>
+      {state.error !== null && <span className="error" role="alert">{state.error}</span>}
+    </>
+  );
+}
+
+export function SaveAllResultsForm({ drawId, formId, editableCount }: { drawId: string; formId: string; editableCount: number }) {
+  const { state, save, pending } = useBulkSave();
+  return (
+    <form
+      id={formId}
+      action={save}
+      className="bulk-result-save-bar"
+      onSubmit={(event) => {
+        // ส่งเองแทนการปล่อยให้ React ส่ง เพราะ React ล้างช่องกรอกหลังส่งเสมอ บันทึกไม่ผ่านแล้วเลขที่กรอกไว้จะหายหมด
+        event.preventDefault();
+        const formData = new FormData(event.currentTarget);
+        startTransition(() => save(formData));
+      }}
+    >
       <input type="hidden" name="drawId" value={drawId} />
       <div><strong>กรอกผลให้ครบแล้วบันทึกพร้อมกัน</strong><small>ระบบจะตรวจทุกแถวก่อน หากมีแถวผิดจะยังไม่บันทึกรายการใด · เมื่อผลครบทุกรางวัลจะคำนวณการเงินให้ทันที</small></div>
       <button type="submit" disabled={pending || editableCount === 0}>
         {pending ? "กำลังบันทึกและคำนวณ..." : `✓ บันทึกผลทั้งหมดและคำนวณ (${editableCount})`}
       </button>
-      <Feedback state={state} />
+      {state.error !== null && <span className="error" role="alert">{state.error}</span>}
     </form>
   );
 }

@@ -1,7 +1,7 @@
 import { getActor, orgScope, requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db";
 import { AppError, ConflictError, NotFoundError, UnauthorizedError } from "@/lib/errors";
-import { buildGloPrizeSuggestions, fetchGloDrawResult } from "@/lib/glo/results";
+import { fetchGloDrawResult } from "@/lib/glo/results";
 import { officialDrawCutoffAt } from "@/lib/draws/schedule";
 import { apiError, assertSameOrigin } from "@/lib/http";
 import { z } from "zod";
@@ -40,7 +40,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         drawName: draw.name,
         requestedDate,
         official,
-        suggestions: buildGloPrizeSuggestions(official),
         source: "สำนักงานสลากกินแบ่งรัฐบาล (GLO)",
       },
     }, { headers: { "Cache-Control": "no-store" } });

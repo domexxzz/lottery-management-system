@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError, ValidationError } from "@/lib/errors";
+import type { GovernmentResult } from "@/lib/results/government";
 
 const OFFICIAL_RESULT_URL = "https://www.glo.or.th/api/checking/getLotteryResult";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -27,18 +28,7 @@ const responseSchema = z.object({
   }),
 });
 
-export type GloDrawResult = {
-  drawDate: string;
-  firstPrize: string;
-  last2: string;
-  front3: string[];
-  back3: string[];
-};
-
-export type GloPrizeSuggestion = {
-  values: string[];
-  source: string;
-};
+export type GloDrawResult = GovernmentResult & { drawDate: string };
 
 export function bangkokDate(date: Date): string {
   const shifted = new Date(date.getTime() + 7 * 60 * 60 * 1_000);
@@ -76,36 +66,6 @@ export function parseGloDrawResult(payload: unknown, expectedDate: string): GloD
     last2,
     front3,
     back3,
-  };
-}
-
-/**
- * แปลงผลทางการเป็น Rulebook ของระบบ
- *
- * เลขบนทุกตัวอ้างอิงรางวัลที่ 1 ส่วนเลขล่างอ้างอิงเลขท้าย 2 ตัวทางการ
- * รางวัลที่ 3 และ 4 ใช้เลขทางการทั้ง 2 เลขที่ GLO จับแยกโดยตรง
- */
-export function buildGloPrizeSuggestions(result: GloDrawResult): Record<number, GloPrizeSuggestion> {
-  const first = result.firstPrize;
-  const top3 = first.slice(-3);
-  const top2 = first.slice(-2);
-  return {
-    1: { values: [top3], source: "3 หลักท้ายของรางวัลที่ 1" },
-    2: { values: [top3], source: "3 หลักท้ายของรางวัลที่ 1 (โต๊ด)" },
-    3: { values: result.front3, source: "เลขหน้า 3 ตัวทางการทั้ง 2 เลข" },
-    4: { values: result.back3, source: "เลขท้าย 3 ตัวทางการทั้ง 2 เลข" },
-    5: { values: [top2], source: "2 หลักท้ายของรางวัลที่ 1" },
-    6: { values: [result.last2], source: "เลขท้าย 2 ตัวทางการ" },
-    7: { values: [top2], source: "2 หลักท้ายของรางวัลที่ 1 (โต๊ด)" },
-    8: { values: [top3], source: "วิ่งจาก 3 หลักท้ายของรางวัลที่ 1" },
-    9: { values: [result.last2], source: "วิ่งจากเลขท้าย 2 ตัวทางการ" },
-    10: { values: [top3], source: "3 หลักท้ายของรางวัลที่ 1 (กลับ)" },
-    11: { values: [top2], source: "2 หลักท้ายของรางวัลที่ 1 (กลับ)" },
-    12: { values: [first.slice(-4)], source: "4 หลักท้ายของรางวัลที่ 1" },
-    13: { values: [first.slice(-4)], source: "4 หลักท้ายของรางวัลที่ 1 (โต๊ด)" },
-    14: { values: [first.slice(-5)], source: "5 หลักท้ายของรางวัลที่ 1" },
-    15: { values: [first], source: "รางวัลที่ 1" },
-    16: { values: [result.last2], source: "เลขท้าย 2 ตัวทางการ" },
   };
 }
 

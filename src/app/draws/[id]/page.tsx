@@ -6,6 +6,7 @@ import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { expectedResultLength } from "@/lib/results/matching";
 import { listResults } from "@/lib/results/service";
+import { requiredDrawnParts } from "@/lib/results/government";
 import { displayResultValues, resultValueCount, storedResultValues } from "@/lib/results/values";
 import { laoSetSettlementImpact, listSettlements } from "@/lib/settlement/service";
 import { NotFoundError } from "@/lib/errors";
@@ -13,12 +14,13 @@ import { officialDrawName, recentOfficialDrawDates } from "@/lib/draws/schedule"
 import {
   ApproveResultForm,
   ApproveSettlementForm,
+  BulkResultProvider,
   CalculateForm,
   ProposeCorrectionForm,
   RejectResultForm,
   SaveAllResultsForm,
 } from "./DrawForms";
-import { GloResultImporter } from "./GloResultImporter";
+import { ResultFiller } from "./ResultFiller";
 import { RestrictionManager } from "./RestrictionManager";
 import { CapOverrideManager, LaoResultForm } from "./LaoForms";
 import { ReportExportButtons } from "@/components/ReportExportButtons";
@@ -147,7 +149,8 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
   const approvedCount = approvedByPrizeType.size;
   const displayStatus = getDrawDisplayStatus(draw);
   const bulkFormId = "bulk-result-form";
-  const editableCount = prizeTypes.filter((pt) => !approvedByPrizeType.has(pt.id)).length;
+  const editablePrizeTypes = prizeTypes.filter((pt) => !approvedByPrizeType.has(pt.id));
+  const editableCount = editablePrizeTypes.length;
   const pendingCorrections = prizeTypes.filter(
     (pt) => approvedByPrizeType.has(pt.id) && latestByPrizeType.get(pt.id)?.status === "DRAFT",
   ).length;
@@ -167,18 +170,18 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
         {draw.status === "OPEN" ? (
           <p className="muted">งวดนี้ยังเปิดรับอยู่ ลงผลได้หลังปิดรับ</p>
         ) : (
-          <>
+          <BulkResultProvider>
           {pendingCorrections > 0 && (
             <p className="notice" role="status">
               มีคำขอแก้ผลรางวัลรออนุมัติ {pendingCorrections} รายการ · ผลเดิมยังมีผลบังคับจนกว่า
               Owner จะอนุมัติ และเมื่ออนุมัติแล้วงวดนี้ต้องคำนวณ Settlement ใหม่
             </p>
           )}
-          {canEnter && draw.status !== "CLOSED" && <div className="result-entry-guide"><span className="result-entry-guide-icon"><DashboardIcon name="edit" /></span><div><strong>กรอกและยืนยันผลรางวัล</strong><small>ตรวจเลขให้ถูกต้องก่อนบันทึก เมื่อกดแล้วผลจะได้รับการยืนยันทันทีโดยไม่ต้องตรวจซ้ำ</small></div><a href="#result-entry-list">กรอกผลด้านล่าง ↓</a></div>}
+          {isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && <div className="result-entry-guide"><span className="result-entry-guide-icon"><DashboardIcon name="edit" /></span><div><strong>กรอกและยืนยันผลรางวัล</strong><small>ตรวจเลขให้ถูกต้องก่อนบันทึก เมื่อกดแล้วผลจะได้รับการยืนยันทันทีโดยไม่ต้องตรวจซ้ำ</small></div><a href="#result-entry-list">กรอกผลด้านล่าง ↓</a></div>}
           {isLao && draw.resultAt && !draw.officialNumber && <p className="muted">ออกผล {RESULT_TIME.format(draw.resultAt)} น.</p>}
           {isLao && draw.officialNumber && <p className="lao-official-number"><span>ผลที่ออก</span><strong>{draw.officialNumber}</strong></p>}
           {isLao && canEnter && editableCount > 0 && approvedCount === 0 && draw.status !== "CLOSED" && <LaoResultForm drawId={draw.id} />}
-          {!isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && <GloResultImporter drawId={draw.id} dateOptions={gloDateOptions} />}
+          {!isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && <ResultFiller drawId={draw.id} formId={bulkFormId} dateOptions={gloDateOptions} parts={requiredDrawnParts(editablePrizeTypes.map((pt) => pt.code))} />}
           {settlementImpact && settlementImpact.affectedItems > 0 && (
             <div className="notice settlement-impact-notice" role="alert">
               <strong>พบ Settlement เดิมที่ต้องกระทบยอด {settlementImpact.affectedItems} จาก {settlementImpact.checkedItems} รายการ</strong>
@@ -252,8 +255,9 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                               key={valueIndex}
                               form={bulkFormId}
                               className="result-bulk-input"
-                              data-glo-prize-code={pt.code}
-                              data-glo-value-index={valueIndex}
+                              data-prize-code={pt.code}
+                              data-prize-name={pt.name}
+                              data-value-index={valueIndex}
                               name={`result:${pt.id}`}
                               inputMode="numeric"
                               pattern="[0-9]*"
@@ -303,7 +307,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
           {!isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && (
             <SaveAllResultsForm drawId={draw.id} formId={bulkFormId} editableCount={editableCount} />
           )}
-          </>
+          </BulkResultProvider>
         )}
 
         <h2>สรุปการเงิน</h2>
