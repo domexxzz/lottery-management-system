@@ -50,10 +50,9 @@ export async function createLaoDraws(actor: Actor, input: LaoDrawInput): Promise
   const cutoffAt = parseBangkokDateTimeLocal(input.cutoffAt);
   if (!opensAt) throw new ValidationError("เวลาเปิดรับไม่ถูกต้อง");
   if (!cutoffAt) throw new ValidationError("เวลาปิดรับไม่ถูกต้อง");
-  if (cutoffAt.getTime() <= opensAt.getTime()) throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
   const resultAt = parseBangkokDateTimeLocal(input.resultAt ?? `${input.drawDate}T${LAO_DEFAULT_TIMES.result}`);
   if (!resultAt) throw new ValidationError("เวลาออกผลไม่ถูกต้อง");
-  if (resultAt.getTime() < cutoffAt.getTime()) throw new ValidationError("เวลาออกผลต้องไม่ก่อนเวลาปิดรับ");
+  // เวลาเปิดรับ ปิดรับ และออกผลเป็นอิสระจากกัน ลำดับที่ผิดปกติฟอร์มเตือนแต่ไม่ขวาง (DECISION_LOG ข้อ T-19)
   const [year, month, day] = input.drawDate.split("-").map(Number);
   const drawDate = new Date(Date.UTC(year!, month! - 1, day!));
   const laoFamilyId = types.length === 2 ? randomUUID() : null;

@@ -84,12 +84,16 @@ describe("สร้างงวดหวยลาว", () => {
     expect(await prisma.draw.count({ where: { drawDate: draws[0]!.drawDate, lotteryType: "LAO" } })).toBe(2);
     // ค่าเริ่มต้นออกผล 20:30 น. ของวันงวด
     expect(draws[0]!.resultAt?.toISOString().slice(11, 16)).toBe("13:30");
-    // วันเสาร์ก็สร้างได้ (เลื่อนวัน) และแก้เวลาออกผลได้ แต่ต้องไม่ก่อนปิดรับ
+    // วันเสาร์ก็สร้างได้ (เลื่อนวัน) และแก้เวลาออกผลได้
     const weekend = await createLaoDraws(f.actors.ADMIN, { drawDate: "2026-11-21", opensAt: "2026-11-21T10:00", cutoffAt: "2026-11-21T20:00", resultAt: "2026-11-21T21:15", lotteryTypes: ["LAO"] });
     const saturday = await prisma.draw.findUniqueOrThrow({ where: { id: weekend.drawIds[0]! } });
     expect(saturday.resultAt?.toISOString()).toBe("2026-11-21T14:15:00.000Z");
-    await expect(createLaoDraws(f.actors.ADMIN, { drawDate: "2026-11-23", opensAt: "2026-11-23T10:00", cutoffAt: "2026-11-23T20:00", resultAt: "2026-11-23T19:00", lotteryTypes: ["LAO"] }))
-      .rejects.toThrow(/ไม่ก่อนเวลาปิดรับ/);
+    // เปิดรับ ปิดรับ และออกผลไม่ผูกลำดับกัน (DECISION_LOG T-19)
+    const free = await createLaoDraws(f.actors.ADMIN, { drawDate: "2026-11-23", opensAt: "2026-11-24T10:00", cutoffAt: "2026-11-23T20:00", resultAt: "2026-11-23T19:00", lotteryTypes: ["LAO"] });
+    const freeDraw = await prisma.draw.findUniqueOrThrow({ where: { id: free.drawIds[0]! } });
+    expect(freeDraw.opensAt.toISOString()).toBe("2026-11-24T03:00:00.000Z");
+    expect(freeDraw.cutoffAt.toISOString()).toBe("2026-11-23T13:00:00.000Z");
+    expect(freeDraw.resultAt?.toISOString()).toBe("2026-11-23T12:00:00.000Z");
     await expect(createLaoDraws(f.actors.AGENT1, { drawDate: nextWeekday(7), opensAt: "2030-01-01T10:00", cutoffAt: "2030-01-01T20:00", lotteryTypes: ["LAO"] }))
       .rejects.toThrow();
   });

@@ -22,6 +22,15 @@ function displayDateTime(value: string) {
   return date ? `${DATE_TIME.format(date)} น.` : "ยังไม่ได้กำหนด";
 }
 
+/** เตือนลำดับเวลาที่ผิดปกติแต่ไม่ขวางการสร้าง ค่าเป็น "YYYY-MM-DDTHH:mm" จึงเทียบเป็นข้อความได้ */
+function DrawTimeNotice({ opensAt, cutoffAt, resultAt = "" }: { opensAt: string; cutoffAt: string; resultAt?: string }) {
+  if (!cutoffAt) return null;
+  return <>
+    {opensAt !== "" && cutoffAt <= opensAt && <p className="draw-duplicate-warning" role="status"><strong>เวลาปิดรับไม่ได้อยู่หลังเวลาเปิดรับ</strong><span>สร้างได้ตามที่ตั้ง ระบบจะหยุดรับบิลเมื่อถึงเวลาปิดรับ</span></p>}
+    {resultAt !== "" && resultAt < cutoffAt && <p className="draw-duplicate-warning" role="status"><strong>เวลาปิดรับอยู่หลังเวลาออกผล</strong><span>สร้างได้ตามที่ตั้ง แต่ระบบจะยังรับบิลหลังผลออกจนถึงเวลาปิดรับ</span></p>}
+  </>;
+}
+
 export type CreationPrizeType = { id: string; name: string; digits: number; lotteryType: string };
 type RestrictionDraft = { id: string; prizeTypeId: string; number: string; kind: "REDUCED_RATE" | "CLOSED" };
 
@@ -55,22 +64,23 @@ export function CreateDrawForm({ automaticDrawDate, createdDrawDates, prizeTypes
   const [reviewEditing, setReviewEditing] = useState(false);
   const [restrictions, setRestrictions] = useState<RestrictionDraft[]>([]);
   // เข้ามาจากขั้นเลือกประเภทหวยแล้ว: เตรียมงวดถัดไปพร้อมเวลาให้ทันที ไม่ต้องกดอีกปุ่ม
-  const initialWindow = autoPrepare ? defaultWindow(automaticDrawDate) : { opensAt: "", cutoffAt: "" };
   const [drawDate, setDrawDate] = useState(autoPrepare ? automaticDrawDate : "");
-  const [opensAt, setOpensAt] = useState(initialWindow.opensAt);
-  const [cutoffAt, setCutoffAt] = useState(initialWindow.cutoffAt);
-  const [prepared, setPrepared] = useState(Boolean(autoPrepare && automaticDrawDate && initialWindow.opensAt && initialWindow.cutoffAt));
+  // null = ใช้ค่าเริ่มต้นตามวันออกผล · ตั้งเองแล้วเปลี่ยนวันออกผลกี่ครั้งก็ไม่ถูกเขียนทับ
+  const [customOpensAt, setOpensAt] = useState<string | null>(null);
+  const [customCutoffAt, setCutoffAt] = useState<string | null>(null);
+  const defaults = defaultWindow(drawDate);
+  const opensAt = customOpensAt ?? defaults.opensAt;
+  const cutoffAt = customCutoffAt ?? defaults.cutoffAt;
+  const [prepared, setPrepared] = useState(autoPrepare && automaticDrawDate !== "");
   const drawName = drawNameForDate(drawDate);
   const createdDrawDateSet = new Set(createdDrawDates);
   const isDuplicate = createdDrawDateSet.has(drawDate);
 
   function applyAutomaticSchedule() {
-    const automaticDate = automaticDrawDate;
-    const window = defaultWindow(automaticDate);
-    setDrawDate(automaticDate);
-    setOpensAt(window.opensAt);
-    setCutoffAt(window.cutoffAt);
-    setPrepared(Boolean(automaticDate && window.opensAt && window.cutoffAt));
+    setDrawDate(automaticDrawDate);
+    setOpensAt(null);
+    setCutoffAt(null);
+    setPrepared(automaticDrawDate !== "");
   }
 
   return (
@@ -98,24 +108,19 @@ export function CreateDrawForm({ automaticDrawDate, createdDrawDates, prizeTypes
       {!prepared && <div className="draw-create-empty" aria-live="polite"><strong>ยังไม่ได้เตรียมข้อมูลงวด</strong><span>กด “สร้างอัตโนมัติ” เพื่อให้ระบบคำนวณงวดและเวลา แล้วตรวจสอบก่อนยืนยัน</span></div>}
 
       {prepared && <section className="draw-schedule-preview" aria-label="ข้อมูลก่อนสร้างงวด" aria-live="polite">
-        <div><span>งวดที่จะสร้าง</span><strong>{drawName ?? "ยังไม่มีงวดที่เปิดได้"}</strong><small>เลือกอัตโนมัติตามวันที่ปัจจุบัน</small></div>
-        <div><span>วันเวลาเปิดรับ</span><strong>{displayDateTime(opensAt)}</strong><small>ก่อนวันงวด 5 วัน</small></div>
-        <div><span>วันเวลาปิดรับ</span><strong>{displayDateTime(cutoffAt)}</strong><small>ก่อนวันงวด 1 วัน เวลา 20:00 น.</small></div>
+        <div><span>งวดที่จะสร้าง</span><strong>{drawName ?? "ยังไม่มีงวดที่เปิดได้"}</strong><small>{drawDate === automaticDrawDate ? "เลือกอัตโนมัติตามวันที่ปัจจุบัน" : "เลือกเอง"}</small></div>
+        <div><span>วันเวลาเปิดรับ</span><strong>{displayDateTime(opensAt)}</strong><small>{customOpensAt === null ? "ค่าเริ่มต้น แก้ได้" : "ตั้งเอง"}</small></div>
+        <div><span>วันเวลาปิดรับ</span><strong>{displayDateTime(cutoffAt)}</strong><small>{customCutoffAt === null ? "ค่าเริ่มต้น แก้ได้" : "ตั้งเอง"}</small></div>
       </section>}
 
       {prepared && <section className="draw-manual-settings" aria-label="แก้ไขงวดและวันเวลา">
         <p className="draw-edit-hint"><strong>แก้ไขข้อมูลก่อนยืนยัน</strong><span>สามารถเปลี่ยนงวด วันเวลาเปิดรับ และวันเวลาปิดรับได้ · สร้างแล้วยังแก้ได้อีกที่ปุ่ม “แก้ไขวันและเวลา” ในตารางงวด</span></p>
-        <label htmlFor="drawDate">เลือกงวดที่จะเปิด (วันออกผล)<DatePicker id="drawDate" value={drawDate} onChange={(value) => {
-          const window = defaultWindow(value);
-          setDrawDate(value);
-          setOpensAt(window.opensAt);
-          setCutoffAt(window.cutoffAt);
-          setPrepared(Boolean(value && window.opensAt && window.cutoffAt));
-        }} required /></label>
-        <small className="draw-edit-hint">เลือกวันไหนก็ได้ ไม่จำกัดเฉพาะวันที่ 1 และ 16 · วันที่ 1 และ 16 ระบบตั้งเวลาให้แบบเดิม วันอื่นตั้งให้เปิดรับ 00:00 น. และปิดรับ 15:00 น. ของวันนั้น แก้ได้ทุกช่อง</small>
+        <label htmlFor="drawDate">เลือกงวดที่จะเปิด (วันออกผล)<DatePicker id="drawDate" value={drawDate} onChange={setDrawDate} required /></label>
+        <small className="draw-edit-hint">วันออกผล วันเวลาเปิดรับ และวันเวลาปิดรับ ตั้งเป็นวันไหนเวลาไหนก็ได้ ไม่ผูกกัน · ระบบใส่เวลาเริ่มต้นให้ ช่องที่ตั้งเองแล้วจะไม่เปลี่ยนตามวันออกผล</small>
         <label htmlFor="opensAt">วันเวลาเปิดรับ<DateTimePicker id="opensAt" value={opensAt} onChange={setOpensAt} required /></label>
         <label htmlFor="cutoffAt">วันเวลาปิดรับ<DateTimePicker id="cutoffAt" value={cutoffAt} onChange={setCutoffAt} required /></label>
       </section>}
+      {prepared && <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} />}
 
       {prepared && isDuplicate && <p className="draw-duplicate-warning" role="status"><strong>กำลังสร้างงวดซ้ำ</strong><span>งวด {drawName} เคยถูกสร้างแล้ว ระบบจะเก็บรายการใหม่นี้เป็นคนละงวด</span></p>}
 
@@ -139,12 +144,10 @@ export function CreateDrawForm({ automaticDrawDate, createdDrawDates, prizeTypes
             <div><dt>เลขอั้น</dt><dd className={restrictions.some((row) => row.kind === "REDUCED_RATE") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "REDUCED_RATE").length || "ยังไม่ได้ตั้ง"}</dd></div>
             <div><dt>เลขเต็ม</dt><dd className={restrictions.some((row) => row.kind === "CLOSED") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "CLOSED").length || "ยังไม่ได้ตั้ง"}</dd></div>
           </dl>
+          <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} />
           <RestrictionDraftEditor rows={restrictions} setRows={setRestrictions} prizeTypes={prizeTypes} />
           {reviewEditing && <section className="draw-create-review-edit" aria-label="แก้ไขข้อมูลงวดก่อนสร้าง">
-            <label htmlFor="reviewThaiDrawDate">งวด (วันออกผล)<DatePicker id="reviewThaiDrawDate" value={drawDate} onChange={(value) => {
-              const window = defaultWindow(value);
-              setDrawDate(value); setOpensAt(window.opensAt); setCutoffAt(window.cutoffAt);
-            }} required /></label>
+            <label htmlFor="reviewThaiDrawDate">งวด (วันออกผล)<DatePicker id="reviewThaiDrawDate" value={drawDate} onChange={setDrawDate} required /></label>
             <label htmlFor="reviewThaiOpensAt">วันเวลาเปิดรับ<DateTimePicker id="reviewThaiOpensAt" value={opensAt} onChange={setOpensAt} required /></label>
             <label htmlFor="reviewThaiCutoffAt">วันเวลาปิดรับ<DateTimePicker id="reviewThaiCutoffAt" value={cutoffAt} onChange={setCutoffAt} required /></label>
           </section>}
@@ -230,7 +233,7 @@ export function EditDrawScheduleForm({
       }} required /></label>
       <label htmlFor={`edit-opens-${drawId}`}>วันเวลาเปิดรับ<DateTimePicker id={`edit-opens-${drawId}`} value={opensAt} onChange={setOpensAt} required /></label>
       <label htmlFor={`edit-cutoff-${drawId}`}>วันเวลาปิดรับ<DateTimePicker id={`edit-cutoff-${drawId}`} value={cutoffAt} onChange={setCutoffAt} required /></label>
-      <small>เลือกวันออกผลได้ทุกวัน · แก้เวลาเปิด–ปิดได้อิสระจนกว่าจะปิดรับ · เวลาปิดต้องอยู่หลังเวลาเปิดและยังไม่ผ่านไปแล้ว · บิลที่ยืนยันแล้วไม่เปลี่ยน</small>
+      <small>เลือกวันออกผลได้ทุกวัน · แก้เวลาเปิด–ปิดได้อิสระจนกว่าจะปิดรับ · เวลาปิดต้องยังไม่ผ่านไปแล้ว · บิลที่ยืนยันแล้วไม่เปลี่ยน</small>
       {state.error !== null && <p className="error" role="alert">{state.error}</p>}
       {state.message !== null && <p role="status">{state.message}</p>}
       <button type="submit" disabled={pending || unchanged || !drawDate || !opensAt || !cutoffAt}>{pending ? "กำลังบันทึก..." : "บันทึกวันและเวลา"}</button>
@@ -319,21 +322,19 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
   const [restrictions, setRestrictions] = useState<RestrictionDraft[]>([]);
   const companion: LaoType = lotteryType === "LAO" ? "LAO_SET" : "LAO";
   const [drawDate, setDrawDate] = useState(() => nextLaoDrawDate(new Date()));
-  const [opensAt, setOpensAt] = useState(`${drawDate}T${LAO_DEFAULT_TIMES.opens}`);
-  const [cutoffAt, setCutoffAt] = useState(`${drawDate}T${LAO_DEFAULT_TIMES.cutoff}`);
-  const [resultAt, setResultAt] = useState(`${drawDate}T${LAO_DEFAULT_TIMES.result}`);
+  // null = ใช้เวลามาตรฐานของวันออกผล · ตั้งเองแล้วเปลี่ยนวันออกผลก็ไม่ถูกเขียนทับ
+  const [customOpensAt, setOpensAt] = useState<string | null>(null);
+  const [customCutoffAt, setCutoffAt] = useState<string | null>(null);
+  const [customResultAt, setResultAt] = useState<string | null>(null);
+  const defaultAt = (time: string) => drawDate ? `${drawDate}T${time}` : "";
+  const opensAt = customOpensAt ?? defaultAt(LAO_DEFAULT_TIMES.opens);
+  const cutoffAt = customCutoffAt ?? defaultAt(LAO_DEFAULT_TIMES.cutoff);
+  const resultAt = customResultAt ?? defaultAt(LAO_DEFAULT_TIMES.result);
   const [withCompanion, setWithCompanion] = useState(false);
   const existing = new Set(createdDates.filter((row) => row.date === drawDate).map((row) => row.lotteryType));
   const mainExists = existing.has(lotteryType);
   const companionExists = existing.has(companion);
   const weekend = drawDate !== "" && !isLaoDrawDay(drawDate);
-
-  function changeDate(value: string) {
-    setDrawDate(value);
-    setOpensAt(`${value}T${LAO_DEFAULT_TIMES.opens}`);
-    setCutoffAt(`${value}T${LAO_DEFAULT_TIMES.cutoff}`);
-    setResultAt(`${value}T${LAO_DEFAULT_TIMES.result}`);
-  }
 
   function changeCompanion(enabled: boolean) {
     setWithCompanion(enabled);
@@ -365,13 +366,14 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
 
       <section className="draw-manual-settings lao-draw-settings" aria-label={`ตั้งค่างวด${LAO_LABEL[lotteryType]}`}>
         <label htmlFor="laoDrawDate">วันออกผล
-          <DatePicker id="laoDrawDate" value={drawDate} onChange={changeDate} required />
+          <DatePicker id="laoDrawDate" value={drawDate} onChange={setDrawDate} required />
         </label>
         <label htmlFor="laoResultAt">เวลาออกผล<DateTimePicker id="laoResultAt" value={resultAt} onChange={setResultAt} required /></label>
         <label htmlFor="laoOpensAt">วันเวลาเปิดรับ<DateTimePicker id="laoOpensAt" value={opensAt} onChange={setOpensAt} required /></label>
         <label htmlFor="laoCutoffAt">วันเวลาปิดรับ<DateTimePicker id="laoCutoffAt" value={cutoffAt} onChange={setCutoffAt} required /></label>
       </section>
-      <p className="draw-form-note">ค่าเริ่มต้น: ออกผลจันทร์–ศุกร์ 20:30 น. เปิดรับ 10:00 รับถึง 20:30 แก้ได้ทุกช่อง</p>
+      <p className="draw-form-note">ค่าเริ่มต้น: ออกผลจันทร์–ศุกร์ 20:30 น. เปิดรับ 10:00 รับถึง 20:30 แก้ได้ทุกช่อง ไม่ผูกกัน</p>
+      <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} resultAt={resultAt} />
       {weekend && <p className="draw-duplicate-warning" role="status"><strong>วันที่เลือกเป็นวันเสาร์หรืออาทิตย์</strong><span>ปกติหวยลาวไม่ออกวันนี้ ตรวจให้แน่ใจก่อนสร้าง</span></p>}
       {(mainExists || (withCompanion && companionExists)) && <p className="draw-duplicate-warning" role="status"><strong>กำลังสร้างงวดซ้ำ</strong><span>งวด{[mainExists ? LAO_LABEL[lotteryType] : null, withCompanion && companionExists ? LAO_LABEL[companion] : null].filter(Boolean).join(" และ ")}ของวันนี้มีอยู่แล้ว ระบบจะเก็บงวดใหม่เป็นคนละงวด</span></p>}
 
@@ -385,7 +387,7 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
       {state.message !== null && <p role="status">{state.message}</p>}
       <div className="draw-create-submit">
         <small>กดตรวจสอบเพื่อดูสรุปทั้งหมดและแก้ไขก่อนสร้างจริง</small>
-        <button type="submit" disabled={pending || !drawDate}>
+        <button type="submit" disabled={pending || !drawDate || !opensAt || !cutoffAt || !resultAt}>
           {pending ? "กำลังสร้าง..." : "ตรวจสอบก่อนสร้าง"}
         </button>
       </div>
@@ -402,9 +404,10 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
             <div><dt>เลขอั้น</dt><dd className={restrictions.some((row) => row.kind === "REDUCED_RATE") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "REDUCED_RATE").length || "ยังไม่ได้ตั้ง"}</dd></div>
             <div><dt>เลขเต็ม</dt><dd className={restrictions.some((row) => row.kind === "CLOSED") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "CLOSED").length || "ยังไม่ได้ตั้ง"}</dd></div>
           </dl>
+          <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} resultAt={resultAt} />
           <RestrictionDraftEditor rows={restrictions} setRows={setRestrictions} prizeTypes={prizeTypes.filter((item) => item.lotteryType === lotteryType || (withCompanion && item.lotteryType === companion))} />
           {reviewEditing && <section className="draw-create-review-edit is-lao" aria-label="แก้ไขข้อมูลงวดก่อนสร้าง">
-            <label htmlFor="reviewLaoDrawDate">วันออกผล<DatePicker id="reviewLaoDrawDate" value={drawDate} onChange={changeDate} required /></label>
+            <label htmlFor="reviewLaoDrawDate">วันออกผล<DatePicker id="reviewLaoDrawDate" value={drawDate} onChange={setDrawDate} required /></label>
             <label htmlFor="reviewLaoResultAt">เวลาออกผล<DateTimePicker id="reviewLaoResultAt" value={resultAt} onChange={setResultAt} required /></label>
             <label htmlFor="reviewLaoOpensAt">วันเวลาเปิดรับ<DateTimePicker id="reviewLaoOpensAt" value={opensAt} onChange={setOpensAt} required /></label>
             <label htmlFor="reviewLaoCutoffAt">วันเวลาปิดรับ<DateTimePicker id="reviewLaoCutoffAt" value={cutoffAt} onChange={setCutoffAt} required /></label>
@@ -444,7 +447,7 @@ export function CreateDrawWizard({ thai, laoCreated, prizeTypes }: {
 
   if (step === "type") {
     const options: { value: WizardType; title: string; detail: string }[] = [
-      { value: "THAI_GOVERNMENT", title: "หวยรัฐบาล", detail: "งวดวันที่ 1 และ 16 ระบบเลือกงวดถัดไปและเวลาให้" },
+      { value: "THAI_GOVERNMENT", title: "หวยรัฐบาล", detail: "เลือกวันออกผลได้ทุกวัน ระบบเสนองวดถัดไปและเวลาให้" },
       { value: "LAO", title: "หวยลาว", detail: "ออกผลจันทร์–ศุกร์ 20:30 น. แทงได้ทุกเลข" },
       { value: "LAO_SET", title: "หวยลาวชุด", detail: "เลขชุด 4 หลัก ลุ้น 8 รางวัล จ่ายรางวัลสูงสุดหนึ่งรางวัล" },
     ];

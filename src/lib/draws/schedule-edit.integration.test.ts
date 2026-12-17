@@ -74,6 +74,26 @@ describe("สร้างงวดหวยรัฐบาล", () => {
     expect(draw.name).toBe(drawNameForDate(date));
   });
 
+  // เวลาเปิด/ปิดรับไม่ผูกกันและไม่ผูกกับวันออกผล (DECISION_LOG T-19)
+  test.each([
+    ["ปิดรับก่อนเปิดรับ", "T18:00", "T09:00"],
+    ["เปิดและปิดรับเวลาเดียวกัน", "T12:00", "T12:00"],
+  ])("%s สร้างได้และเก็บตรงตามที่ตั้ง", async (_label, opens, cutoff) => {
+    const date = dailyDate();
+    const { drawId } = await createDraw(f.actors.ADMIN, { drawDate: date, opensAt: `${date}${opens}`, cutoffAt: `${date}${cutoff}` });
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: drawId } });
+    expect(toBangkokDateTimeLocal(draw.opensAt)).toBe(`${date}${opens}`);
+    expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe(`${date}${cutoff}`);
+  });
+
+  test("เปิดและปิดรับคนละวันกับวันออกผล รวมถึงหลังวันออกผล สร้างได้", async () => {
+    const { drawId } = await createDraw(f.actors.ADMIN, { drawDate: "2030-03-10", opensAt: "2030-03-12T07:15", cutoffAt: "2030-04-02T23:55" });
+    const draw = await prisma.draw.findUniqueOrThrow({ where: { id: drawId } });
+    expect(draw.drawDate?.toISOString().slice(0, 10)).toBe("2030-03-10");
+    expect(toBangkokDateTimeLocal(draw.opensAt)).toBe("2030-03-12T07:15");
+    expect(toBangkokDateTimeLocal(draw.cutoffAt)).toBe("2030-04-02T23:55");
+  });
+
   test("วันที่ที่ไม่มีอยู่จริงยังถูกปฏิเสธ", async () => {
     await expect(createDraw(f.actors.ADMIN, {
       drawDate: "2027-02-31",
@@ -147,7 +167,6 @@ describe("แก้วันและเวลาของงวดหลัง�
     const date = targetDate();
     const base = windowOf(date);
     await expect(updateThaiDrawSchedule(f.actors.AGENT1, f.draw.id, base)).rejects.toThrow(/ไม่มีสิทธิ์/);
-    await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, opensAt: base.cutoffAt })).rejects.toThrow(/หลังเวลาเปิดรับ/);
     await expect(updateThaiDrawSchedule(f.actors.ADMIN, f.draw.id, { ...base, drawDate: "2027-02-31" })).rejects.toThrow(/วันออกผลไม่ถูกต้อง/);
     const past = toBangkokDateTimeLocal(new Date(Date.now() - 60_000));
     const yesterday = toBangkokDateTimeLocal(new Date(Date.now() - 2 * 86_400_000));
