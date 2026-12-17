@@ -1,6 +1,7 @@
 import { PrismaD1 } from "@prisma/adapter-d1";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
+import { createD1Adapter } from "@/lib/d1/prisma-adapter";
 import { SQL_DIALECT } from "@/lib/sql-dialect";
 import { isReadOnlyMaintenance, MaintenanceError, PRISMA_CLIENT_WRITE_METHODS, PRISMA_WRITE_METHODS } from "@/lib/maintenance";
 
@@ -144,7 +145,7 @@ function currentD1Client(): PrismaClient {
   if (cached) return cached;
   const ClientClass = loadD1ClientClass();
   const client = new ClientClass({
-    adapter: new PrismaD1(binding as never),
+    adapter: createD1Adapter(binding),
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
   if (providerOf(client) !== "sqlite") throw new Error(`client ของ D1 ต้องเป็น sqlite ได้ ${providerOf(client)}`);

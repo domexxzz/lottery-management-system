@@ -195,7 +195,8 @@ describe("ช่วงวันที่ของงวด (เลิกใช�
     const top = f.prizeTypes.threeTop.id;
     const drawDate = new Date("2026-11-16T00:00:00.000Z");
     const { id: _id, createdAt: _c, updatedAt: _u, ...template } = await prisma.draw.update({ where: { id: f.draw.id }, data: { drawDate } });
-    await prisma.draw.createMany({ data: Array.from({ length: 100 }, (_, index) => ({ ...template, name: `งวดเพิ่ม ${index}` })) });
+    const extraDraws = Array.from({ length: 100 }, (_, index) => ({ ...template, name: `งวดเพิ่ม ${index}` }));
+    for (let start = 0; start < extraDraws.length; start += 5) await prisma.draw.createMany({ data: extraDraws.slice(start, start + 5) });
     const last = await prisma.draw.findFirstOrThrow({ where: { name: "งวดเพิ่ม 99" } });
     await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ก", items: [bet(top, "123", "100")] });
     await placeBill(f.actors.AGENT2, { drawId: last.id, title: "ข", items: [bet(top, "456", "7")] });

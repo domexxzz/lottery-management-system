@@ -265,7 +265,8 @@ describe("ลบหลักฐานทีละมาก", () => {
       checksum: `bulk-${index}`,
       uploadedById: f.users.agentUser1.id,
     }));
-    await prisma.billAttachment.createMany({ data: rows });
+    // D1 รับ 100 พารามิเตอร์ต่อคำสั่ง ใส่ทีละ 5 แถว
+    for (let start = 0; start < rows.length; start += 5) await prisma.billAttachment.createMany({ data: rows.slice(start, start + 5) });
     const deletedKeys: string[] = [];
     const storage = { delete: async (key: string) => { deletedKeys.push(key); } } as unknown as PrivateObjectStorage;
 
