@@ -19,7 +19,7 @@ import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { getStorageProvider } from "@/lib/storage/provider";
 import type { PrivateObjectStorage } from "@/lib/storage/types";
-import { nextOfficialDrawDate, officialDrawCutoffAt, officialDrawName, parseBangkokDateTimeLocal } from "./schedule";
+import { drawDateFromInput, drawNameForDate, parseBangkokDateTimeLocal } from "./schedule";
 
 export type DrawInput = {
   drawDate: string;
@@ -60,44 +60,26 @@ export async function listDraws(
 /**
  * ตรวจวันและเวลาของงวดหวยรัฐบาล ใช้ทั้งตอนสร้างและตอนแก้
  *
- * งวดต้องเป็นวันที่ 1 หรือ 16 · ปิดรับหลังเปิดรับ · ปิดรับไม่เกิน 15:00 น. ของวันออกผล
- * (ผลออกบ่ายวันนั้น ถ้าปิดรับช้ากว่านี้จะรับบิลหลังรู้ผลได้)
+ * เปิดงวดวันไหนก็ได้ ไม่ใช่เฉพาะวันที่ 1 และ 16 — หน้างานต้องเปิดงวดเพิ่มระหว่างเดือน
+ * และตั้งเวลาปิดรับเองได้ เพราะเวลาที่คีย์บิลไม่ทันคือปัญหาจริงที่เจอทุกงวด
+ *
+ * เหลือกฎเดียวที่บังคับ: เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ
+ *
+ * ⚠️ ไม่มีเพดาน 15:00 น. ของวันออกผลอีกแล้ว สำหรับงวดวันที่ 1 และ 16
+ *    ที่มีผลสลากทางการออกบ่ายวันนั้น การตั้งปิดรับหลังเวลาผลออกแปลว่า
+ *    ระบบจะรับบิลหลังรู้ผลแล้วได้ ผู้ตั้งเวลาต้องรับผิดชอบจุดนี้เอง
+ *    (ด่านเดิมถูกถอดตามที่ฝ่ายธุรกิจสั่ง — ดู DECISION_LOG ข้อ T-18)
  */
 function validateThaiDrawWindow(input: DrawInput): { name: string; drawDate: Date; opensAt: Date; cutoffAt: Date } {
-  const officialCutoff = officialDrawCutoffAt(input.drawDate);
-  const name = officialCutoff ? officialDrawName(input.drawDate) : null;
-  const drawDate = officialCutoff ? nextOfficialDrawDate(input.drawDate) : null;
-  if (!officialCutoff || !name || !drawDate) throw new ValidationError("เลือกงวดได้เฉพาะวันที่ 1 หรือ 16 เท่านั้น");
+  const name = drawNameForDate(input.drawDate);
+  const drawDate = drawDateFromInput(input.drawDate);
+  if (!name || !drawDate) throw new ValidationError("วันออกผลไม่ถูกต้อง");
 
   const opensAt = parseBangkokDateTimeLocal(input.opensAt);
   const cutoffAt = parseBangkokDateTimeLocal(input.cutoffAt);
   if (!opensAt) throw new ValidationError("เวลาเปิดรับไม่ถูกต้อง");
   if (!cutoffAt) throw new ValidationError("เวลาปิดรับไม่ถูกต้อง");
 
-  if (cutoffAt.getTime() <= opensAt.getTime()) {
-    throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
-  }
-  if (cutoffAt.getTime() > officialCutoff.getTime()) {
-    throw new ValidationError("เวลาปิดรับต้องไม่เกิน 15:00 น. ของวันออกผล");
-  }
-  return { name, drawDate, opensAt, cutoffAt };
-}
-
-/**
- * หลังสร้างงวดแล้ว ผู้ดูแลแก้เวลาเปิด/ปิดได้อิสระ ไม่บังคับเพดาน 15:00 ของวันออกผล
- * แต่วันงวดยังต้องเป็นวันที่ 1/16 และเวลาปิดต้องอยู่หลังเวลาเปิดเสมอ
- */
-function validateThaiDrawEditWindow(input: DrawInput): { name: string; drawDate: Date; opensAt: Date; cutoffAt: Date } {
-  const name = officialDrawName(input.drawDate);
-  const drawDate = nextOfficialDrawDate(input.drawDate);
-  if (!name || !drawDate || !officialDrawCutoffAt(input.drawDate)) {
-    throw new ValidationError("เลือกงวดได้เฉพาะวันที่ 1 หรือ 16 เท่านั้น");
-  }
-
-  const opensAt = parseBangkokDateTimeLocal(input.opensAt);
-  const cutoffAt = parseBangkokDateTimeLocal(input.cutoffAt);
-  if (!opensAt) throw new ValidationError("เวลาเปิดรับไม่ถูกต้อง");
-  if (!cutoffAt) throw new ValidationError("เวลาปิดรับไม่ถูกต้อง");
   if (cutoffAt.getTime() <= opensAt.getTime()) {
     throw new ValidationError("เวลาปิดรับต้องอยู่หลังเวลาเปิดรับ");
   }
@@ -155,7 +137,9 @@ export type UpdateDrawScheduleOutcome = { drawId: string; drawName: string; chan
  */
 export async function updateThaiDrawSchedule(actor: Actor, drawId: string, input: DrawInput): Promise<UpdateDrawScheduleOutcome> {
   requirePermission(actor, "draw.manage");
-  const next = validateThaiDrawEditWindow(input);
+  // แก้หลังสร้างใช้กฎเดียวกับตอนสร้าง ส่วนเงื่อนไขเฉพาะของการแก้ (ต้องยังเปิดรับ
+  // ยังไม่มีผลรางวัล และเวลาปิดต้องยังไม่ผ่าน) ตรวจต่อจากนี้
+  const next = validateThaiDrawWindow(input);
   if (next.cutoffAt.getTime() <= Date.now()) {
     throw new ValidationError("เวลาปิดรับใหม่ต้องอยู่หลังเวลาปัจจุบัน ถ้าต้องการปิดรับทันทีให้ใช้ปุ่มปิดงวดตอนนี้");
   }
