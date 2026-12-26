@@ -31,6 +31,16 @@ export function billSequencePeriod(drawId: string): string {
   return `draw:${drawId}`;
 }
 
+/**
+ * คีย์ของประเภทหวยที่เพิ่มเข้าบิลภายหลัง
+ *
+ * ส่วนที่เพิ่มต้องใช้เลขบิลเดิมที่ลูกค้าถืออยู่ แม้งวดนั้นมีบิลเลขเดียวกันของ Agent นี้แล้ว จึงไม่ใช้คีย์รายงวด
+ * ซึ่งบังคับเลขไม่ซ้ำ ตัวนับของงวดยังดู MAX(drawSequence) ของงวด บิลใหม่จึงไม่ได้เลขซ้ำกับส่วนนี้
+ */
+export function addedPartSequencePeriod(billId: string): string {
+  return `slip:${billId}`;
+}
+
 /** รหัสภายใน ห้ามนำไปแสดงใน UI */
 export function buildInternalBillNumber(input: {
   agentCode: string;

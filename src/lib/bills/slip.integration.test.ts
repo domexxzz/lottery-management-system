@@ -9,7 +9,7 @@ import { LAO_PRIZE_TYPES } from "@/lib/lao/rules";
 import { createLaoDraws } from "@/lib/lao/service";
 import { loadManagementDashboard } from "@/lib/dashboard/management";
 import { getSlipBills, recentSlips } from "./slips";
-import { exportBetBills, listBetBills, placeBill, placeSlip } from "./service";
+import { addItemsToSlip, exportBetBills, getBill, listBetBills, placeBill, placeSlip, slipVersion, softDeleteBillBeforeCutoff } from "./service";
 import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
 
 /**
@@ -271,5 +271,164 @@ describe("หน้าที่แสดงบิลนับบิลหลา�
       expect(slip.parts.map((part) => [part.draw.lotteryType, part.items.length])).toEqual([["THAI_GOVERNMENT", 2], ["LAO", 1], ["LAO_SET", 1]]);
       await expect(getSlipBills(f.actors.AGENT2, billId)).rejects.toThrow("ไม่พบบิล");
     }
+  });
+});
+
+describe("เพิ่มรายการเข้าบิลเดิมได้ทุกประเภทหวย", () => {
+  const partsOf = async (billId: string) => (await getSlipBills(f.actors.OWNER, billId)).parts;
+  const usage = (drawId: string) => prisma.numberUsage.findMany({ where: { drawId } });
+
+  test("บิลหวยลาว เพิ่มไทยและลาวชุด: รวมเป็นใบเดียวเลขบิลเดิม แม้งวดไทยมีบิลเลขเดียวกันอยู่แล้ว", async () => {
+    const thaiOnly = await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "คนอื่น", items: [bet(f.prizeTypes.threeTop.id, "011", "10")] });
+    const { billId, drawSequence } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    expect(drawSequence).toBe(thaiOnly.drawSequence);
+
+    await addItemsToSlip(f.actors.AGENT1, billId, {
+      title: "มิ้ว",
+      parts: [
+        { drawId: lao, items: [bet(pt[101]!, "123", "10"), bet(pt[101]!, "456", "20")] },
+        { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "15")] },
+        { drawId: laoSet, items: [{ ...bet(pt[201]!, "1234", "30"), quantity: 2 }] },
+      ],
+    });
+
+    const parts = await partsOf(billId);
+    expect(parts.map((part) => [part.draw.lotteryType, part.items.length, part.totalStake, part.status, part.drawSequence, part.title])).toEqual([
+      ["THAI_GOVERNMENT", 1, 1_500n, "CONFIRMED", drawSequence, "มิ้ว"],
+      ["LAO", 2, 3_000n, "CONFIRMED", drawSequence, "มิ้ว"],
+      ["LAO_SET", 1, 6_000n, "CONFIRMED", drawSequence, "มิ้ว"],
+    ]);
+    expect(parts.filter((part) => part.id !== billId).every((part) => part.slipId === billId)).toBe(true);
+    // อัตราจ่ายและยอดต่อเลขถูกบันทึกเหมือนบิลปกติ
+    expect(parts[0]!.items[0]!.payoutRateSnapshot).toBeGreaterThan(0n);
+    expect((await usage(laoSet)).map((row) => row.usedStake)).toEqual([6_000n]);
+
+    const listed = await listBetBills(f.actors.AGENT1, { tab: "ALL" });
+    expect(listed.bills).toHaveLength(2);
+    expect(listed.bills.find((bill) => bill.id === billId)?.parts).toHaveLength(3);
+    // บิลใหม่ของงวดไทยได้เลขถัดไป ไม่ซ้ำ
+    const next = await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ถัดไป", items: [bet(f.prizeTypes.threeTop.id, "012", "10")] });
+    expect(next.drawSequence).toBe(drawSequence + 1);
+  });
+
+  test("เลขบิลสูงกว่าตัวนับของงวดที่เพิ่ม: บิลใหม่ของงวดนั้นต่อจากเลขของบิลนี้", async () => {
+    for (const number of ["001", "002"]) await placeBill(f.actors.AGENT1, { drawId: lao, title: "ก่อนหน้า", items: [bet(pt[101]!, number, "10")] });
+    const { billId } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    await addItemsToSlip(f.actors.AGENT1, billId, {
+      title: "มิ้ว",
+      parts: [{ drawId: lao, items: [bet(pt[101]!, "123", "10")] }, { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "10")] }],
+    });
+    const next = await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ถัดไป", items: [bet(f.prizeTypes.threeTop.id, "012", "10")] });
+    expect(next.drawSequence).toBe(4);
+  });
+
+  test("ส่งซ้ำและส่งพร้อมกันได้ผลครั้งเดียว ยอดต่อเลขไม่ซ้ำ", async () => {
+    const { billId } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    const request = {
+      title: "มิ้ว",
+      version: slipVersion(await partsOf(billId)),
+      parts: [
+        { drawId: lao, items: [bet(pt[101]!, "123", "10"), bet(pt[101]!, "456", "20")] },
+        { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "15")] },
+      ],
+    };
+    await Promise.all([1, 2, 3].map(() => addItemsToSlip(f.actors.AGENT1, billId, request)));
+    await addItemsToSlip(f.actors.AGENT1, billId, request);
+    expect((await partsOf(billId)).map((part) => part.items.length)).toEqual([1, 2]);
+    expect((await usage(f.draw.id)).map((row) => row.usedStake)).toEqual([1_500n]);
+    expect((await usage(lao)).reduce((sum, row) => sum + row.usedStake, 0n)).toBe(3_000n);
+  });
+
+  test("เลขเต็มในประเภทใหม่: ไม่มีส่วนใดถูกบันทึก ทั้งแบบตรวจเจอก่อนและแบบชนตอนเขียน", async () => {
+    await prisma.draw.update({ where: { id: f.draw.id }, data: { numberCap: toSatang(new Prisma.Decimal(20)) } });
+    const { billId } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    const add = (stake: string) => addItemsToSlip(f.actors.AGENT1, billId, {
+      title: "มิ้ว",
+      parts: [
+        { drawId: lao, items: [bet(pt[101]!, "123", "10"), bet(pt[101]!, "456", "20")] },
+        { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", stake)] },
+      ],
+    });
+    const error = await add("30").catch((caught) => caught);
+    expect(error).toBeInstanceOf(BillItemsRejectedError);
+    expect(error.rejected[0]).toMatchObject({ number: "025" });
+    expect((await partsOf(billId)).map((part) => part.items.length)).toEqual([1]);
+    expect((await usage(lao)).filter((row) => row.usedStake > 0n)).toHaveLength(1);
+
+    // แข่งกับบิลอื่นที่จองเลขเดียวกัน รวมกันต้องไม่เกินเพดาน และฝ่ายที่แพ้ไม่ทิ้งรายการหวยลาวค้าง
+    const results = await Promise.allSettled([
+      add("15"),
+      placeBill(f.actors.AGENT2, { drawId: f.draw.id, title: "คู่แข่ง", items: [bet(f.prizeTypes.threeTop.id, "025", "15")] }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const lost = results[0]!.status === "rejected";
+    expect((await partsOf(billId)).map((part) => part.items.length)).toEqual(lost ? [1] : [1, 2]);
+    expect((await usage(f.draw.id)).reduce((sum, row) => sum + row.usedStake, 0n)).toBe(1_500n);
+  });
+
+  test("ประเภทที่ปิดรับแล้วคงเดิม ยังเพิ่มประเภทที่เปิดอยู่ได้ แต่แก้ส่วนที่ปิดไม่ได้", async () => {
+    const placed = await placeSlip(f.actors.AGENT1, {
+      title: "มิ้ว",
+      parts: [{ drawId: lao, items: [bet(pt[101]!, "123", "10")] }, { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "10")] }],
+    });
+    const billId = placed.bills[0]!.billId;
+    await prisma.draw.update({ where: { id: lao }, data: { cutoffAt: new Date(Date.now() - 1_000) } });
+    const thai = { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "10"), bet(f.prizeTypes.threeTop.id, "026", "10")] };
+
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, {
+      title: "มิ้ว", parts: [thai, { drawId: lao, items: [bet(pt[101]!, "123", "10"), bet(pt[101]!, "124", "10")] }],
+    })).rejects.toThrow("ยังเปิดรับ");
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, { title: "ชื่อใหม่", parts: [thai] })).rejects.toThrow("เปลี่ยนชื่อลูกค้าไม่ได้");
+    expect((await partsOf(billId)).map((part) => part.items.length)).toEqual([1, 1]);
+
+    await addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", parts: [thai, { drawId: laoSet, items: [bet(pt[201]!, "1234", "30")] }] });
+    expect((await partsOf(billId)).map((part) => part.items.length)).toEqual([2, 1, 1]);
+
+    await prisma.draw.updateMany({ data: { cutoffAt: new Date(Date.now() - 1_000) } });
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", parts: [thai] })).rejects.toThrow("ปิดรับแล้ว");
+  });
+
+  test("ปฏิเสธ: บิลของ Agent อื่น รายการเดิมหาย หน้าเก่า งวดอื่นของประเภทเดิม และงวดที่ปิดรับ", async () => {
+    const { billId } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    const laoItems = { drawId: lao, items: [bet(pt[101]!, "123", "10")] };
+    const thai = { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "10")] };
+    const version = slipVersion(await partsOf(billId));
+
+    await expect(addItemsToSlip(f.actors.AGENT2, billId, { title: "มิ้ว", parts: [laoItems, thai] })).rejects.toThrow("ไม่พบบิล");
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", parts: [thai] })).rejects.toThrow("หายไป");
+
+    const { drawIds } = await createLaoDraws(f.actors.ADMIN, {
+      drawDate: new Date(new Date(nextWeekday()).getTime() + 14 * 86_400_000).toISOString().slice(0, 10),
+      opensAt: toBangkokDateTimeLocal(new Date(Date.now() - 3_600_000)),
+      cutoffAt: toBangkokDateTimeLocal(new Date(Date.now() + 3_600_000)),
+      lotteryTypes: ["LAO"],
+    });
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", parts: [laoItems, { drawId: drawIds[0]!, items: laoItems.items }] })).rejects.toThrow("งวดอื่นอยู่แล้ว");
+
+    await addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", version, parts: [{ drawId: lao, items: [...laoItems.items, bet(pt[101]!, "456", "10")] }] });
+    // อีกหน้าหนึ่งที่เปิดค้างไว้ก่อนหน้านี้ ต้องไม่ทับเลข 456
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, { title: "มิ้ว", version, parts: [{ drawId: lao, items: [...laoItems.items, bet(pt[101]!, "789", "10")] }] })).rejects.toThrow("โหลดหน้าใหม่");
+    expect((await getBill(f.actors.AGENT1, billId)).items.map((item) => item.number)).toEqual(["123", "456"]);
+
+    await prisma.draw.update({ where: { id: f.draw.id }, data: { cutoffAt: new Date(Date.now() - 1_000) } });
+    await expect(addItemsToSlip(f.actors.AGENT1, billId, {
+      title: "มิ้ว", parts: [{ drawId: lao, items: [...laoItems.items, bet(pt[101]!, "456", "10")] }, thai],
+    })).rejects.toThrow("หมดเวลา");
+    expect(await partsOf(billId)).toHaveLength(1);
+  });
+
+  test("ลบประเภทที่เพิ่มแล้วเพิ่มใหม่ได้ และเจ้าของเพิ่มให้บิลของ Agent ได้", async () => {
+    const { billId } = await placeBill(f.actors.AGENT1, { drawId: lao, title: "มิ้ว", items: [bet(pt[101]!, "123", "10")] });
+    const request = {
+      title: "มิ้ว",
+      parts: [{ drawId: lao, items: [bet(pt[101]!, "123", "10")] }, { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "025", "10")] }],
+    };
+    for (let round = 0; round < 3; round += 1) {
+      await addItemsToSlip(f.actors.OWNER, billId, request);
+      const active = (await partsOf(billId)).filter((part) => part.status !== "CANCELLED");
+      expect(active.map((part) => [part.draw.lotteryType, part.agentId])).toEqual([["THAI_GOVERNMENT", f.agents.agent1.id], ["LAO", f.agents.agent1.id]]);
+      await softDeleteBillBeforeCutoff(f.actors.OWNER, active[0]!.id);
+    }
+    expect((await usage(f.draw.id)).every((row) => row.usedStake === 0n)).toBe(true);
   });
 });

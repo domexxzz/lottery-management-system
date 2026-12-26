@@ -227,11 +227,14 @@ export function BetSlip({
   /** เมื่อมาจากรายละเอียดบิล โหลดข้อมูลเดิมและบันทึกกลับบิลเดิมแทนการสร้างใหม่ */
   initialBill?: {
     id: string;
+    /** รุ่นของบิลตอนเปิดหน้า Server ใช้กันการบันทึกทับของที่คนอื่นเพิ่งแก้ */
+    version: string;
+    sequence: number | null;
     title: string;
     representativeId: string;
-    lotteryType: string;
-    drawId: string;
     entries: SlipEntry[];
+    /** ประเภทหวยในบิลที่ปิดรับแล้ว แก้ไม่ได้และคงไว้ตามเดิม */
+    closedParts: { label: string; itemCount: number; total: number }[];
   };
 }) {
   const [placeState, placeAction, placing] = useActionState(submitBill, INITIAL);
@@ -241,7 +244,7 @@ export function BetSlip({
   // บิลเดียวแทงได้หลายประเภทหวย แท็บด้านบนสลับแป้นไปยังหวยแต่ละประเภท
   // รายการทุกประเภทอยู่ในบิลเดียวกัน แต่ละรายการรู้งวดของตัวเอง
   const [activeType, setActiveType] = useState(() =>
-    lotteries.some((item) => item.type === (initialBill?.lotteryType ?? initialLottery)) ? (initialBill?.lotteryType ?? initialLottery) : lotteries[0]?.type ?? "");
+    lotteries.some((item) => item.type === initialLottery) ? initialLottery : lotteries[0]?.type ?? "");
   const lottery = lotteries.find((item) => item.type === activeType) ?? lotteries[0];
   const isLaoSet = lottery?.type === "LAO_SET";
   const draws = useMemo(() => lottery?.draws ?? [], [lottery]);
@@ -254,7 +257,7 @@ export function BetSlip({
 
   const clockOffset = useServerClockOffset(serverNow);
   const [drawByType, setDrawByType] = useState<Record<string, string>>(() =>
-    Object.fromEntries(lotteries.map((item) => [item.type, item.type === initialBill?.lotteryType ? initialBill.drawId : item.draws[0]?.id ?? ""])));
+    Object.fromEntries(lotteries.map((item) => [item.type, item.draws[0]?.id ?? ""])));
   const drawId = (lottery && drawByType[lottery.type]) || draws[0]?.id || "";
   const draw = draws.find((item) => item.id === drawId) ?? draws[0];
   const isOpen = useStillOpen(draw, clockOffset);
@@ -281,7 +284,7 @@ export function BetSlip({
   const [entries, setEntries] = useState<SlipEntry[]>(initialBill?.entries ?? []);
   const previewDrawIds = entries.length > 0 ? [...new Set(entries.map((entry) => entry.drawId))] : draw ? [draw.id] : [];
   const previewByDraw = representatives === null ? ownNextBillSequenceByDraw : representative?.nextBillSequenceByDraw;
-  const previewBillSequence = previewByDraw && previewDrawIds.length > 0
+  const previewBillSequence = initialBill ? initialBill.sequence : previewByDraw && previewDrawIds.length > 0
     ? Math.max(...previewDrawIds.map((id) => previewByDraw[id] ?? 1)) : null;
   const [editing, setEditing] = useState<number | null>(null);
   const [title, setTitle] = useState(initialBill?.title ?? "");
@@ -334,7 +337,8 @@ export function BetSlip({
     // ระหว่างถามว่าจะกู้คืนไหม ห้ามเขียนทับร่างเดิมด้วยบิลว่าง
     if (!draftChecked || offeredDraft) return;
     const timer = window.setTimeout(() => {
-      if (entries.length === 0) {
+      // โหมดเพิ่มรายการเริ่มจากรายการเดิมของบิล ยังไม่เพิ่มอะไรก็ไม่มีร่างให้เก็บ
+      if (entries.length === 0 || entries === initialBill?.entries) {
         clearDraft(draftScope);
         return;
       }
@@ -349,7 +353,7 @@ export function BetSlip({
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [draftChecked, offeredDraft, entries, title, representativeId, activeType, draftScope]);
+  }, [draftChecked, offeredDraft, entries, title, representativeId, activeType, draftScope, initialBill]);
 
   function restoreDraft() {
     if (!offeredDraft) return;
@@ -722,6 +726,7 @@ export function BetSlip({
   return (
     <form ref={formRef} action={placeAction} onSubmit={onSubmit} className="bet-slip bill-create-form" aria-busy={placing}>
       {initialBill && <input type="hidden" name="appendTo" value={initialBill.id} />}
+      {initialBill && <input type="hidden" name="slipVersion" value={initialBill.version} />}
       <input ref={keyInputRef} type="hidden" name="submissionKey" defaultValue="" />
       <input
         type="hidden"
@@ -740,7 +745,7 @@ export function BetSlip({
           </span>
           <div>
             <h1>{initialBill ? "เพิ่มรายการเข้าบิล" : "สร้างบิลใหม่"}</h1>
-            <p>{initialBill ? "ข้อมูลบิลเดิมถูกโหลดแล้ว เพิ่มรายการและบันทึกกลับบิลเดิม" : "เพิ่มรายการเลข ตรวจสอบยอด และยืนยันบิล"}</p>
+            <p>{initialBill ? "เพิ่มได้ทุกประเภทหวยที่เปิดรับ บันทึกแล้วรวมอยู่ในบิลเดิมใบเดียว" : "เพิ่มรายการเลข ตรวจสอบยอด และยืนยันบิล"}</p>
           </div>
         </div>
         {lotteries.length > 1 && (
@@ -796,6 +801,9 @@ export function BetSlip({
         </div>
       </header>
 
+      {initialBill && initialBill.closedParts.length > 0 && (
+        <p className="bs-banner"><span aria-hidden="true">i</span>ปิดรับแล้ว คงไว้ในบิลตามเดิม: {initialBill.closedParts.map((part) => `${part.label} ${part.itemCount} รายการ ${money(part.total)} บาท`).join(" · ")}</p>
+      )}
       {!isOpen && <p className="bs-banner" role="alert"><span aria-hidden="true">i</span>หมดเวลาการเดิมพันสำหรับ{draw.lotteryLabel}งวดนี้{lotteries.length > 1 ? " เลือกประเภทหวยอื่นจากแท็บด้านบนได้" : ""}</p>}
       {isOpen && cutoffAlert !== null && (
         <p className={`bs-cutoff-alert ${cutoffAlert === 1 ? "is-urgent" : ""}`} role="alert">
@@ -831,15 +839,15 @@ export function BetSlip({
           <div className="bs-list-fields">
             <label className="bs-field bs-sequence-field">
               <span>เลขบิล</span>
-              <output aria-live="polite" aria-label="เลขบิลถัดไป อ่านอย่างเดียว">
-                {previewBillSequence === null ? "เลือก Agent ก่อน" : `บิล ${previewBillSequence}`}
+              <output aria-live="polite" aria-label={initialBill ? "เลขบิล อ่านอย่างเดียว" : "เลขบิลถัดไป อ่านอย่างเดียว"}>
+                {previewBillSequence === null ? initialBill ? "บิลร่าง" : "เลือก Agent ก่อน" : `บิล ${previewBillSequence}`}
               </output>
               <small>ระบบกำหนดอัตโนมัติ แก้ไขไม่ได้</small>
             </label>
             {representatives !== null && (
               <label className="bs-field">
                 <span>ผู้รับบิล / Agent</span>
-                <select value={representativeId} onChange={(event) => { setRepresentativeId(event.target.value); setTitle(""); }} disabled={!isOpen}>
+                <select value={representativeId} onChange={(event) => { setRepresentativeId(event.target.value); setTitle(""); }} disabled={!isOpen || initialBill !== undefined}>
                   <option value="">เลือกผู้รับบิล</option>
                   {representatives.map((item) => (
                     <option key={item.id} value={item.id}>{item.displayName} · {item.agentCode ?? item.roleLabel}</option>
@@ -1059,14 +1067,14 @@ export function BetSlip({
               {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => <button key={digit} type="button" className="bs-key" onClick={() => pressDigit(digit)} disabled={!isOpen}>{digit}</button>)}
               <button type="button" className="bs-key bs-key-muted" onClick={() => writeDigits(digitsRef.current.slice(0, -1))} disabled={!isOpen}>⌫ ลบ</button>
               <button type="button" className="bs-key" onClick={() => pressDigit("0")} disabled={!isOpen}>0</button>
-              <button type="button" className="bs-key bs-key-danger" onClick={() => { if (confirmDiscard("ล้างทั้งหมด")) { writeDigits(""); setEntries([]); setNotice(null); } }} disabled={!isOpen || (entries.length === 0 && !digits)}>ล้างทั้งหมด</button>
+              <button type="button" className="bs-key bs-key-danger" onClick={() => { if (confirmDiscard("ล้างทั้งหมด", unsavedCount)) { writeDigits(""); setEntries(initialBill?.entries ?? []); setNotice(null); } }} disabled={!isOpen || (entries.length === 0 && !digits)}>ล้างทั้งหมด</button>
             </div>
           </div>
         </section>
 
         <aside className="bs-card bs-review" aria-labelledby="bs-review-heading">
           <header className="bs-card-head">
-            <h2 id="bs-review-heading"><span className="bs-step-badge">4</span>ยืนยันบิล</h2>
+            <h2 id="bs-review-heading"><span className="bs-step-badge">4</span>{initialBill ? "บันทึกเข้าบิลเดิม" : "ยืนยันบิล"}</h2>
           </header>
           {/* มือถือ: แถบเดียวด้านล่าง จำนวนรายการ · ยอดรวม · สิ่งที่ยังขาด แตะแล้วเปิดรายการ */}
           <button
@@ -1097,18 +1105,20 @@ export function BetSlip({
             <div><dt>จำนวนรายการ</dt><dd>{entries.length} รายการ</dd></div>
             <div className="is-total"><dt>ยอดแทงรวม</dt><dd>{money(total)} บาท</dd></div>
           </dl>
-          <div className="bs-finish-flow" aria-label="ขั้นตอนสุดท้าย">
-            <span className="is-current"><b>1</b>ยืนยันบิล</span>
-            <i aria-hidden="true">→</i>
-            <span><b>2</b>แนบหลักฐาน</span>
-          </div>
+          {!initialBill && (
+            <div className="bs-finish-flow" aria-label="ขั้นตอนสุดท้าย">
+              <span className="is-current"><b>1</b>ยืนยันบิล</span>
+              <i aria-hidden="true">→</i>
+              <span><b>2</b>แนบหลักฐาน</span>
+            </div>
+          )}
           {serverError && <p className="bs-error" role="alert">{serverError}</p>}
           <div className="bs-review-actions">
             <button type="submit" className="bs-confirm" disabled={!ready}>
-              {placing ? "กำลังสร้างบิล…" : "✓ ยืนยันบิล"}
+              {placing ? "กำลังบันทึก…" : initialBill ? "✓ บันทึกเข้าบิลเดิม" : "✓ ยืนยันบิล"}
             </button>
           </div>
-          <p className="bs-review-note">เมื่อยืนยันแล้ว ระบบจะเปิดหน้าแนบหลักฐานให้ทันที</p>
+          <p className="bs-review-note">{initialBill ? "เลขบิลเดิมไม่เปลี่ยน ทุกประเภทหวยอยู่ในบิลใบเดียวกัน" : "เมื่อยืนยันแล้ว ระบบจะเปิดหน้าแนบหลักฐานให้ทันที"}</p>
         </aside>
       </div>
 

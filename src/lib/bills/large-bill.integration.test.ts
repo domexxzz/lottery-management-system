@@ -3,13 +3,13 @@ import { prisma } from "@/lib/db";
 import { freshFixtures, type Fixtures } from "@/test/fixtures";
 import {
   addBillItemBeforeCutoff,
+  addItemsToSlip,
   getBill,
   listBetBills,
   placeBill,
   restoreDeletedBill,
   softDeleteBillBeforeCutoff,
   updateBillBeforeCutoff,
-  updateBillWithAddedItemsBeforeCutoff,
 } from "./service";
 
 /**
@@ -71,9 +71,9 @@ describe("บิลขนาดใหญ่", () => {
   test("เพิ่มรายการเข้าบิลใหญ่ได้ทั้งแบบทีละรายการและจากหน้าแทง", async () => {
     const { billId } = await placeBill(f.actors.AGENT1, { drawId: f.draw.id, title: "ลูกค้ารายใหญ่", items: bigItems(150) });
     await addBillItemBeforeCutoff(f.actors.AGENT1, billId, { prizeTypeId: f.prizeTypes.threeTop.id, number: "998", stake: "10" });
-    await updateBillWithAddedItemsBeforeCutoff(f.actors.AGENT1, billId, {
+    await addItemsToSlip(f.actors.AGENT1, billId, {
       title: "ลูกค้ารายใหญ่",
-      items: [...bigItems(150), ...["998", "999"].map((number) => ({ prizeTypeId: f.prizeTypes.threeTop.id, number, stake: "10" }))],
+      parts: [{ drawId: f.draw.id, items: [...bigItems(150), ...["998", "999"].map((number) => ({ prizeTypeId: f.prizeTypes.threeTop.id, number, stake: "10" }))] }],
     });
     expect((await getBill(f.actors.AGENT1, billId)).items).toHaveLength(152);
   });

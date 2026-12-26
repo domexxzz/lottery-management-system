@@ -3,10 +3,11 @@ import { containsText, likeContainsPattern } from "@/lib/text-search";
 import { rawRows } from "@/lib/raw-rows";
 import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
-import { betStatusOf, normalizedNumber, type BetTab } from "./betting";
+import { betStatusOf, lotteryLabel, normalizedNumber, type BetTab } from "./betting";
 import { withItemCounts } from "./item-counts";
 import { prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
+import { can } from "@/lib/auth/permissions";
 import { NO_AGENT_SENTINEL } from "@/lib/auth/scope";
 import { databaseSchema } from "@/lib/db";
 import { BillItemsRejectedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -41,7 +42,7 @@ import { inListSql,
 } from "@/lib/batch";
 import { getStorageConfig } from "@/lib/storage/config";
 import { assertBillEvidenceReady } from "@/lib/evidence/service";
-import { billSequencePeriod, buildInternalBillNumber } from "./numbering";
+import { addedPartSequencePeriod, billSequencePeriod, buildInternalBillNumber } from "./numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
 import { moneyDecimal, moneyDecimalOrNull, moneyText, rateDecimal, toRateE4, toSatang, toSatangOrNull } from "@/lib/money";
 import { approveSettlement, calculateSettlement } from "@/lib/settlement/service";
@@ -78,6 +79,19 @@ function assertBillMutationAllowed(actor: Actor, draw: BillMutationDraw): void {
   }
   if (draw.officialNumber !== null || draw._count.results > 0 || draw._count.settlements > 0) {
     throw new ConflictError("งวดนี้มีผลรางวัลหรือคำนวณยอดแล้ว จึงแก้ไขหรือลบบิลไม่ได้");
+  }
+}
+
+/** ผู้ใช้คนนี้แก้รายการของบิลย่อยนี้ได้ไหม กฎเดียวกับ planBillEdit ใช้ตัดสินว่าหน้าจอเปิดให้แก้ส่วนไหน */
+export function canEditBillItems(actor: Actor, bill: { status: BillStatus; draw: BillMutationDraw }): boolean {
+  if (!can(actor.role, "bill.editBeforeCutoff")) return false;
+  if (actor.role === "OWNER") return bill.status !== "CANCELLED";
+  if (bill.status !== "CONFIRMED" && bill.status !== "DRAFT" && !(isBillManager(actor) && bill.status === "LOCKED")) return false;
+  try {
+    assertBillMutationAllowed(actor, bill.draw);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -392,6 +406,46 @@ export async function updateBillBeforeCutoff(
   if (input.items.length === 0) throw new ValidationError("บิลต้องมีอย่างน้อยหนึ่งรายการ");
 
   const plan = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
+  const { bill, rules } = plan;
+  const { statements, after, reservations, shouldRecalculate } = billEditBatch(actor, plan, title, reasonOverride, new Date());
+  try {
+    await runBatch(statements);
+  } catch (error) {
+    if (error instanceof BatchGuardError) {
+      /*
+       * จองบิลไม่สำเร็จ: อ่านใหม่ ถ้าบิลมีเนื้อหาตรงกับที่ขอแก้อยู่แล้ว คือคำขอซ้ำที่แข่งกัน (กดซ้ำ
+       * เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ใช่ข้อผิดพลาด ถ้าไม่ใช่ ตรวจใหม่ทั้งหมดเพื่อให้ได้เหตุผลจริง
+       * (สถานะเปลี่ยน งวดปิด วงเงินเต็ม) ถ้าผ่าน แปลว่าบิลถูกแก้เป็นอย่างอื่นพร้อมกัน ให้ผู้ใช้ดูรายการ
+       * ล่าสุดก่อน ไม่แก้ทับอัตโนมัติ
+       */
+      const current = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
+      if (sameBillContent(current.before, after)) return;
+      throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาเปิดบิลใหม่แล้วแก้อีกครั้ง");
+    }
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
+      const over = await numbersOverCap(prisma, { drawId: bill.drawId, reservations });
+      const detail = over.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
+      throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${detail}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
+    }
+    throw error;
+  }
+  if (shouldRecalculate) {
+    await calculateSettlement(actor, bill.drawId);
+    await approveSettlement(actor, bill.drawId);
+  }
+}
+
+/**
+ * คำสั่งทั้งชุดของการแก้บิลหนึ่งใบ ให้ผู้เรียกรันใน batch เดียว (แก้ใบเดียว หรือหลายส่วนของบิลเดียวกันพร้อมกัน)
+ * ผู้เรียกต้องคำนวณ Settlement ใหม่หลัง batch เมื่อ shouldRecalculate
+ */
+function billEditBatch(
+  actor: Actor,
+  plan: Awaited<ReturnType<typeof planBillEdit>>,
+  title: string,
+  reasonOverride: string | undefined,
+  now: Date,
+) {
   const { bill, rules, numberCap, parsed, before, managerOverride } = plan;
   const ownerOverride = actor.role === "OWNER";
   const shouldRecalculate = ownerOverride && (
@@ -399,11 +453,10 @@ export async function updateBillBeforeCutoff(
     || bill.draw._count.results > 0 || bill.draw._count.settlements > 0
   );
   const statusAfterWrite: BillStatus = shouldRecalculate ? "LOCKED" : bill.status;
-  const now = new Date();
   const token = newToken();
   const total = totalStake(parsed);
   const countedBeforeEdit = bill.status !== "DRAFT";
-  const reservationsOf = () => parsed.map((item) => {
+  const reservations = parsed.map((item) => {
     const rule = rules.get(item.prizeTypeId);
     if (!rule) throw new ValidationError("ไม่พบประเภทรางวัลที่เลือก");
     return {
@@ -427,77 +480,54 @@ export async function updateBillBeforeCutoff(
    * เกินเพดาน constraint ปฏิเสธและทั้ง batch ย้อน ยอดที่คืนไปจึงกลับมาเอง บิลร่างไม่เคยจองยอด
    * จึงไม่คืนและไม่จอง การยืนยันภายหลังจะจองให้เอง
    */
-  try {
-    await runBatch([
-      execute(Prisma.sql`
-        UPDATE ${batchTable("bills")} SET
-          "title" = ${title},
-          "totalStake" = CAST(${toSatang(total)} AS BIGINT),
-          "status" = ${enumLiteral(BillStatusEnum, statusAfterWrite)},
-          "writeToken" = ${token},
-          "updatedAt" = ${now}
-        WHERE "id" = ${bill.id}
-          AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
-          AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
-          ${ownerOverride ? Prisma.empty : Prisma.sql`AND ${billMutationAllowedSql(actor, bill.drawId, now)}`}
-          ${countedBeforeEdit && !ownerOverride ? Prisma.sql`AND ${creditLimitAllowsSql(bill, total)}` : Prisma.empty}`),
-      guardClaimed("bills", bill.id, token),
-      ...(countedBeforeEdit ? releaseNumbersStatements({
-        drawId: bill.drawId,
-        reservations: bill.items.map((item) => ({
-          prizeTypeId: item.prizeTypeId,
-          number: normalizedNumber(item.number, item.prizeType.matchRule),
-          stake: moneyDecimal(item.stake),
-          itemCount: 1,
-          cap: null,
-        })),
-      }, now) : []),
-      ...(countedBeforeEdit ? reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations: reservationsOf() }, now) : []),
-      ...(shouldRecalculate ? [execute(Prisma.sql`
-        UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
-         WHERE "organizationId" = ${bill.organizationId}
-           AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
-      ...replaceItemsStatements({ id: bill.id, organizationId: bill.organizationId, drawId: bill.drawId }, parsed, rules, now),
-      auditStatement({
-        organizationId: bill.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: "UPDATE",
-        entityType: "Bill",
-        entityId: bill.id,
-        before,
-        after,
-        reason: reasonOverride ?? (ownerOverride && shouldRecalculate
-          ? "Owner แก้ไขบิลหลังปิดงวดและคำนวณผลใหม่"
-          : managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
-          ? "ผู้ดูแลแก้ไขบิลหลังปิดรับก่อนกรอกผล"
-          : "แก้ไขบิลก่อนปิดรับ"),
-      }, now),
-    ]);
-  } catch (error) {
-    if (error instanceof BatchGuardError) {
-      /*
-       * จองบิลไม่สำเร็จ: อ่านใหม่ ถ้าบิลมีเนื้อหาตรงกับที่ขอแก้อยู่แล้ว คือคำขอซ้ำที่แข่งกัน (กดซ้ำ
-       * เน็ตส่งซ้ำ) ถือว่าสำเร็จ ไม่ใช่ข้อผิดพลาด ถ้าไม่ใช่ ตรวจใหม่ทั้งหมดเพื่อให้ได้เหตุผลจริง
-       * (สถานะเปลี่ยน งวดปิด วงเงินเต็ม) ถ้าผ่าน แปลว่าบิลถูกแก้เป็นอย่างอื่นพร้อมกัน ให้ผู้ใช้ดูรายการ
-       * ล่าสุดก่อน ไม่แก้ทับอัตโนมัติ
-       */
-      const current = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
-      if (sameBillContent(current.before, after)) return;
-      throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาเปิดบิลใหม่แล้วแก้อีกครั้ง");
-    }
-    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
-      const over = await numbersOverCap(prisma, { drawId: bill.drawId, reservations: reservationsOf() });
-      const detail = over.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
-      throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${detail}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
-    }
-    throw error;
-  }
-  if (shouldRecalculate) {
-    await calculateSettlement(actor, bill.drawId);
-    await approveSettlement(actor, bill.drawId);
-  }
+  const statements: BatchStatement[] = [
+    execute(Prisma.sql`
+      UPDATE ${batchTable("bills")} SET
+        "title" = ${title},
+        "totalStake" = CAST(${toSatang(total)} AS BIGINT),
+        "status" = ${enumLiteral(BillStatusEnum, statusAfterWrite)},
+        "writeToken" = ${token},
+        "updatedAt" = ${now}
+      WHERE "id" = ${bill.id}
+        AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
+        AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
+        ${ownerOverride ? Prisma.empty : Prisma.sql`AND ${billMutationAllowedSql(actor, bill.drawId, now)}`}
+        ${countedBeforeEdit && !ownerOverride ? Prisma.sql`AND ${creditLimitAllowsSql(bill, total)}` : Prisma.empty}`),
+    guardClaimed("bills", bill.id, token),
+    ...(countedBeforeEdit ? releaseNumbersStatements({
+      drawId: bill.drawId,
+      reservations: bill.items.map((item) => ({
+        prizeTypeId: item.prizeTypeId,
+        number: normalizedNumber(item.number, item.prizeType.matchRule),
+        stake: moneyDecimal(item.stake),
+        itemCount: 1,
+        cap: null,
+      })),
+    }, now) : []),
+    ...(countedBeforeEdit ? reserveNumbersStatements({ organizationId: bill.organizationId, drawId: bill.drawId, reservations }, now) : []),
+    ...(shouldRecalculate ? [execute(Prisma.sql`
+      UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
+       WHERE "organizationId" = ${bill.organizationId}
+         AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
+    ...replaceItemsStatements({ id: bill.id, organizationId: bill.organizationId, drawId: bill.drawId }, parsed, rules, now),
+    auditStatement({
+      organizationId: bill.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "UPDATE",
+      entityType: "Bill",
+      entityId: bill.id,
+      before,
+      after,
+      reason: reasonOverride ?? (ownerOverride && shouldRecalculate
+        ? "Owner แก้ไขบิลหลังปิดงวดและคำนวณผลใหม่"
+        : managerOverride && (bill.draw.status !== "OPEN" || Date.now() >= bill.draw.cutoffAt.getTime())
+        ? "ผู้ดูแลแก้ไขบิลหลังปิดรับก่อนกรอกผล"
+        : "แก้ไขบิลก่อนปิดรับ"),
+    }, now),
+  ];
+  return { statements, after, reservations, shouldRecalculate };
 }
 
 /** ชื่อ ยอดรวม และรายการเหมือนกันทุกช่อง ไม่สนลำดับรายการ */
@@ -660,21 +690,6 @@ export async function addBillItemBeforeCutoff(actor: Actor, billId: string, inpu
     title: bill.title,
     items: [...bill.items.map(editableItemInput), input],
   }, `เพิ่มรายการเลข ${input.number} เข้าบิล`, false, true);
-}
-
-/** บันทึกรายการทั้งชุดจากหน้าเพิ่มรายการ โดยคงเลขบิลเดิมและอนุญาตให้จำนวนรายการเพิ่มขึ้น */
-export async function updateBillWithAddedItemsBeforeCutoff(
-  actor: Actor,
-  billId: string,
-  input: { title: string; items: readonly ItemInput[] },
-): Promise<void> {
-  const current = await prisma.bill.findFirst({
-    where: { id: billId, ...billScope(actor) },
-    select: { id: true },
-  });
-  if (!current) throw new NotFoundError("ไม่พบบิล");
-  if (input.items.length < await prisma.billItem.count({ where: { billId: current.id } })) throw new ValidationError("หน้าสำหรับเพิ่มรายการไม่สามารถลบรายการเดิมได้");
-  await updateBillBeforeCutoff(actor, billId, input, "เพิ่มรายการเข้าบิลจากหน้าสร้างบิล", false, true);
 }
 
 /** ลบเฉพาะรายการเดียวจากบิล รายการสุดท้ายต้องใช้การลบทั้งบิลเพื่อคงประวัติให้ครบ */
@@ -966,7 +981,7 @@ export async function confirmBill(
  * ข้อความเลขเต็มหลัง batch ถูกปฏิเสธด้วย constraint เพดาน
  * อ่านยอดใหม่เพื่อบอกว่าเลขไหน ถ้าหาไม่เจอ (ยอดเปลี่ยนอีกแล้ว) ตอบแบบทั่วไป
  */
-async function overCapError(plan: ConfirmPlan, verb: string): Promise<Error> {
+async function overCapError(plan: { bill: { drawId: string }; rules: ConfirmPlan["rules"]; reservations: ConfirmPlan["reservations"] }, verb: string): Promise<Error> {
   const over = await numbersOverCap(prisma, { drawId: plan.bill.drawId, reservations: plan.reservations });
   if (over.length === 0) return new ConflictError(`เลขเต็มระหว่าง${verb} กรุณาลองใหม่`);
   const names = over.map((item) => plan.rules.get(item.prizeTypeId)?.name ?? "รางวัล");
@@ -1329,18 +1344,23 @@ function confirmStatements(
     now: Date;
     /** false เมื่อผู้เรียกแตะแถวงวดและขยับตัวนับเองแล้ว (placeSlip ใช้เลขร่วมหลายงวด) */
     prepareSequence?: boolean;
+    /** เลขบิลเดิม เมื่อเป็นประเภทหวยที่เพิ่มเข้าบิลที่ออกเลขแล้ว ไม่ใช้ตัวนับของงวด */
+    existingSequence?: number;
   },
 ): BatchStatement[] {
   const { bill, rules, reservations, total } = plan;
   const { token, now } = options;
-  const period = billSequencePeriod(bill.drawId);
+  const joinsSlip = options.existingSequence !== undefined;
+  const period = joinsSlip ? addedPartSequencePeriod(bill.id) : billSequencePeriod(bill.drawId);
   const counters = batchTable("agent_bill_counters");
   const bills = batchTable("bills");
-  const sequence = Prisma.sql`(SELECT c."lastSequence" FROM ${counters} c WHERE c."agentId" = ${bill.agentId} AND c."period" = ${period})`;
+  const sequence = joinsSlip ? Prisma.sql`CAST(${options.existingSequence} AS INTEGER)` : Prisma.sql`(SELECT c."lastSequence" FROM ${counters} c WHERE c."agentId" = ${bill.agentId} AND c."period" = ${period})`;
   // ส่วนหน้าและหลังของเลขบิลไม่ขึ้นกับเลขลำดับ คำนวณใน TS ด้วยฟังก์ชันเดียวกับเส้นทางเดิม
   const sample = buildInternalBillNumber({ agentCode: bill.agent.code, lotteryType: bill.draw.lotteryType, issuedAt: now, drawSequence: 0, drawId: bill.drawId });
-  const suffix = `-${bill.drawId}`;
-  const prefix = sample.slice(0, sample.length - suffix.length - 4);
+  const drawSuffix = `-${bill.drawId}`;
+  const prefix = sample.slice(0, sample.length - drawSuffix.length - 4);
+  // เลขภายในต้องไม่ซ้ำทั้งองค์กร ส่วนที่เพิ่มทีหลังอาจมีเลขลำดับตรงกับบิลอื่นของงวด จึงต่อด้วย id ของตัวเอง
+  const suffix = joinsSlip ? `${drawSuffix}-${bill.id}` : drawSuffix;
 
   const numberKeys = bill.items.map((item) => {
     const rule = rules.get(item.prizeTypeId);
@@ -1538,6 +1558,82 @@ async function placeSlipOnce(
   return placeSlipBatch(actor, input, title, parts, false);
 }
 
+/** ประกอบบิลย่อยใหม่ในหน่วยความจำและตรวจด้วยกฎเดียวกับ confirmBill */
+async function planNewPart(actor: Actor, input: {
+  id: string;
+  agent: ConfirmableBill["agent"];
+  draw: ConfirmableBill["draw"];
+  items: readonly ItemInput[];
+  rules: ReadonlyMap<string, PrizeTypeRule>;
+}) {
+  const parsed = parseItems(input.items, input.rules);
+  const bill: ConfirmableBill = {
+    id: input.id,
+    organizationId: actor.organizationId,
+    agentId: input.agent.id,
+    drawId: input.draw.id,
+    status: "DRAFT",
+    writeToken: newToken(),
+    billNumber: null,
+    drawSequence: null,
+    sequencePeriod: null,
+    totalStake: toSatang(totalStake(parsed)),
+    items: parsed.map((item) => ({
+      id: newToken(),
+      prizeTypeId: item.prizeTypeId,
+      number: item.number,
+      stake: toSatang(item.stake),
+      packagePrice: toSatangOrNull(item.packagePrice),
+      quantity: item.quantity ?? 1,
+    })),
+    draw: input.draw,
+    agent: input.agent,
+  };
+  const prepared = await planConfirmation(prisma, actor, bill, { requireEvidence: false });
+  if (prepared.kind === "done") throw new Error("บิลที่กำลังสร้างถูกมองว่ายืนยันแล้ว");
+  return { bill, parsed, plan: prepared.plan };
+}
+
+/** สร้างบิลย่อยพร้อมรายการและ audit แล้วยืนยันด้วยคำสั่งชุดเดียวกับ confirmBill ผู้เรียกแตะแถวงวดและตัวนับเอง */
+function newPartStatements(
+  actor: Actor,
+  { bill, parsed, plan }: Awaited<ReturnType<typeof planNewPart>>,
+  options: {
+    title: string;
+    slipId: string | null;
+    submissionKey: string | null;
+    source: "BET_SLIP" | "ADD_TO_SLIP";
+    rules: ReadonlyMap<string, PrizeTypeRule>;
+    now: Date;
+    createdAt: Date;
+    existingSequence?: number;
+  },
+): BatchStatement[] {
+  const { title, slipId, now, createdAt } = options;
+  return [
+    execute(Prisma.sql`
+      INSERT INTO ${batchTable("bills")}
+        ("id", "organizationId", "agentId", "drawId", "title", "status", "writeToken", "totalStake", "totalPayout",
+         "createdById", "submissionKey", "slipId", "createdAt", "updatedAt")
+      VALUES (${bill.id}, ${bill.organizationId}, ${bill.agentId}, ${bill.drawId}, ${title}, 'DRAFT', ${bill.writeToken},
+              CAST(${bill.totalStake} AS BIGINT), 0, ${actor.userId}, ${options.submissionKey}, ${slipId}, ${createdAt}, ${createdAt})`),
+    ...replaceItemsStatements(bill, parsed, options.rules, now, bill.items.map((item) => item.id)),
+    auditStatement({
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "CREATE",
+      entityType: "Bill",
+      entityId: bill.id,
+      after: { id: bill.id, title, agentId: bill.agentId, drawId: bill.drawId, slipId, itemCount: parsed.length, source: options.source },
+    }, now),
+    ...confirmStatements(actor, plan, {
+      requireEvidence: false, token: newToken(), now, prepareSequence: false, existingSequence: options.existingSequence,
+    }),
+  ];
+}
+
 /**
  * สร้างและยืนยันทุกส่วนของบิลใน batch เดียว (Phase 3)
  *
@@ -1575,34 +1671,10 @@ async function placeSlipBatch(
   const firstBillId = newToken();
   const planned = [];
   for (const [index, [drawId, items]] of parts.entries()) {
-    const parsed = parseItems(items, rules);
     const draw = drawById.get(drawId);
     if (!draw) throw new NotFoundError("ไม่พบงวดที่เลือก");
-    const bill: ConfirmableBill = {
-      id: index === 0 ? firstBillId : newToken(),
-      organizationId: actor.organizationId,
-      agentId: resolved.agentId,
-      drawId,
-      status: "DRAFT",
-      writeToken: newToken(),
-      billNumber: null,
-      drawSequence: null,
-      sequencePeriod: null,
-      totalStake: toSatang(totalStake(parsed)),
-      items: parsed.map((item) => ({
-        id: newToken(),
-        prizeTypeId: item.prizeTypeId,
-        number: item.number,
-        stake: toSatang(item.stake),
-        packagePrice: toSatangOrNull(item.packagePrice),
-        quantity: item.quantity ?? 1,
-      })),
-      draw,
-      agent,
-    };
-    const prepared = await planConfirmation(prisma, actor, bill, { requireEvidence: false });
-    if (prepared.kind === "done") throw new Error("บิลที่กำลังสร้างถูกมองว่ายืนยันแล้ว");
-    planned.push({ bill, parsed, plan: prepared.plan, slipId: index === 0 ? null : firstBillId });
+    const part = await planNewPart(actor, { id: index === 0 ? firstBillId : newToken(), agent, draw, items, rules });
+    planned.push({ ...part, slipId: index === 0 ? null : firstBillId });
   }
 
   const drawIds = [...new Set(parts.map(([drawId]) => drawId))].sort();
@@ -1619,30 +1691,12 @@ async function placeSlipBatch(
              "updatedAt" = ${now}
        WHERE "agentId" = ${resolved.agentId} AND "period" IN (${Prisma.join(periods)})`)] : []),
   ];
-  for (const [index, { bill, parsed, plan, slipId }] of planned.entries()) {
+  for (const [index, { slipId, ...part }] of planned.entries()) {
     /* createdAt ต่างกันทีละมิลลิวินาทีตามลำดับส่วน findSubmittedSlip และหน้าจอถือว่าบิลที่สร้างก่อน
        คือใบหลัก ถ้าเวลาเท่ากันลำดับจะไม่แน่นอน แล้วคำขอซ้ำอาจได้ใบหลักผิดใบ */
-    const createdAt = new Date(now.getTime() + index);
-    statements.push(
-      execute(Prisma.sql`
-        INSERT INTO ${batchTable("bills")}
-          ("id", "organizationId", "agentId", "drawId", "title", "status", "writeToken", "totalStake", "totalPayout",
-           "createdById", "submissionKey", "slipId", "createdAt", "updatedAt")
-        VALUES (${bill.id}, ${bill.organizationId}, ${bill.agentId}, ${bill.drawId}, ${title}, 'DRAFT', ${bill.writeToken},
-                CAST(${bill.totalStake} AS BIGINT), 0, ${actor.userId}, ${input.submissionKey ?? null}, ${slipId}, ${createdAt}, ${createdAt})`),
-      ...replaceItemsStatements(bill, parsed, rules, now, bill.items.map((item) => item.id)),
-      auditStatement({
-        organizationId: actor.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: "CREATE",
-        entityType: "Bill",
-        entityId: bill.id,
-        after: { id: bill.id, title, agentId: bill.agentId, drawId: bill.drawId, slipId, itemCount: parsed.length, source: "BET_SLIP" },
-      }, now),
-      ...confirmStatements(actor, plan, { requireEvidence: false, token: newToken(), now, prepareSequence: false }),
-    );
+    statements.push(...newPartStatements(actor, part, {
+      title, slipId, submissionKey: input.submissionKey ?? null, source: "BET_SLIP", rules, now, createdAt: new Date(now.getTime() + index),
+    }));
   }
 
   try {
@@ -1671,6 +1725,165 @@ async function placeSlipBatch(
   const drawSequence = savedById.get(firstBillId)?.drawSequence;
   if (drawSequence === null || drawSequence === undefined) throw new Error("บันทึกบิลสำเร็จแต่อ่านเลขบิลไม่ได้");
   return { slipId: bills.length > 1 ? firstBillId : null, drawSequence, bills };
+}
+
+/** รุ่นของบิลทั้งใบ เปลี่ยนเมื่อส่วนใดถูกแก้ เพิ่ม หรือลบ หน้าเพิ่มรายการส่งกลับมาเพื่อไม่ให้บันทึกทับของที่เพิ่งแก้ */
+export function slipVersion(parts: readonly { id: string; updatedAt: Date }[]): string {
+  return parts.map((part) => `${part.id}:${part.updatedAt.getTime()}`).sort().join("|");
+}
+
+const slipItemKey = (item: ItemInput) => JSON.stringify([item.prizeTypeId, item.number.trim(), toDecimal(item.stake).toFixed(2), item.quantity ?? 1]);
+const sameItems = (left: readonly ItemInput[], right: readonly ItemInput[]) =>
+  left.length === right.length && JSON.stringify(left.map(slipItemKey).sort()) === JSON.stringify(right.map(slipItemKey).sort());
+
+type AddToSlipInput = { title: string; parts: readonly SlipPartInput[]; version?: string };
+
+/**
+ * เทียบรายการที่ส่งมากับบิลทั้งใบ แล้วตรวจเฉพาะส่วนที่เปลี่ยน
+ * คืน null เมื่อบิลตรงกับที่ขออยู่แล้ว (กดบันทึกซ้ำ เน็ตส่งซ้ำ หรือไม่ได้เพิ่มอะไร)
+ */
+async function planAddToSlip(actor: Actor, billId: string, title: string, input: AddToSlipInput) {
+  const opened = await prisma.bill.findFirst({
+    where: { id: billId, ...billScope(actor) },
+    select: { id: true, slipId: true, agentId: true },
+  });
+  if (!opened) throw new NotFoundError("ไม่พบบิล");
+  const primaryId = opened.slipId ?? opened.id;
+  const all = await prisma.bill.findMany({
+    where: { organizationId: actor.organizationId, agentId: opened.agentId, OR: [{ id: primaryId }, { slipId: primaryId }] },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true, title: true, status: true, drawId: true, drawSequence: true, writeToken: true, updatedAt: true,
+      draw: {
+        select: {
+          status: true, cutoffAt: true, officialNumber: true, lotteryType: true,
+          _count: { select: { results: true, settlements: true } },
+        },
+      },
+      items: { select: { prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
+    },
+  });
+  const primary = all.find((part) => part.id === primaryId);
+  const parts = all.filter((part) => part.status !== "CANCELLED");
+  if (!primary || parts.length === 0) throw new ConflictError("บิลนี้ถูกลบแล้ว");
+  if (!parts.some((part) => canEditBillItems(actor, part))) {
+    throw new ConflictError("ทุกงวดในบิลนี้ปิดรับแล้ว เพิ่มรายการไม่ได้ กรุณาสร้างบิลใหม่");
+  }
+
+  const byDraw = new Map<string, ItemInput[]>();
+  for (const part of input.parts) {
+    if (part.items.length > 0) byDraw.set(part.drawId, [...(byDraw.get(part.drawId) ?? []), ...part.items]);
+  }
+  const renamed = !parts.some((part) => part.title === title);
+  const changed: { id: string; items: ItemInput[] }[] = [];
+  for (const part of parts) {
+    const label = lotteryLabel(part.draw.lotteryType);
+    const editable = canEditBillItems(actor, part);
+    const items = byDraw.get(part.drawId);
+    byDraw.delete(part.drawId);
+    if (!editable && renamed) throw new ConflictError(`เปลี่ยนชื่อลูกค้าไม่ได้ เพราะ${label}ในบิลนี้ปิดรับแล้ว`);
+    if (!items) {
+      // ส่วนที่ปิดรับแล้วหน้าจอไม่ส่งมา คงไว้ตามเดิม ส่วนที่ยังแก้ได้ต้องส่งมาครบเสมอ
+      if (editable) throw new ValidationError(`รายการเดิมของ${label}หายไป หน้านี้เพิ่มได้อย่างเดียว กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง`);
+      continue;
+    }
+    if (sameItems(items, part.items.map(editableItemInput)) && (part.title === title || !editable)) continue;
+    if (items.length < part.items.length) throw new ValidationError("หน้าสำหรับเพิ่มรายการไม่สามารถลบรายการเดิมได้");
+    changed.push({ id: part.id, items });
+  }
+  const added = [...byDraw.entries()];
+  if (changed.length === 0 && added.length === 0) return null;
+  if (input.version !== undefined && input.version !== slipVersion(all)) {
+    throw new ConflictError("บิลนี้ถูกแก้ไขหลังจากเปิดหน้านี้ กรุณาโหลดหน้าใหม่แล้วเพิ่มรายการอีกครั้ง");
+  }
+
+  const edits = [];
+  for (const { id, items } of changed) edits.push(await planBillEdit(actor, id, { title, items }, false, true));
+
+  const rules = added.length > 0 ? await loadPrizeRules(prisma, actor.organizationId) : new Map<string, PrizeTypeRule>();
+  const additions = [];
+  if (added.length > 0) {
+    requirePermission(actor, "bill.create");
+    requirePermission(actor, "bill.confirm");
+    if (primary.drawSequence === null) throw new ConflictError("ยืนยันบิลร่างก่อน แล้วจึงเพิ่มหวยประเภทอื่น");
+    const [agent, draws] = await Promise.all([
+      prisma.agent.findFirstOrThrow({
+        where: { id: opened.agentId, organizationId: actor.organizationId },
+        select: { id: true, code: true, status: true, creditLimit: true, perNumberLimit: true },
+      }),
+      prisma.draw.findMany({
+        where: { id: { in: added.map(([drawId]) => drawId) }, organizationId: actor.organizationId },
+        select: { id: true, status: true, cutoffAt: true, drawDate: true, lotteryType: true, numberCap: true },
+      }),
+    ]);
+    // บิลหนึ่งใบมีได้ประเภทละหนึ่งงวด เหมือนตอนสร้างบิล
+    const types = new Set(parts.map((part) => part.draw.lotteryType));
+    for (const [drawId, items] of added) {
+      const draw = draws.find((row) => row.id === drawId);
+      if (!draw) throw new NotFoundError("ไม่พบงวดที่เลือก");
+      if (types.has(draw.lotteryType)) throw new ConflictError(`บิลนี้มี${lotteryLabel(draw.lotteryType)}งวดอื่นอยู่แล้ว กรุณาสร้างบิลใหม่สำหรับงวดนี้`);
+      types.add(draw.lotteryType);
+      if (draw.status !== "OPEN" || Date.now() >= draw.cutoffAt.getTime()) throw new ConflictError("หมดเวลาการเดิมพันสำหรับงวดนี้");
+      additions.push(await planNewPart(actor, { id: newToken(), agent, draw, items, rules }));
+    }
+  }
+  return { primary, edits, additions, rules };
+}
+
+/**
+ * เพิ่มรายการเข้าบิลที่บันทึกแล้ว ได้ทุกประเภทหวย ไม่ว่าบิลนั้นมีประเภทนั้นอยู่แล้วหรือไม่
+ *
+ * ประเภทที่มีอยู่แล้วแก้ผ่านเส้นทางแก้บิลเดิม ประเภทใหม่เป็นบิลย่อยที่ชี้ใบหลักและใช้เลขบิลเดิม ทุกส่วนอยู่ใน
+ * batch เดียว ส่วนใดไม่ผ่าน (เลขเต็ม งวดปิด วงเงิน) ไม่มีส่วนใดถูกบันทึก
+ *
+ * จองใบหลักด้วย writeToken ทุกครั้ง คำขอที่แข่งกันจึงสำเร็จได้คำขอเดียว ไม่มีทางได้ประเภทเดียวกันสองส่วน
+ */
+export async function addItemsToSlip(actor: Actor, billId: string, input: AddToSlipInput): Promise<void> {
+  requirePermission(actor, "bill.editBeforeCutoff");
+  const title = input.title.trim();
+  if (!title) throw new ValidationError("กรุณากรอกชื่อลูกค้า");
+
+  const plan = await planAddToSlip(actor, billId, title, input);
+  if (!plan) return;
+  const { primary, additions } = plan;
+  const now = new Date();
+  const edits = plan.edits.map((edit) => ({ ...edit, ...billEditBatch(actor, edit, title, "เพิ่มรายการเข้าบิลจากหน้าสร้างบิล", now) }));
+  const token = newToken();
+  try {
+    await runBatch([
+      ...additions.map(({ bill }) => bill.drawId).sort().map(touchDrawStatement),
+      ...(edits.some(({ bill }) => bill.id === primary.id) ? [] : [
+        execute(Prisma.sql`
+          UPDATE ${batchTable("bills")} SET "writeToken" = ${token}, "updatedAt" = ${now}
+           WHERE "id" = ${primary.id} AND COALESCE("writeToken", '') = ${primary.writeToken ?? ""}`),
+        guardClaimed("bills", primary.id, token),
+      ]),
+      ...edits.flatMap(({ statements }) => statements),
+      ...additions.flatMap((part, index) => newPartStatements(actor, part, {
+        title, slipId: primary.id, submissionKey: null, source: "ADD_TO_SLIP", rules: plan.rules, now,
+        createdAt: new Date(now.getTime() + index), existingSequence: primary.drawSequence!,
+      })),
+    ]);
+  } catch (error) {
+    if (error instanceof BatchGuardError) {
+      // แพ้คำขอที่แข่งกัน: ถ้าบิลตรงกับที่ขอแล้วคือกดซ้ำ ถือว่าสำเร็จ ถ้าไม่ใช่ ตรวจใหม่เพื่อให้ได้เหตุผลจริง
+      if (await planAddToSlip(actor, billId, title, input) === null) return;
+      throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาโหลดหน้าใหม่แล้วเพิ่มรายการอีกครั้ง");
+    }
+    if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
+      for (const part of [...edits, ...additions.map((addition) => addition.plan)]) {
+        const rejected = await overCapError(part, "เพิ่มรายการ");
+        if (rejected instanceof BillItemsRejectedError) throw rejected;
+      }
+      throw new ConflictError("เลขเต็มระหว่างเพิ่มรายการ กรุณาลองใหม่");
+    }
+    throw error;
+  }
+  for (const { bill, shouldRecalculate } of edits) {
+    if (!shouldRecalculate) continue;
+    await calculateSettlement(actor, bill.drawId);
+    await approveSettlement(actor, bill.drawId);
+  }
 }
 
 export async function listBills(actor: Actor, filter: { drawId?: string; status?: BillStatus }) {

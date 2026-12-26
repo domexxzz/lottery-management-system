@@ -13,7 +13,8 @@ import { LotteryTypePicker } from "./LotteryTypePicker";
 import "./new-bill.css";
 import "./bet-slip.css";
 import { moneyDecimal, rateDecimal } from "@/lib/money";
-import { getBill } from "@/lib/bills/service";
+import { canEditBillItems, slipVersion } from "@/lib/bills/service";
+import { getSlipBills } from "@/lib/bills/slips";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,12 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
 
   const query = await searchParams;
   const appendTo = first(query.appendTo);
-  const appendBill = appendTo ? await getBill(actor, appendTo) : null;
+  // เพิ่มรายการเข้าบิลเดิม: โหลดทั้งใบทุกประเภทหวย ไม่ใช่เฉพาะส่วนที่เปิดอยู่
+  const appendSlip = appendTo ? await getSlipBills(actor, appendTo) : null;
+  const appendParts = appendSlip?.parts.filter((part) => part.status !== "CANCELLED") ?? [];
+  if (appendTo && !appendParts.some((part) => canEditBillItems(actor, part))) redirect(`/bills/${appendTo}`);
+  const appendBill = appendParts.find((part) => part.id === appendTo) ?? appendParts[0] ?? null;
+  const appendPartByType = new Map(appendParts.map((part) => [part.draw.lotteryType, part]));
   const rawLottery = first(query.lottery);
   const selectedLottery = SUPPORTED.find((value) => value === (appendBill?.draw.lotteryType ?? rawLottery));
   const drawSelect = { id: true, name: true, drawDate: true, lotteryType: true, cutoffAt: true, status: true, numberCap: true } as const;
@@ -59,17 +65,6 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
     take: 36,
     select: drawSelect,
   });
-  if (appendBill && !allOpenDraws.some((draw) => draw.id === appendBill.drawId)) {
-    allOpenDraws.push({
-      id: appendBill.drawId,
-      name: appendBill.draw.name,
-      drawDate: appendBill.draw.drawDate,
-      lotteryType: appendBill.draw.lotteryType,
-      cutoffAt: appendBill.draw.cutoffAt,
-      status: appendBill.draw.status,
-      numberCap: null,
-    });
-  }
   if (!selectedLottery) {
     const firstOf = (type: SupportedLottery) => {
       const draw = allOpenDraws.find((row) => row.lotteryType === type);
@@ -93,8 +88,9 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
   // บิลเดียวเพิ่มได้ทุกประเภทหวย จึงแสดงครบทั้ง 3 แท็บเสมอ
   // ถ้าประเภทใดยังไม่มีงวดเปิดรับ จะแสดงงวดล่าสุดเป็นสถานะปิดรับแทนการซ่อนแท็บ
   // ผู้ใช้จึงเข้าใจได้ทันทีว่าประเภทนั้นมีในระบบ แต่ต้องรอสร้าง/เปิดงวดก่อนจึงแทงได้
-  const slipTypes = appendBill ? [appendBill.draw.lotteryType as SupportedLottery] : [...SUPPORTED];
-  const missingOpenTypes = slipTypes.filter((type) => !allOpenDraws.some((draw) => draw.lotteryType === type));
+  // บิลร่างยังไม่มีเลขบิล จึงเพิ่มประเภทอื่นไม่ได้จนกว่าจะยืนยัน
+  const slipTypes = appendBill && appendBill.drawSequence === null ? [appendBill.draw.lotteryType as SupportedLottery] : [...SUPPORTED];
+  const missingOpenTypes = slipTypes.filter((type) => !appendPartByType.has(type) && !allOpenDraws.some((draw) => draw.lotteryType === type));
   const latestMissingDraws = await Promise.all(missingOpenTypes.map((type) => prisma.draw.findFirst({
     where: { ...orgScope(actor), lotteryType: type },
     orderBy: { cutoffAt: "desc" },
@@ -102,11 +98,22 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
   })));
   const fallbackByType = new Map(latestMissingDraws.filter((draw) => draw !== null).map((draw) => [draw.lotteryType, draw] as const));
   const drawsByType = new Map(slipTypes.map((type) => {
-    const open = allOpenDraws.filter((draw) => draw.lotteryType === type);
+    // ประเภทที่บิลมีอยู่แล้วเพิ่มได้เฉพาะงวดเดิมของบิล
+    const part = appendPartByType.get(type);
+    const existing = part && (allOpenDraws.find((draw) => draw.id === part.drawId) ?? { ...part.draw, id: part.drawId, numberCap: null });
+    const open = existing ? [existing] : allOpenDraws.filter((draw) => draw.lotteryType === type);
     const fallback = fallbackByType.get(type);
     return [type, open.length > 0 ? open : fallback ? [fallback] : []] as const;
   }));
-  const selectedDraws = drawsByType.get(selectedLottery) ?? [];
+  const isDrawOpen = (draw: { id: string; status: string; cutoffAt: Date }) => {
+    const part = appendParts.find((row) => row.drawId === draw.id);
+    return part ? canEditBillItems(actor, part) : draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now();
+  };
+  // ส่วนที่เปิดมาอาจปิดรับแล้ว เริ่มที่ประเภทแรกที่ยังเพิ่มได้
+  const initialLottery = appendBill
+    ? [selectedLottery, ...slipTypes].find((type) => drawsByType.get(type)?.some(isDrawOpen)) ?? selectedLottery
+    : selectedLottery;
+  const selectedDraws = drawsByType.get(initialLottery) ?? [];
   const draws = [...drawsByType.values()].flat();
   const drawIds = draws.map((draw) => draw.id);
   const counterPeriods = drawIds.map(billSequencePeriod);
@@ -234,15 +241,13 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
               dateLabel: drawDateLabel(draw),
               cutoffAt: draw.cutoffAt.toISOString(),
               cutoffLabel: CUTOFF_LABEL.format(draw.cutoffAt),
-              open: draw.id === appendBill?.drawId
-                ? actor.role === "OWNER" || (draw.status !== "CLOSED" && appendBill.draw.officialNumber === null && appendBill.draw._count.results === 0 && appendBill.draw._count.settlements === 0)
-                : draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now(),
+              open: isDrawOpen(draw),
             })),
             prizeTypes: prizeTypes
               .filter((prizeType) => prizeType.lotteryType === type)
               .map(({ lotteryType: _lotteryType, ...prizeType }) => ({ ...prizeType, payoutRate: rateDecimal(prizeType.payoutRate).toFixed(4) })),
           })).filter((item) => item.draws.length > 0 && item.prizeTypes.length > 0)}
-          initialLottery={selectedLottery}
+          initialLottery={initialLottery}
           laoSetPayouts={laoSetPayouts}
           restrictions={restrictions}
           representatives={slipRepresentatives}
@@ -250,19 +255,25 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
           ownNextBillSequenceByDraw={nextByDraw(ownAgent)}
           serverNow={Date.now()}
           // ร่างเดียวต่อผู้ใช้ เพราะบิลเดียวรวมได้หลายประเภทหวย
-          draftScope={appendBill ? `${actor.userId}:append:${appendBill.id}` : `${actor.userId}:slip`}
-          initialBill={appendBill ? {
-            id: appendBill.id,
+          // ร่างของการเพิ่มรายการผูกกับรุ่นของบิล บิลถูกแก้แล้วร่างเก่าใช้ไม่ได้
+          draftScope={appendSlip ? `${actor.userId}:append:${slipVersion(appendSlip.parts)}` : `${actor.userId}:slip`}
+          initialBill={appendSlip && appendBill ? {
+            id: appendSlip.primaryId,
+            version: slipVersion(appendSlip.parts),
+            sequence: appendBill.drawSequence,
             title: appendBill.title,
             representativeId: initialRepresentativeId,
-            lotteryType: appendBill.draw.lotteryType,
-            drawId: appendBill.drawId,
-            entries: appendBill.items.map((item) => ({
-              drawId: appendBill.drawId,
+            entries: appendParts.filter((part) => canEditBillItems(actor, part)).flatMap((part) => part.items.map((item) => ({
+              drawId: part.drawId,
               prizeTypeId: item.prizeTypeId,
               number: item.number,
               stake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
               quantity: item.quantity,
+            }))),
+            closedParts: appendParts.filter((part) => !canEditBillItems(actor, part)).map((part) => ({
+              label: `${lotteryLabel(part.draw.lotteryType)} งวด ${drawDateLabel(part.draw)}`,
+              itemCount: part.items.length,
+              total: moneyDecimal(part.totalStake).toNumber(),
             })),
           } : undefined}
         />

@@ -4,7 +4,7 @@ import { getActor } from "@/lib/auth/context";
 import { withItemCounts } from "@/lib/bills/item-counts";
 import { prisma } from "@/lib/db";
 import { can } from "@/lib/auth/permissions";
-import { getBill } from "@/lib/bills/service";
+import { canEditBillItems, getBill } from "@/lib/bills/service";
 import { canTransition } from "@/lib/bills/lifecycle";
 import { NotFoundError } from "@/lib/errors";
 import { ConfirmButton, DeleteBillForm, EditBillForm } from "./BillActions";
@@ -53,8 +53,7 @@ export default async function BillDetailPage({
   const noResultYet = bill.draw.officialNumber === null && bill.draw._count.results === 0 && bill.draw._count.settlements === 0;
   const managerWindow = isManager && noResultYet && (bill.draw.status === "OPEN" || bill.draw.status === "LOCKED");
   const editableStatus = bill.status === "CONFIRMED" || bill.status === "DRAFT" || (isManager && bill.status === "LOCKED");
-  const ownerCanEdit = actor.role === "OWNER" && bill.status !== "CANCELLED";
-  const canEditBill = ownerCanEdit || ((beforeCutoff || managerWindow) && editableStatus && can(actor.role, "bill.editBeforeCutoff"));
+  const canEditBill = canEditBillItems(actor, bill);
   const canDeleteBill = (beforeCutoff || managerWindow) && editableStatus && can(actor.role, "bill.delete");
   const canDeleteEvidence = can(actor.role, "evidence.delete");
 
@@ -78,7 +77,12 @@ export default async function BillDetailPage({
         id: true,
         status: true,
         totalStake: true,
-        draw: { select: { name: true, drawDate: true, cutoffAt: true, lotteryType: true } },
+        draw: {
+          select: {
+            name: true, drawDate: true, cutoffAt: true, lotteryType: true, status: true, officialNumber: true,
+            _count: { select: { results: true, settlements: true } },
+          },
+        },
       },
     })),
   ]);
@@ -89,14 +93,9 @@ export default async function BillDetailPage({
   const detailedParts = viewAll
     ? await Promise.all(slipParts.map((part) => part.id === bill.id ? Promise.resolve(bill) : getBill(actor, part.id)))
     : [];
-  const manageableBillIds = detailedParts.filter((part) => {
-    const partBeforeCutoff = part.draw.status === "OPEN" && Date.now() < part.draw.cutoffAt.getTime();
-    const partNoResult = part.draw.officialNumber === null && part.draw._count.results === 0 && part.draw._count.settlements === 0;
-    const partManagerWindow = isManager && partNoResult && (part.draw.status === "OPEN" || part.draw.status === "LOCKED");
-    const partEditableStatus = part.status === "CONFIRMED" || part.status === "DRAFT" || (isManager && part.status === "LOCKED");
-    return (actor.role === "OWNER" && part.status !== "CANCELLED")
-      || ((partBeforeCutoff || partManagerWindow) && partEditableStatus && can(actor.role, "bill.editBeforeCutoff"));
-  }).map((part) => part.id);
+  const manageableBillIds = detailedParts.filter((part) => canEditBillItems(actor, part)).map((part) => part.id);
+  // เพิ่มรายการได้ตราบที่ยังมีประเภทใดในบิลแก้ได้ แม้ส่วนที่เปิดดูอยู่ปิดรับแล้ว
+  const canAddItems = can(actor.role, "bill.create") && slipParts.some((part) => canEditBillItems(actor, part));
   const activeParts = slipParts.filter((part) => part.status !== "CANCELLED");
   const slipTotal = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalStake).toNumber(), 0);
   const slipItemCount = activeParts.reduce((sum, part) => sum + part._count.items, 0);
@@ -148,7 +147,7 @@ export default async function BillDetailPage({
             {slipCode && <p className="bill-detail-code">รหัสบิล <strong>{slipCode}</strong></p>}
           </div>
           <nav className="bill-detail-tools" aria-label="เครื่องมือบิล">
-            {canEditBill && <Link href={`/bills/new?appendTo=${bill.id}&lottery=${bill.draw.lotteryType}`} className="slip-outline-button">+ เพิ่มรายการเข้าบิล</Link>}
+            {canAddItems && <Link href={`/bills/new?appendTo=${bill.id}&lottery=${bill.draw.lotteryType}`} className="slip-outline-button">+ เพิ่มรายการเข้าบิล</Link>}
             {canEditBill && <Link href={`/bills/${bill.id}?view=${bill.id}&edit=1#bill-edit`} className="slip-primary-button">แก้ไขบิล</Link>}
             <Link href={`/bills/${bill.id}/print`} target="_blank" className="slip-outline-button">พิมพ์บิล</Link>
             <Link href={`/bills/${bill.id}/print?format=slip`} target="_blank" className="slip-outline-button">พิมพ์สลิป</Link>
