@@ -90,7 +90,7 @@ export async function GET(request: Request) {
         { label: "ยอดขายรวม", value: rows.reduce((sum, row) => sum + row.sales, 0), type: "money", unit: "บาท" },
         { label: "จ่ายรางวัลรวม", value: rows.reduce((sum, row) => sum + row.payout, 0), type: "money", unit: "บาท" },
         { label: "ค่าคอมหวยไทย", value: rows.reduce((sum, row) => sum + row.thaiCommission, 0), type: "money", unit: "บาท" },
-        { label: "ค่าคอมหวยลาวและหวยลาวชุด", value: rows.reduce((sum, row) => sum + row.laoCommission, 0), type: "money", unit: "บาท" },
+        { label: "ค่าคอมหวยลาว", value: rows.reduce((sum, row) => sum + row.laoCommission, 0), type: "money", unit: "บาท" },
         { label: "ค่าคอมมิชชันรวม", value: rows.reduce((sum, row) => sum + row.commission, 0), type: "money", unit: "บาท" },
         { label: "ยอดสุทธิรวม", value: rows.reduce((sum, row) => sum + row.net, 0), type: "money", unit: "บาท" },
       ],

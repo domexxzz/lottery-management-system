@@ -58,7 +58,7 @@ function appUrl(path: string): string {
 function targetLine(status: PromotionStatus): string {
   const parts: string[] = [];
   if (status.thai) parts.push(`หวยรัฐบาล ${status.thai.minGross.toFixed(0)} → ${status.thai.rate.toFixed(2)}%`);
-  if (status.lao) parts.push(`หวยลาว Family ${status.lao.minGross.toFixed(0)} → ${status.lao.rate.toFixed(2)}%`);
+  if (status.lao) parts.push(`หวยลาว ${status.lao.minGross.toFixed(0)} → ${status.lao.rate.toFixed(2)}%`);
   return parts.join(" · ");
 }
 

@@ -48,7 +48,7 @@ export function AgentBillFilters({
   to: string;
   /** งวดที่ผู้ใช้เลือกเองใน URL ("" = ใช้ค่าเริ่มต้นของขอบเขต) */
   drawId: string;
-  /** งวดจริงหลายงวดจากหน้า Dashboard เช่นลาวและลาวชุดคู่กัน */
+  /** งวดจริงหลายงวดจากหน้า Dashboard เช่นงวดหวยลาวซึ่งเก็บเป็นสองงวดคู่กัน */
   drawIds: string;
   /** งวดที่กรองอยู่จริง เช่นงวดปัจจุบันที่ระบบเลือกให้ */
   defaultDrawId: string;
@@ -151,8 +151,7 @@ export function AgentBillFilters({
   // ตัวกรองที่ใช้อยู่ แสดงเป็นชิปใต้ช่องค้นหาบนมือถือ กดชิปเพื่อเอาตัวกรองนั้นออก
   const chips: { key: string; label: string; clear: () => void }[] = [];
   if (drawIds) {
-    const count = drawIds.split(",").filter(Boolean).length;
-    chips.push({ key: "draws", label: count > 1 ? `งวดที่เลือก ${count} ประเภทหวย` : "งวดที่เลือก", clear: () => apply({ draws: "" }) });
+    chips.push({ key: "draws", label: draws.find((option) => option.value === defaultDrawId)?.label ?? "งวดที่เลือก", clear: () => apply({ draws: "" }) });
   }
   if (draw) {
     chips.push({ key: "draw", label: draws.find((option) => option.value === draw)?.label ?? "งวดที่เลือก", clear: () => { setDraw(""); apply({ draw: "" }); } });

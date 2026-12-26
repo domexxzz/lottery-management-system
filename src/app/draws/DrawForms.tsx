@@ -162,14 +162,12 @@ export function CreateDrawForm({ automaticDrawDate, createdDrawDates, prizeTypes
   );
 }
 
-export function LockDrawForm({ drawId, paired = false }: { drawId: string; paired?: boolean }) {
+export function LockDrawForm({ drawId }: { drawId: string }) {
   const [state, formAction, pending] = useActionState(lockDrawAction, INITIAL);
 
   return (
     <form action={formAction} onSubmit={(event) => {
-      const confirmation = paired
-        ? "ปิดรับหวยลาวและหวยลาวชุดคู่นี้พร้อมกัน และยกเลิกบิลร่างที่ค้างอยู่ใช่ไหม?"
-        : "ปิดรับงวดนี้และยกเลิกบิลร่างที่ค้างอยู่ใช่ไหม?";
+      const confirmation = "ปิดรับงวดนี้และยกเลิกบิลร่างที่ค้างอยู่ใช่ไหม?";
       if (!window.confirm(confirmation)) event.preventDefault();
     }}>
       <input type="hidden" name="drawId" value={drawId} />
@@ -180,7 +178,7 @@ export function LockDrawForm({ drawId, paired = false }: { drawId: string; paire
       )}
       {state.message !== null && <p role="status">{state.message}</p>}
       <button type="submit" disabled={pending}>
-        {pending ? "กำลังปิดงวด..." : paired ? "ปิดคู่งวดตอนนี้" : "ปิดงวดตอนนี้"}
+        {pending ? "กำลังปิดงวด..." : "ปิดงวดตอนนี้"}
       </button>
     </form>
   );
@@ -244,22 +242,19 @@ export function EditDrawScheduleForm({
 export function ReopenDrawForm({
   drawId,
   drawName,
-  paired = false,
   suggestedCutoffAt,
 }: {
   drawId: string;
   drawName: string;
-  paired?: boolean;
   suggestedCutoffAt: string;
 }) {
   const [state, formAction, pending] = useActionState(reopenDrawAction, INITIAL);
   const [cutoffAt, setCutoffAt] = useState(suggestedCutoffAt);
 
   return <details className="reopen-draw-form">
-    <summary>{paired ? "เปิดรับคู่งวดอีกครั้ง" : "เปิดรับอีกครั้ง"}</summary>
+    <summary>เปิดรับอีกครั้ง</summary>
     <form action={formAction} onSubmit={(event) => {
-      const target = paired ? "หวยลาวและหวยลาวชุดคู่นี้" : `งวด “${drawName}”`;
-      if (!window.confirm(`เปิดรับ${target}อีกครั้งจนถึงเวลาที่กำหนดใช่ไหม?`)) event.preventDefault();
+      if (!window.confirm(`เปิดรับงวด “${drawName}” อีกครั้งจนถึงเวลาที่กำหนดใช่ไหม?`)) event.preventDefault();
     }}>
       <input type="hidden" name="drawId" value={drawId} />
       <input type="hidden" name="cutoffAt" value={cutoffAt} />
@@ -305,22 +300,26 @@ function nextLaoDrawDate(now: Date): string {
 }
 
 type LaoType = "LAO" | "LAO_SET";
-const LAO_LABEL: Record<LaoType, string> = { LAO: "หวยลาว", LAO_SET: "หวยลาวชุด" };
+/** สิ่งที่งวดหวยลาวเปิดรับ แยกให้เลือกเฉพาะตอนสร้าง ส่วนที่อื่นเป็นหวยลาวงวดเดียว */
+const LAO_SIDES: { value: LaoType; label: string; detail: string }[] = [
+  { value: "LAO", label: "เลข 2-3 ตัว", detail: "บน ล่าง หน้า ท้าย และโต๊ด" },
+  { value: "LAO_SET", label: "แบบชุด 4 ตัว", detail: "ชุดละ 30 / 60 / 120 บาท ลุ้น 8 รางวัล" },
+];
 
 /**
- * สร้างงวดหวยลาว หรือหวยลาวชุด
+ * สร้างงวดหวยลาว
  *
  * ระบบใส่ค่ามาตรฐานให้ (วันจันทร์–ศุกร์ถัดไป เปิด 10:00 รับถึง 20:30 ออกผล 20:30) แก้ได้ทุกช่อง
- * เลือกสร้างอีกประเภทของวันเดียวกันพร้อมกันได้ เพราะใช้ผลชุดเดียวกัน
+ * ปกติเปิดรับทั้งเลข 2-3 ตัวและแบบชุดในงวดเดียว เอาออกฝั่งใดฝั่งหนึ่งได้ ใช้ผลชุดเดียวกัน
  */
-export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { lotteryType: LaoType; createdDates: { date: string; lotteryType: string }[]; prizeTypes: CreationPrizeType[] }) {
+export function CreateLaoDrawForm({ createdDates, prizeTypes }: { createdDates: { date: string; lotteryType: string }[]; prizeTypes: CreationPrizeType[] }) {
   const [state, formAction, pending] = useActionState(createLaoDrawAction, INITIAL);
   const formRef = useRef<HTMLFormElement>(null);
   const reviewRef = useRef<HTMLDialogElement>(null);
   const reviewConfirmedRef = useRef(false);
   const [reviewEditing, setReviewEditing] = useState(false);
   const [restrictions, setRestrictions] = useState<RestrictionDraft[]>([]);
-  const companion: LaoType = lotteryType === "LAO" ? "LAO_SET" : "LAO";
+  const [sides, setSides] = useState<LaoType[]>(["LAO", "LAO_SET"]);
   const [drawDate, setDrawDate] = useState(() => nextLaoDrawDate(new Date()));
   // null = ใช้เวลามาตรฐานของวันออกผล · ตั้งเองแล้วเปลี่ยนวันออกผลก็ไม่ถูกเขียนทับ
   const [customOpensAt, setOpensAt] = useState<string | null>(null);
@@ -330,19 +329,30 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
   const opensAt = customOpensAt ?? defaultAt(LAO_DEFAULT_TIMES.opens);
   const cutoffAt = customCutoffAt ?? defaultAt(LAO_DEFAULT_TIMES.cutoff);
   const resultAt = customResultAt ?? defaultAt(LAO_DEFAULT_TIMES.result);
-  const [withCompanion, setWithCompanion] = useState(false);
-  const existing = new Set(createdDates.filter((row) => row.date === drawDate).map((row) => row.lotteryType));
-  const mainExists = existing.has(lotteryType);
-  const companionExists = existing.has(companion);
+  const isDuplicate = createdDates.some((row) => row.date === drawDate && sides.includes(row.lotteryType as LaoType));
   const weekend = drawDate !== "" && !isLaoDrawDay(drawDate);
 
-  function changeCompanion(enabled: boolean) {
-    setWithCompanion(enabled);
-    if (!enabled) {
-      const allowedIds = new Set(prizeTypes.filter((item) => item.lotteryType === lotteryType).map((item) => item.id));
-      setRestrictions((current) => current.filter((row) => allowedIds.has(row.prizeTypeId)));
-    }
+  function toggleSide(side: LaoType, enabled: boolean) {
+    const next = LAO_SIDES.map((item) => item.value).filter((value) => value === side ? enabled : sides.includes(value));
+    if (next.length === 0) return;
+    setSides(next);
+    const allowedIds = new Set(prizeTypes.filter((item) => next.includes(item.lotteryType as LaoType)).map((item) => item.id));
+    setRestrictions((current) => current.filter((row) => allowedIds.has(row.prizeTypeId)));
   }
+
+  const sidePicker = (
+    <fieldset className="lao-sides">
+      <legend>เปิดรับ</legend>
+      {LAO_SIDES.map((side) => {
+        const checked = sides.includes(side.value);
+        return <label key={side.value} className="lao-companion">
+          <input type="checkbox" checked={checked} disabled={checked && sides.length === 1} onChange={(event) => toggleSide(side.value, event.target.checked)} />
+          <span>{side.label}</span>
+          <small>{side.detail}</small>
+        </label>;
+      })}
+    </fieldset>
+  );
 
   return (
     <form ref={formRef} action={formAction} className="lao-draw-form" onSubmit={(event) => {
@@ -353,18 +363,16 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
         return;
       }
       reviewConfirmedRef.current = false;
-      const duplicateNames = [mainExists ? LAO_LABEL[lotteryType] : null, withCompanion && companionExists ? LAO_LABEL[companion] : null].filter(Boolean);
-      if (duplicateNames.length > 0 && !window.confirm(`งวด${duplicateNames.join(" และ ")}ของวันนี้มีอยู่แล้ว ต้องการสร้างซ้ำหรือไม่?`)) event.preventDefault();
+      if (isDuplicate && !window.confirm("งวดหวยลาวของวันนี้มีอยู่แล้ว ต้องการสร้างซ้ำหรือไม่?")) event.preventDefault();
     }}>
       <input type="hidden" name="drawDate" value={drawDate} />
       <input type="hidden" name="opensAt" value={opensAt} />
       <input type="hidden" name="cutoffAt" value={cutoffAt} />
       <input type="hidden" name="resultAt" value={resultAt} />
-      <input type="hidden" name="lotteryType" value={lotteryType} />
-      {withCompanion && <input type="hidden" name="lotteryType" value={companion} />}
+      {sides.map((side) => <input key={side} type="hidden" name="lotteryType" value={side} />)}
       <input type="hidden" name="restrictions" value={JSON.stringify(restrictions)} />
 
-      <section className="draw-manual-settings lao-draw-settings" aria-label={`ตั้งค่างวด${LAO_LABEL[lotteryType]}`}>
+      <section className="draw-manual-settings lao-draw-settings" aria-label="ตั้งค่างวดหวยลาว">
         <label htmlFor="laoDrawDate">วันออกผล
           <DatePicker id="laoDrawDate" value={drawDate} onChange={setDrawDate} required />
         </label>
@@ -375,13 +383,9 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
       <p className="draw-form-note">ค่าเริ่มต้น: ออกผลจันทร์–ศุกร์ 20:30 น. เปิดรับ 10:00 รับถึง 20:30 แก้ได้ทุกช่อง ไม่ผูกกัน</p>
       <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} resultAt={resultAt} />
       {weekend && <p className="draw-duplicate-warning" role="status"><strong>วันที่เลือกเป็นวันเสาร์หรืออาทิตย์</strong><span>ปกติหวยลาวไม่ออกวันนี้ ตรวจให้แน่ใจก่อนสร้าง</span></p>}
-      {(mainExists || (withCompanion && companionExists)) && <p className="draw-duplicate-warning" role="status"><strong>กำลังสร้างงวดซ้ำ</strong><span>งวด{[mainExists ? LAO_LABEL[lotteryType] : null, withCompanion && companionExists ? LAO_LABEL[companion] : null].filter(Boolean).join(" และ ")}ของวันนี้มีอยู่แล้ว ระบบจะเก็บงวดใหม่เป็นคนละงวด</span></p>}
+      {isDuplicate && <p className="draw-duplicate-warning" role="status"><strong>กำลังสร้างงวดซ้ำ</strong><span>งวดหวยลาวของวันนี้มีอยู่แล้ว ระบบจะเก็บงวดใหม่เป็นคนละงวด</span></p>}
 
-      <label className="lao-companion">
-        <input type="checkbox" checked={withCompanion} onChange={(event) => changeCompanion(event.target.checked)} />
-        <span>สร้าง{LAO_LABEL[companion]}ของวันเดียวกันด้วย</span>
-        <small>{companionExists ? `มีงวด${LAO_LABEL[companion]}ของวันนี้แล้ว ติ๊กแล้วจะสร้างซ้ำ` : "ใช้ผลชุดเดียวกัน ลงผลครั้งเดียวได้ทั้งสองงวด"}</small>
-      </label>
+      {sidePicker}
 
       {state.error !== null && <p className="error" role="alert">{state.error}</p>}
       {state.message !== null && <p role="status">{state.message}</p>}
@@ -394,29 +398,30 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
 
       <dialog ref={reviewRef} className="draw-create-review" aria-labelledby="lao-create-review-title" onClose={() => setReviewEditing(false)}>
         <div className="draw-create-review-body">
-          <header><div><p>ตรวจสอบก่อนสร้าง</p><h3 id="lao-create-review-title">สรุปงวด{LAO_LABEL[lotteryType]}</h3></div><button type="button" aria-label="ปิด" onClick={() => reviewRef.current?.close()}>×</button></header>
+          <header><div><p>ตรวจสอบก่อนสร้าง</p><h3 id="lao-create-review-title">สรุปงวดหวยลาว</h3></div><button type="button" aria-label="ปิด" onClick={() => reviewRef.current?.close()}>×</button></header>
           <dl className="draw-create-review-summary">
             <div><dt>ชื่องวด</dt><dd>งวด {drawDate || "ยังไม่ได้กำหนด"}</dd></div>
-            <div><dt>ประเภทหวย</dt><dd>{LAO_LABEL[lotteryType]}{withCompanion ? ` + ${LAO_LABEL[companion]}` : ""}</dd></div>
-            <div><dt>เปิดรับ</dt><dd>{displayDateTime(opensAt)}</dd></div>
-            <div><dt>ปิดรับ</dt><dd>{displayDateTime(cutoffAt)}</dd></div>
+            <div><dt>ประเภทหวย</dt><dd>หวยลาว</dd></div>
+            <div><dt>เปิดรับ</dt><dd>{LAO_SIDES.filter((side) => sides.includes(side.value)).map((side) => side.label).join(" และ ")}</dd></div>
+            <div><dt>เวลาเปิดรับ</dt><dd>{displayDateTime(opensAt)}</dd></div>
+            <div><dt>เวลาปิดรับ</dt><dd>{displayDateTime(cutoffAt)}</dd></div>
             <div><dt>ออกผล</dt><dd>{displayDateTime(resultAt)}</dd></div>
             <div><dt>เลขอั้น</dt><dd className={restrictions.some((row) => row.kind === "REDUCED_RATE") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "REDUCED_RATE").length || "ยังไม่ได้ตั้ง"}</dd></div>
             <div><dt>เลขเต็ม</dt><dd className={restrictions.some((row) => row.kind === "CLOSED") ? "is-set" : "is-unset"}>{restrictions.filter((row) => row.kind === "CLOSED").length || "ยังไม่ได้ตั้ง"}</dd></div>
           </dl>
           <DrawTimeNotice opensAt={opensAt} cutoffAt={cutoffAt} resultAt={resultAt} />
-          <RestrictionDraftEditor rows={restrictions} setRows={setRestrictions} prizeTypes={prizeTypes.filter((item) => item.lotteryType === lotteryType || (withCompanion && item.lotteryType === companion))} />
+          <RestrictionDraftEditor rows={restrictions} setRows={setRestrictions} prizeTypes={prizeTypes.filter((item) => sides.includes(item.lotteryType as LaoType))} />
           {reviewEditing && <section className="draw-create-review-edit is-lao" aria-label="แก้ไขข้อมูลงวดก่อนสร้าง">
             <label htmlFor="reviewLaoDrawDate">วันออกผล<DatePicker id="reviewLaoDrawDate" value={drawDate} onChange={setDrawDate} required /></label>
             <label htmlFor="reviewLaoResultAt">เวลาออกผล<DateTimePicker id="reviewLaoResultAt" value={resultAt} onChange={setResultAt} required /></label>
             <label htmlFor="reviewLaoOpensAt">วันเวลาเปิดรับ<DateTimePicker id="reviewLaoOpensAt" value={opensAt} onChange={setOpensAt} required /></label>
             <label htmlFor="reviewLaoCutoffAt">วันเวลาปิดรับ<DateTimePicker id="reviewLaoCutoffAt" value={cutoffAt} onChange={setCutoffAt} required /></label>
-            <label className="lao-companion"><input type="checkbox" checked={withCompanion} onChange={(event) => changeCompanion(event.target.checked)} /><span>สร้าง{LAO_LABEL[companion]}ด้วย</span></label>
+            {sidePicker}
           </section>}
           <footer>
             <button type="button" className="secondary-button" onClick={() => setReviewEditing((value) => !value)}>{reviewEditing ? "ดูสรุป" : "แก้ไขข้อมูล"}</button>
             <button type="button" className="secondary-button" onClick={() => reviewRef.current?.close()}>ยกเลิก</button>
-            <button type="button" onClick={() => { reviewConfirmedRef.current = true; reviewRef.current?.close(); formRef.current?.requestSubmit(); }}>ยืนยันสร้างงวด{LAO_LABEL[lotteryType]}{withCompanion ? ` + ${LAO_LABEL[companion]}` : ""}</button>
+            <button type="button" onClick={() => { reviewConfirmedRef.current = true; reviewRef.current?.close(); formRef.current?.requestSubmit(); }}>ยืนยันสร้างงวดหวยลาว</button>
           </footer>
         </div>
       </dialog>
@@ -424,7 +429,7 @@ export function CreateLaoDrawForm({ lotteryType, createdDates, prizeTypes }: { l
   );
 }
 
-type WizardType = "THAI_GOVERNMENT" | LaoType;
+type WizardType = "THAI_GOVERNMENT" | "LAO";
 
 /**
  * สร้างงวดแบบทีละขั้น: กดสร้างงวด → เลือกประเภทหวย → ตั้งวันและเวลา
@@ -448,8 +453,7 @@ export function CreateDrawWizard({ thai, laoCreated, prizeTypes }: {
   if (step === "type") {
     const options: { value: WizardType; title: string; detail: string }[] = [
       { value: "THAI_GOVERNMENT", title: "หวยรัฐบาล", detail: "เลือกวันออกผลได้ทุกวัน ระบบเสนองวดถัดไปและเวลาให้" },
-      { value: "LAO", title: "หวยลาว", detail: "ออกผลจันทร์–ศุกร์ 20:30 น. แทงได้ทุกเลข" },
-      { value: "LAO_SET", title: "หวยลาวชุด", detail: "เลขชุด 4 หลัก ลุ้น 8 รางวัล จ่ายรางวัลสูงสุดหนึ่งรางวัล" },
+      { value: "LAO", title: "หวยลาว", detail: "ออกผลจันทร์–ศุกร์ 20:30 น. เปิดรับทั้งเลข 2-3 ตัวและแบบชุดในงวดเดียว" },
     ];
     return (
       <div className="draw-wizard">
@@ -467,7 +471,7 @@ export function CreateDrawWizard({ thai, laoCreated, prizeTypes }: {
     );
   }
 
-  const title = step === "THAI_GOVERNMENT" ? "หวยรัฐบาล" : LAO_LABEL[step];
+  const title = step === "THAI_GOVERNMENT" ? "หวยรัฐบาล" : "หวยลาว";
   return (
     <div className="draw-wizard">
       <div className="draw-wizard-chosen">
@@ -476,7 +480,7 @@ export function CreateDrawWizard({ thai, laoCreated, prizeTypes }: {
       </div>
       {step === "THAI_GOVERNMENT"
         ? <CreateDrawForm {...thai} prizeTypes={prizeTypes.filter((item) => item.lotteryType === "THAI_GOVERNMENT")} autoPrepare />
-        : <CreateLaoDrawForm key={step} lotteryType={step} createdDates={laoCreated} prizeTypes={prizeTypes} />}
+        : <CreateLaoDrawForm createdDates={laoCreated} prizeTypes={prizeTypes} />}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { moneyDecimal, rateDecimal } from "@/lib/money";
 import type { SettlementStatus } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
+import { drawFamilyKey } from "@/lib/bills/slip-sql";
 import { prisma } from "@/lib/db";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
@@ -47,11 +48,10 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
   const laoDrawIds = scopedDraws.filter((draw) => draw.lotteryType === "LAO" || draw.lotteryType === "LAO_SET").map((draw) => draw.id);
   const baseWhere = { organizationId: actor.organizationId, ...drawWhere };
 
-  const [overall, thai, lao, statuses, promotionDraws, rateGroups] = await Promise.all([
+  const [overall, thai, lao, rateGroups] = await Promise.all([
     prisma.settlement.groupBy({
       by: ["agentId"],
       where: baseWhere,
-      _count: { _all: true },
       _sum: { gross: true, payout: true, commission: true, net: true },
     }),
     thaiDrawIds.length
@@ -60,12 +60,6 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
     laoDrawIds.length
       ? prisma.settlement.groupBy({ by: ["agentId"], where: { organizationId: actor.organizationId, drawId: { in: laoDrawIds } }, _sum: { commission: true } })
       : Promise.resolve([]),
-    prisma.settlement.groupBy({ by: ["agentId", "status"], where: baseWhere, _count: { _all: true } }),
-    /*
-     * นับงวดที่ใช้เรตโปรโมชั่น เพื่อให้คนจ่ายเงินรู้ว่าตัวเลขนี้ไม่ได้คิดจากเรตปกติล้วน ๆ
-     * ถ้าไม่บอก คนจ่ายจะเห็นแต่เรตปกติข้างยอดเงินแล้วคิดว่าระบบคำนวณผิด
-     */
-    prisma.settlement.groupBy({ by: ["agentId"], where: { ...baseWhere, commissionPromotionApplied: true }, _count: { _all: true } }),
     /*
      * อัตราที่ถูกใช้จริง แยกเรตปกติกับเรตโปรโมชั่น
      *
@@ -73,13 +67,29 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
      * คนจ่ายอธิบายให้ Agent ไม่ได้ว่าทำไมเดือนนี้ได้ไม่เท่าเดือนก่อน
      */
     prisma.settlement.groupBy({
-      by: ["agentId", "drawId", "commissionRateSnapshot", "commissionPromotionApplied"],
+      by: ["agentId", "drawId", "status", "commissionRateSnapshot", "commissionPromotionApplied"],
       where: baseWhere,
-      _count: { _all: true },
     }),
   ]);
 
-  const promotionByAgent = new Map(promotionDraws.map((row) => [row.agentId, row._count._all]));
+  const familyByDraw = new Map(scopedDraws.map((draw) => [draw.id, drawFamilyKey(draw)]));
+  /*
+   * จำนวนงวดนับแบบที่ผู้ใช้เห็น หวยลาวหนึ่งงวดมี Settlement สองแถว (เลข 2-3 ตัว กับแบบชุด)
+   * สถานะของงวดคือแถวที่ยังคืบหน้าน้อยที่สุด งวดที่มีฝั่งใดใช้เรตโปรโมชั่นนับว่าเข้าโปรฯ
+   * ต้องบอกว่ากี่งวดใช้เรตโปรฯ ไม่งั้นคนจ่ายเห็นแต่เรตปกติข้างยอดเงินแล้วคิดว่าระบบคำนวณผิด
+   */
+  const STATUS_PROGRESS: readonly SettlementStatus[] = ["DRAFT", "RECONCILED", "APPROVED"];
+  const drawsByAgent = new Map<string, Map<string, { status: SettlementStatus; promotion: boolean }>>();
+  for (const row of rateGroups) {
+    const draws = drawsByAgent.get(row.agentId) ?? new Map<string, { status: SettlementStatus; promotion: boolean }>();
+    const family = familyByDraw.get(row.drawId) ?? row.drawId;
+    const current = draws.get(family);
+    draws.set(family, {
+      status: current && STATUS_PROGRESS.indexOf(current.status) < STATUS_PROGRESS.indexOf(row.status) ? current.status : row.status,
+      promotion: (current?.promotion ?? false) || row.commissionPromotionApplied,
+    });
+    drawsByAgent.set(row.agentId, draws);
+  }
   const thaiDrawIdSet = new Set(thaiDrawIds);
   const ratesByAgent = new Map<string, {
     baseRates: Set<number>;
@@ -88,25 +98,25 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
     thaiPromotionRates: Set<number>;
     laoBaseRates: Set<number>;
     laoPromotionRates: Set<number>;
-    thaiPromotionDraws: number;
-    laoPromotionDraws: number;
+    thaiPromotionDraws: Set<string>;
+    laoPromotionDraws: Set<string>;
   }>();
   for (const row of rateGroups) {
     const entry = ratesByAgent.get(row.agentId) ?? {
       baseRates: new Set<number>(), promotionRates: new Set<number>(),
       thaiBaseRates: new Set<number>(), thaiPromotionRates: new Set<number>(),
       laoBaseRates: new Set<number>(), laoPromotionRates: new Set<number>(),
-      thaiPromotionDraws: 0, laoPromotionDraws: 0,
+      thaiPromotionDraws: new Set<string>(), laoPromotionDraws: new Set<string>(),
     };
     const rate = rateDecimal(row.commissionRateSnapshot).toNumber();
     (row.commissionPromotionApplied ? entry.promotionRates : entry.baseRates).add(rate);
     const isThai = thaiDrawIdSet.has(row.drawId);
     if (isThai) {
       (row.commissionPromotionApplied ? entry.thaiPromotionRates : entry.thaiBaseRates).add(rate);
-      if (row.commissionPromotionApplied) entry.thaiPromotionDraws += row._count._all;
+      if (row.commissionPromotionApplied) entry.thaiPromotionDraws.add(row.drawId);
     } else {
       (row.commissionPromotionApplied ? entry.laoPromotionRates : entry.laoBaseRates).add(rate);
-      if (row.commissionPromotionApplied) entry.laoPromotionDraws += row._count._all;
+      if (row.commissionPromotionApplied) entry.laoPromotionDraws.add(familyByDraw.get(row.drawId) ?? row.drawId);
     }
     ratesByAgent.set(row.agentId, entry);
   }
@@ -121,35 +131,28 @@ export async function loadCommissionPayoutReport(actor: Actor, query: Commission
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
   const thaiByAgent = new Map(thai.map((row) => [row.agentId, number(moneyDecimal(row._sum.commission))]));
   const laoByAgent = new Map(lao.map((row) => [row.agentId, number(moneyDecimal(row._sum.commission))]));
-  const statusesByAgent = new Map<string, { status: SettlementStatus; count: number }[]>();
-  for (const row of statuses) {
-    const values = statusesByAgent.get(row.agentId) ?? [];
-    values.push({ status: row.status, count: row._count._all });
-    statusesByAgent.set(row.agentId, values);
-  }
-
   const baseRows = overall.map((row) => {
     const agent = agentById.get(row.agentId);
-    const statusCounts = statusesByAgent.get(row.agentId) ?? [];
-    const draftCount = statusCounts.find((item) => item.status === "DRAFT")?.count ?? 0;
-    const reconciledCount = statusCounts.find((item) => item.status === "RECONCILED")?.count ?? 0;
-    const approvedCount = statusCounts.find((item) => item.status === "APPROVED")?.count ?? 0;
+    const agentDraws = [...(drawsByAgent.get(row.agentId)?.values() ?? [])];
+    const draftCount = agentDraws.filter((draw) => draw.status === "DRAFT").length;
+    const reconciledCount = agentDraws.filter((draw) => draw.status === "RECONCILED").length;
+    const approvedCount = agentDraws.filter((draw) => draw.status === "APPROVED").length;
     return {
       agentId: row.agentId,
       code: agent?.code ?? "-",
       name: agent?.name ?? "ไม่พบข้อมูล Agent",
       thaiRate: number(rateDecimal(agent?.commissionRate)),
       laoRate: number(rateDecimal(agent?.laoCommissionRate)),
-      drawCount: row._count._all,
-      promotionDrawCount: promotionByAgent.get(row.agentId) ?? 0,
+      drawCount: agentDraws.length,
+      promotionDrawCount: agentDraws.filter((draw) => draw.promotion).length,
       baseRates: sortedRates(ratesByAgent.get(row.agentId)?.baseRates),
       promotionRates: sortedRates(ratesByAgent.get(row.agentId)?.promotionRates),
       thaiBaseRates: sortedRates(ratesByAgent.get(row.agentId)?.thaiBaseRates),
       thaiPromotionRates: sortedRates(ratesByAgent.get(row.agentId)?.thaiPromotionRates),
-      thaiPromotionDrawCount: ratesByAgent.get(row.agentId)?.thaiPromotionDraws ?? 0,
+      thaiPromotionDrawCount: ratesByAgent.get(row.agentId)?.thaiPromotionDraws.size ?? 0,
       laoBaseRates: sortedRates(ratesByAgent.get(row.agentId)?.laoBaseRates),
       laoPromotionRates: sortedRates(ratesByAgent.get(row.agentId)?.laoPromotionRates),
-      laoPromotionDrawCount: ratesByAgent.get(row.agentId)?.laoPromotionDraws ?? 0,
+      laoPromotionDrawCount: ratesByAgent.get(row.agentId)?.laoPromotionDraws.size ?? 0,
       gross: number(moneyDecimal(row._sum.gross)),
       payout: number(moneyDecimal(row._sum.payout)),
       thaiCommission: thaiByAgent.get(row.agentId) ?? 0,

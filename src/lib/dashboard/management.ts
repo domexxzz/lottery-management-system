@@ -1,3 +1,4 @@
+import { countSlips, drawFamilyKey, slipKeyOf, slipTallies } from "@/lib/bills/slip-sql";
 import { recentSlips } from "@/lib/bills/slips";
 import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
@@ -6,6 +7,8 @@ import { orgScope, type Actor } from "@/lib/auth/context";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
+import { thresholdGrossOf } from "@/lib/agents/commission-basis";
+import { countVisibleDraws } from "@/lib/draws/family";
 import { drawDay } from "@/lib/draws/range";
 import { commissionOfSatang, moneyDecimal, netOfSatang, toRateE4, type RateE4, type Satang } from "@/lib/money";
 
@@ -103,15 +106,14 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
    * แลกกับการดึง Agent ทุกคนในองค์กรแทนเฉพาะคนที่ใช้ ซึ่งตาราง Agent มีหนึ่ง
    * แถวต่อตัวแทนหนึ่งราย เป็นหลักสิบถึงหลักร้อย ไม่ได้โตตามจำนวนบิล
    */
-  const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, pendingCancellations, anomalyCount, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates, agents] = await Promise.all([
-    prisma.bill.aggregate({ where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
+  const [totals, itemCount, perAgentDraw, recentBills, winnerTitles, awaitingClose, cancellationRows, activeAgents, settlementByDraw, settlementByAgent, winningGroups, losingGroups, settlementRates, agents, tallies] = await Promise.all([
+    prisma.bill.aggregate({ where: moneyWhere, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.count({ where: { bill: moneyWhere } }),
-    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
+    prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _sum: { totalStake: true, totalPayout: true } }),
     recentSlips(actor.organizationId, listWhere, 5),
     prisma.bill.groupBy({ by: ["title"], where: { ...moneyWhere, totalPayout: { gt: 0 } }, _count: { _all: true } }),
-    prisma.draw.count({ where: { ...scope, status: "SETTLED", ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) } }),
-    prisma.bill.count({ where: { ...listWhere, cancelRequestedAt: { not: null }, cancelledAt: null } }),
-    prisma.settlement.count({ where: { ...scope, net: { lt: 0 }, ...(drawScope.drawIds === undefined ? {} : { drawId: { in: drawScope.drawIds } }), ...(filters.agentId ? { agentId: filters.agentId } : {}) } }),
+    countVisibleDraws({ ...scope, status: "SETTLED", ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) }),
+    prisma.bill.findMany({ where: { ...listWhere, cancelRequestedAt: { not: null }, cancelledAt: null }, select: { id: true, slipId: true } }),
     prisma.agent.count({ where: { ...scope, status: "ACTIVE" } }),
     prisma.settlement.groupBy({
       by: ["drawId"],
@@ -126,18 +128,16 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     prisma.bill.groupBy({
       by: ["agentId", "drawId"],
       where: { ...settledWhere, totalPayout: { gt: 0 } },
-      _count: { _all: true },
       _sum: { totalStake: true, totalPayout: true },
     }),
     prisma.bill.groupBy({
       by: ["agentId", "drawId"],
       where: { ...settledWhere, totalPayout: { lte: 0 } },
-      _count: { _all: true },
       _sum: { totalStake: true, totalPayout: true },
     }),
     prisma.settlement.findMany({
       where: { ...scope, ...(drawScope.drawIds === undefined ? {} : { drawId: { in: drawScope.drawIds } }), ...(filters.agentId ? { agentId: filters.agentId } : {}) },
-      select: { drawId: true, agentId: true, commissionRateSnapshot: true, commission: true },
+      select: { drawId: true, agentId: true, commissionRateSnapshot: true, commission: true, net: true },
     }),
     prisma.agent.findMany({
       where: scope,
@@ -151,7 +151,17 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
         commissionPromotionLaoRate: true,
       },
     }),
+    // จำนวนบิลนับเป็นใบ บิลที่มีหลายประเภทหวยเป็นหนึ่งใบเหมือนหน้ารายการบิล
+    slipTallies({
+      organizationId: actor.organizationId,
+      agentId: filters.agentId || undefined,
+      drawIds: drawScope.drawIds,
+      statuses: selectedStatus ? COUNTED_STATUSES.filter((status) => status === selectedStatus) : COUNTED_STATUSES,
+      dateFrom: validFrom,
+      dateTo: validTo,
+    }),
   ]);
+  const tallied = (match: (row: (typeof tallies)[number]) => boolean) => tallies.filter(match).reduce((sum, row) => sum + row.count, 0);
 
   // งวดปัจจุบัน: งวดที่เลือก หรืองวดล่าสุดที่ยังไม่ปิด หรืองวดล่าสุด — ใช้รายการงวดที่ดึงมาแล้ว ไม่ query ซ้ำ
   const currentDraw = drawScope.selectedDraw
@@ -162,8 +172,9 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
 
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
 
-  /** อัตราของคู่ Agent × งวด คิดโปรโมชั่นจากยอดของงวดนั้น ไม่ใช่เรตปกติเสมอ */
-  const rateOf = (agentId: string, drawId: string, drawGross: number): number => {
+  /** อัตราของคู่ Agent × งวด คิดโปรโมชั่นจากยอดของงวดนั้น (หวยลาวรวมสองฝั่ง) ไม่ใช่เรตปกติเสมอ */
+  const thresholdGross = thresholdGrossOf(physicalDraws, perAgentDraw.map((row) => ({ agentId: row.agentId, drawId: row.drawId, gross: moneyDecimal(row._sum.totalStake) })));
+  const rateOf = (agentId: string, drawId: string): number => {
     const agent = agentById.get(agentId);
     const draw = physicalDrawById.get(drawId);
     if (!agent || !draw) return 0;
@@ -171,7 +182,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
       agent: agentPromotionOf(agent),
       lotteryType: draw.lotteryType,
       drawDay: drawDay(draw),
-      gross: new Prisma.Decimal(drawGross),
+      gross: thresholdGross(agentId, drawId),
     }).rate);
   };
 
@@ -196,7 +207,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     return sum + commissionOfSatang({
       gross: rowGross,
       payout: (row._sum.totalPayout ?? 0n) as Satang,
-      commissionRatePercent: toRateE4(rateOf(row.agentId, row.drawId, num(moneyDecimal(rowGross)))),
+      commissionRatePercent: toRateE4(rateOf(row.agentId, row.drawId)),
     });
   }, 0n) as Satang;
   const commission = num(moneyDecimal(commissionSatang));
@@ -218,7 +229,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
       payout: (totals._sum.totalPayout ?? 0n) as Satang,
       commission: commissionSatang,
     }))),
-    billCount: totals._count._all,
+    billCount: tallied(() => true),
     itemCount,
     winnerCount: winnerKeys.size + unnamedWinners,
   };
@@ -235,14 +246,13 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
    * ถูกรางวัลหรือแค่บิลไม่ถูก เพราะโปรโมชั่นตัดสินจากยอดขายทั้งงวด
    */
   const settledRateE4 = new Map(settlementRates.map((row) => [`${row.agentId}:${row.drawId}`, row.commissionRateSnapshot as RateE4]));
-  type OutcomePart = { billCount: number; gross: bigint; payout: bigint; commission: bigint };
-  const emptyPart = (): OutcomePart => ({ billCount: 0, gross: 0n, payout: 0n, commission: 0n });
+  type OutcomePart = { gross: bigint; payout: bigint; commission: bigint };
+  const emptyPart = (): OutcomePart => ({ gross: 0n, payout: 0n, commission: 0n });
   const pairs = new Map<string, { agentId: string; drawId: string; win: OutcomePart; lose: OutcomePart }>();
   const collect = (rows: typeof winningGroups, side: "win" | "lose") => {
     for (const row of rows) {
       const key = `${row.agentId}:${row.drawId}`;
       const pair = pairs.get(key) ?? { agentId: row.agentId, drawId: row.drawId, win: emptyPart(), lose: emptyPart() };
-      pair[side].billCount += row._count._all;
       pair[side].gross += row._sum.totalStake ?? 0n;
       pair[side].payout += row._sum.totalPayout ?? 0n;
       pairs.set(key, pair);
@@ -254,36 +264,35 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const losingPart = emptyPart();
   for (const [key, pair] of pairs) {
     const totalGross = pair.win.gross + pair.lose.gross;
-    const rate = settledRateE4.get(key) ?? toRateE4(rateOf(pair.agentId, pair.drawId, num(moneyDecimal(totalGross))));
+    const rate = settledRateE4.get(key) ?? toRateE4(rateOf(pair.agentId, pair.drawId));
     const commissionFor = (gross: bigint, payout: bigint) =>
       commissionOfSatang({ gross: gross as Satang, payout: payout as Satang, commissionRatePercent: rate });
     const total = settledCommission.get(key) ?? commissionFor(totalGross, pair.win.payout + pair.lose.payout);
     const winCommission = commissionFor(pair.win.gross, pair.win.payout);
     for (const [target, part, commission] of [[winningPart, pair.win, winCommission], [losingPart, pair.lose, total - winCommission]] as const) {
-      target.billCount += part.billCount;
       target.gross += part.gross;
       target.payout += part.payout;
       target.commission += commission;
     }
   }
-  const shown = (part: OutcomePart) => ({
-    billCount: part.billCount,
+  const shown = (part: OutcomePart, billCount: number) => ({
+    billCount,
     gross: num(moneyDecimal(part.gross)),
     payout: num(moneyDecimal(part.payout)),
     commission: num(moneyDecimal(part.commission)),
     net: num(moneyDecimal(part.gross - part.payout - part.commission)),
   });
-  const winning = shown(winningPart);
-  const losing = shown(losingPart);
+  // กติกาเดียวกับหน้ารายการบิล: มีส่วนถูกรางวัล = ถูกรางวัล ยังมีส่วนรอผล = รอผล นอกนั้นไม่ถูก
+  const winning = shown(winningPart, tallied((row) => row.won));
+  const losing = shown(losingPart, tallied((row) => !row.won && row.status === "SETTLED"));
   const businessBreakdown = {
     winning,
     losing,
     settled: shown({
-      billCount: winningPart.billCount + losingPart.billCount,
       gross: winningPart.gross + losingPart.gross,
       payout: winningPart.payout + losingPart.payout,
       commission: winningPart.commission + losingPart.commission,
-    }),
+    }, winning.billCount + losing.billCount),
     pendingBillCount: Math.max(0, summary.billCount - winning.billCount - losing.billCount),
   };
 
@@ -294,13 +303,19 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
   const windowEnd = new Date(bangkokMidnight(chartEnd).getTime() + DAY_MS - 1);
   const windowBills = await prisma.bill.findMany({
     where: { AND: [moneyWhere, { createdAt: { gte: windowStart, lte: windowEnd } }] },
-    select: { createdAt: true, totalStake: true },
+    select: { id: true, slipId: true, createdAt: true, totalStake: true },
   });
   const salesByDay = new Map<string, number>();
   const billsByDay = new Map<string, number>();
+  const firstSeen = new Map<string, Date>();
   for (const bill of windowBills) {
     const { key } = bangkokDay(bill.createdAt);
     salesByDay.set(key, (salesByDay.get(key) ?? 0) + moneyDecimal(bill.totalStake).toNumber());
+    const seen = firstSeen.get(slipKeyOf(bill));
+    if (!seen || bill.createdAt < seen) firstSeen.set(slipKeyOf(bill), bill.createdAt);
+  }
+  for (const createdAt of firstSeen.values()) {
+    const { key } = bangkokDay(createdAt);
     billsByDay.set(key, (billsByDay.get(key) ?? 0) + 1);
   }
   const salesTrend = Array.from({ length: 7 }, (_, index) => {
@@ -308,22 +323,28 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     return { key, label, value: salesByDay.get(key) ?? 0, bills: billsByDay.get(key) ?? 0 };
   });
 
-  const rankingByAgent = new Map<string, { gross: number; billCount: number }>();
+  const rankingByAgent = new Map<string, number>();
   for (const row of perAgentDraw) {
-    const current = rankingByAgent.get(row.agentId) ?? { gross: 0, billCount: 0 };
-    current.gross += num(moneyDecimal(row._sum.totalStake));
-    current.billCount += row._count._all;
-    rankingByAgent.set(row.agentId, current);
+    rankingByAgent.set(row.agentId, (rankingByAgent.get(row.agentId) ?? 0) + num(moneyDecimal(row._sum.totalStake)));
   }
   const rankedAgents = [...rankingByAgent]
-    .map(([agentId, totals]) => ({
+    .map(([agentId, agentGross]) => ({
       agentCode: agentById.get(agentId)?.code ?? "-",
       agentName: agentById.get(agentId)?.name ?? "-",
-      gross: totals.gross,
-      billCount: totals.billCount,
+      gross: agentGross,
+      billCount: tallied((row) => row.agentId === agentId),
     }))
     .sort((a, b) => b.gross - a.gross)
     .slice(0, 5);
+
+  // งวดที่สุทธิติดลบ รวมสองฝั่งของหวยลาวก่อน ให้ตรงกับแถวที่เห็นในหน้ารายงาน
+  const netByAgentDraw = new Map<string, bigint>();
+  for (const row of settlementRates) {
+    const draw = physicalDrawById.get(row.drawId);
+    const key = `${row.agentId}:${draw ? drawFamilyKey(draw) : row.drawId}`;
+    netByAgentDraw.set(key, (netByAgentDraw.get(key) ?? 0n) + row.net);
+  }
+  const anomalyCount = [...netByAgentDraw.values()].filter((net) => net < 0n).length;
 
   const settlementByDrawId = new Map(settlementByDraw.map((row) => [row.drawId, row._sum]));
   const drawFinance = drawScope.logicalDraws
@@ -371,7 +392,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     drawFinance,
     agentFinance,
     awaitingClose,
-    pendingCancellations,
+    pendingCancellations: countSlips(cancellationRows),
     anomalyCount,
     activeAgents,
     validTo,

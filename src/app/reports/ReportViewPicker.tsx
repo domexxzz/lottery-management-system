@@ -50,7 +50,7 @@ export function ReportViewPicker({ lotteries, selectedId, draws }: {
   const rows: { category: "ALL" | PickerDraw["category"]; label: string; flag?: string }[] = [
     { category: "ALL", label: "ทุกประเภท" },
     { category: "THAI_GOVERNMENT", label: "หวยรัฐบาล", flag: "THAI_GOVERNMENT" },
-    { category: "LAO_COMBINED", label: "หวยลาวและหวยลาวชุด", flag: "LAO" },
+    { category: "LAO_COMBINED", label: "หวยลาว", flag: "LAO" },
   ];
 
   return (

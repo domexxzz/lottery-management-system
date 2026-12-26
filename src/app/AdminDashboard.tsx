@@ -9,6 +9,9 @@ import { prisma } from "@/lib/db";
 import { DashboardIcon as Icon } from "./DashboardIcon";
 import { DashboardFilters } from "./DashboardFilters";
 import { AdminOperationsChart } from "./AdminOperationsChart";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { countSlips, slipKeyOf } from "@/lib/bills/slip-sql";
+import { countVisibleDraws } from "@/lib/draws/family";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { reportCategoryLabel } from "@/lib/reports/draw-groups";
 import "./admin-dashboard.css";
@@ -48,23 +51,22 @@ export async function AdminDashboard({ actor, filters }: { actor: Actor; filters
   const todayStart = new Date(`${todayKey}T00:00:00+07:00`);
   const trendStart = new Date(todayStart.getTime() - 6 * 24 * 60 * 60 * 1000);
 
-  const [pendingEvidence, pendingEvidenceCount, awaitingResultDraws, reviewedToday, rejectedToday, pendingSettlements, pendingCancellations, missingEvidence, rejectedOutstanding, recentAudit, todayBills, trendBills, trendReviews] = await Promise.all([
+  const [pendingEvidence, pendingEvidenceCount, awaitingResultDraws, reviewedToday, rejectedToday, pendingSettlements, cancellationRows, missingEvidence, rejectedOutstanding, recentAudit, trendBills, trendReviews] = await Promise.all([
     prisma.billAttachment.findMany({
       where: { ...scope, status: "PENDING", replacedBy: null, bill: billWhere },
       orderBy: { createdAt: "asc" }, take: 30,
       select: { id: true, type: true, createdAt: true, bill: { select: { id: true, drawSequence: true, title: true, agent: { select: { code: true, name: true } }, draw: { select: { name: true } } } } },
     }),
     prisma.billAttachment.count({ where: { ...scope, status: "PENDING", replacedBy: null, bill: billWhere } }),
-    prisma.draw.count({ where: { ...scope, status: { in: ["LOCKED", "RESULT_PENDING"] }, ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) } }),
+    countVisibleDraws({ ...scope, status: { in: ["LOCKED", "RESULT_PENDING"] }, ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) }),
     prisma.billAttachment.count({ where: { ...scope, status: "VERIFIED", verifiedAt: { gte: todayStart }, verifiedById: actor.userId, bill: billWhere } }),
     prisma.billAttachment.count({ where: { ...scope, status: "REJECTED", verifiedAt: { gte: todayStart }, verifiedById: actor.userId, bill: billWhere } }),
-    prisma.draw.count({ where: { ...scope, status: "SETTLED", ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) } }),
-    prisma.bill.count({ where: { ...billWhere, cancelRequestedAt: { not: null }, cancelledAt: null } }),
+    countVisibleDraws({ ...scope, status: "SETTLED", ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) }),
+    prisma.bill.findMany({ where: { ...billWhere, cancelRequestedAt: { not: null }, cancelledAt: null }, select: { id: true, slipId: true } }),
     prisma.bill.count({ where: { ...billWhere, status: { in: ["CONFIRMED", "LOCKED"] }, slipId: null, attachments: { none: { type: "ORDER_EVIDENCE", replacedBy: null, status: { not: "REJECTED" } } } } }),
     prisma.billAttachment.count({ where: { ...scope, status: "REJECTED", replacedBy: null, bill: billWhere } }),
     prisma.auditEvent.findMany({ where: scope, orderBy: { createdAt: "desc" }, take: 8, select: { id: true, action: true, entityType: true, reason: true, createdAt: true, actor: { select: { displayName: true } } } }),
-    prisma.bill.count({ where: { ...billWhere, createdAt: { gte: todayStart } } }),
-    prisma.bill.findMany({ where: { ...billWhere, createdAt: { gte: trendStart } }, select: { createdAt: true, totalStake: true } }),
+    prisma.bill.findMany({ where: { ...billWhere, createdAt: { gte: trendStart } }, select: { id: true, slipId: true, createdAt: true, totalStake: true } }),
     prisma.billAttachment.findMany({ where: { ...scope, verifiedById: actor.userId, verifiedAt: { gte: trendStart }, bill: billWhere }, select: { verifiedAt: true } }),
   ]);
 
@@ -88,7 +90,13 @@ export async function AdminDashboard({ actor, filters }: { actor: Actor; filters
     return { label, bills: 0, sales: 0, reviewed: 0 };
   });
   const dailyByLabel = new Map(daily.map((row) => [row.label, row]));
-  for (const bill of trendBills) { const row = dailyByLabel.get(dayFormat.format(bill.createdAt)); if (row) { row.bills += 1; row.sales += moneyDecimal(bill.totalStake).toNumber(); } }
+  for (const bill of trendBills) { const row = dailyByLabel.get(dayFormat.format(bill.createdAt)); if (row) row.sales += moneyDecimal(bill.totalStake).toNumber(); }
+  // หนึ่งใบนับครั้งเดียวในวันที่เปิดบิล แม้มีหลายประเภทหวย
+  const openedAt = new Map<string, Date>();
+  for (const bill of trendBills) { const seen = openedAt.get(slipKeyOf(bill)); if (!seen || bill.createdAt < seen) openedAt.set(slipKeyOf(bill), bill.createdAt); }
+  for (const date of openedAt.values()) { const row = dailyByLabel.get(dayFormat.format(date)); if (row) row.bills += 1; }
+  const todayBills = [...openedAt.values()].filter((date) => date >= todayStart).length;
+  const pendingCancellations = countSlips(cancellationRows);
   for (const review of trendReviews) { if (!review.verifiedAt) continue; const row = dailyByLabel.get(dayFormat.format(review.verifiedAt)); if (row) row.reviewed += 1; }
   const stepIndex = currentDraw ? DRAW_STEPS.indexOf(currentDraw.status as (typeof DRAW_STEPS)[number]) : -1;
   const drawAction = !currentDraw ? { label: "ดูรายการงวด", href: "/draws" }
@@ -126,7 +134,7 @@ export async function AdminDashboard({ actor, filters }: { actor: Actor; filters
     <AdminOperationsChart daily={daily} backlog={{ evidence: pendingEvidence.length, settlement: pendingSettlements, cancellation: pendingCancellations, rejected: rejectedOutstanding }} />
 
     <section className="admin-main-grid">
-      <article className="dashboard-panel admin-queue"><div className="panel-heading"><div><p className="eyebrow">Priority Queue</p><h2>คิวหลักฐานที่ต้องตรวจ</h2></div><Link href="/evidence">ดูทั้งหมด <Icon name="arrow"/></Link></div>{queue.length === 0 ? <p className="empty-state">ไม่มีหลักฐานรอตรวจตามตัวกรอง</p> : <div>{queue.map((row) => { const minutes = Math.max(0, Math.round((Date.now() - row.oldest.getTime()) / 60000)); return <Link key={row.bill.id} href="/evidence"><span className={minutes >= 60 ? "priority-high" : "priority-normal"}>{minutes >= 60 ? "เร่งด่วน" : "รอตรวจ"}</span><div><strong>{visibleBillNumber(row.bill.drawSequence)} · {row.bill.title}</strong><small>{row.bill.agent.code} {row.bill.agent.name} · {row.bill.draw.name}</small></div><b>{row.count} รูป</b><time>{minutes} นาที</time><Icon name="arrow"/></Link>; })}</div>}</article>
+      <article className="dashboard-panel admin-queue"><div className="panel-heading"><div><p className="eyebrow">Priority Queue</p><h2>คิวหลักฐานที่ต้องตรวจ</h2></div><Link href="/evidence">ดูทั้งหมด <Icon name="arrow"/></Link></div>{queue.length === 0 ? <p className="empty-state">ไม่มีหลักฐานรอตรวจตามตัวกรอง</p> : <div>{queue.map((row) => { const minutes = Math.max(0, Math.round((Date.now() - row.oldest.getTime()) / 60000)); return <Link key={row.bill.id} href="/evidence"><span className={minutes >= 60 ? "priority-high" : "priority-normal"}>{minutes >= 60 ? "เร่งด่วน" : "รอตรวจ"}</span><div><strong>{visibleBillNumber(row.bill.drawSequence)} · {row.bill.title}</strong><small>{row.bill.agent.code} {row.bill.agent.name} · {drawDisplayName(row.bill.draw.name)}</small></div><b>{row.count} รูป</b><time>{minutes} นาที</time><Icon name="arrow"/></Link>; })}</div>}</article>
 
       <article className="dashboard-panel admin-round-panel"><div className="panel-heading"><div><p className="eyebrow">Current Workflow</p><h2>สถานะงวด</h2></div></div>{!currentDraw ? <p className="empty-state">ยังไม่มีงวดที่กำลังดำเนินการ</p> : <><div className="draw-meta"><strong>{currentDraw.name}</strong><span>ปิดรับ {DATE_TIME.format(currentDraw.cutoffAt)}</span></div><ol className="draw-timeline">{DRAW_STEPS.map((step, index) => <li key={step} className={index < stepIndex ? "complete" : index === stepIndex ? "current" : ""}><span>{index < stepIndex ? "✓" : index + 1}</span><div><strong>{STEP_LABEL[step]}</strong><small>{index === stepIndex ? "กำลังดำเนินการ" : index < stepIndex ? "เสร็จแล้ว" : "รอดำเนินการ"}</small></div></li>)}</ol><Link className="admin-next-action" href={drawAction.href}>{drawAction.label} <Icon name="arrow"/></Link></>}</article>
     </section>

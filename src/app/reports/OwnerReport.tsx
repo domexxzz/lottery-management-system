@@ -32,7 +32,7 @@ function drawFullLabel(draw: ReportDraw): string {
 }
 
 /** ป้ายประเภทหวยแบบสั้นใต้แท่งกราฟ */
-const LOTTERY_SHORT: Record<string, string> = { THAI_GOVERNMENT: "รัฐบาล", LAO_COMBINED: "ลาว+ลาวชุด" };
+const LOTTERY_SHORT: Record<string, string> = { THAI_GOVERNMENT: "รัฐบาล", LAO_COMBINED: "ลาว" };
 
 /** ตัวเลขสั้นบนกราฟ เช่น 24.5K, 1.2M */
 function short(value: number): string {
@@ -206,7 +206,7 @@ export function OwnerReport({ report, filters }: { report: Report; filters?: Rea
   const otherPrizes = prizes.slice(5);
   const biggestPayout = prizes.find((prize) => prize.payout.isPositive());
   const allLotteries = isAllLotteries(report.lotteries);
-  const lotteryName = allLotteries ? "ทุกประเภท" : report.lotteries.includes("THAI_GOVERNMENT") ? "หวยรัฐบาล" : "หวยลาวและหวยลาวชุด";
+  const lotteryName = allLotteries ? "ทุกประเภท" : report.lotteries.includes("THAI_GOVERNMENT") ? "หวยรัฐบาล" : "หวยลาว";
   const scopeWord = all ? "ช่วงนี้" : "งวดนี้";
 
   return (

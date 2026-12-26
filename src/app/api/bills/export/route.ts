@@ -4,7 +4,7 @@ import { getActor } from "@/lib/auth/context";
 import { exportBetBills } from "@/lib/bills/service";
 import { parseHistoryFilter } from "@/lib/bills/history-filter";
 import { resolveHistoryScope } from "@/lib/bills/history-scope";
-import { BET_STATUS_LABEL, betStatusOf, drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
+import { BET_STATUS_LABEL, betStatusOf, drawDateLabel, groupLotteryParts, lotteryLabel } from "@/lib/bills/betting";
 import { AppError } from "@/lib/errors";
 import { publicSlipCode, visibleBillNumber } from "@/lib/bills/numbering";
 import { createReportDownload, type ReportExportInput } from "@/lib/export/report";
@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       query: filter.query,
       dateFrom: filter.dateFrom,
       dateTo: filter.dateTo,
-      drawId: scope.drawId || undefined,
+      drawIds: scope.drawIds,
       drawWhere: scope.drawWhere,
       agentId: filter.agentId || undefined,
       sort: filter.sort,
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
       subtitle: "หนึ่งแถวต่อหนึ่งบิลที่ผ่านตัวกรอง รวมยอดทุกประเภทหวยในบิล (สูงสุด 1,000 บิล)",
       sheetName: "Details",
       metadata: [
-        { label: "ช่วงข้อมูล", value: period }, { label: "ประเภทหวย", value: filter.lotteryType === "LAO_COMBINED" ? "หวยลาวและหวยลาวชุด" : filter.lotteryType ? lotteryLabel(filter.lotteryType) : "ทุกประเภท" },
+        { label: "ช่วงข้อมูล", value: period }, { label: "ประเภทหวย", value: filter.lotteryType ? lotteryLabel(filter.lotteryType) : "ทุกประเภท" },
         { label: "สถานะ", value: filter.tab === "ALL" ? "ทุกสถานะ" : BET_STATUS_LABEL[filter.tab] },
         { label: "คำค้นหา", value: filter.query || "ทั้งหมด" },
       ],
@@ -61,8 +61,8 @@ export async function GET(request: Request) {
       ],
       rows: bills.map((bill) => [
         visibleBillNumber(bill.drawSequence), publicSlipCode(bill.drawSequence, bill.parts) ?? "", bill.title, bill.agent.code, bill.agent.name,
-        bill.parts.map((part) => lotteryLabel(part.draw.lotteryType)).join(" / "),
-        bill.parts.map((part) => drawDateLabel(part.draw)).join(" / "),
+        groupLotteryParts(bill.parts).map((group) => group.label).join(" / "),
+        groupLotteryParts(bill.parts).map((group) => drawDateLabel(group.parts[0]!.draw)).join(" / "),
         bill.createdAt, bill._count.items, moneyDecimal(bill.totalStake).toNumber(), moneyDecimal(bill.totalPayout).toNumber(), BET_STATUS_LABEL[betStatusOf(bill)],
       ]),
     };

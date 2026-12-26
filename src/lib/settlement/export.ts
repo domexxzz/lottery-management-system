@@ -1,7 +1,7 @@
 import { moneyDecimal, rateDecimal } from "@/lib/money";
 import { prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
-import { NotFoundError } from "@/lib/errors";
+import { drawFamilyIds } from "@/lib/draws/family";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
 import type { TableWorkbookCell } from "@/lib/excel/table-workbook";
@@ -43,20 +43,24 @@ const MATCH_RULE_LABEL: Record<string, string> = {
   CONTAINS_DIGIT: "วิ่ง",
 };
 
-export async function reconciliationExport(actor: Actor, drawId: string): Promise<{ rows: TableWorkbookCell[][]; filenameBase: string; title: string }> {
+export async function reconciliationExport(actor: Actor, drawId: string): Promise<{ rows: TableWorkbookCell[][]; billCount: number; filenameBase: string; title: string }> {
   requirePermission(actor, "settlement.reconcile");
 
-  const draw = await prisma.draw.findFirst({
-    where: { id: drawId, ...orgScope(actor) },
+  // หวยลาวสองฝั่งเป็นงวดเดียวกัน ไฟล์เดียวจึงมีครบทั้งเลข 2-3 ตัวและแบบชุด
+  const drawIds = await drawFamilyIds(actor, drawId);
+  const draws = await prisma.draw.findMany({
+    where: { id: { in: drawIds }, ...orgScope(actor) },
     select: { id: true, name: true, drawDate: true, lotteryType: true },
   });
-  if (!draw) throw new NotFoundError("ไม่พบรอบ");
+  const draw = draws.find((row) => row.id === drawId)!;
 
   const [bills, results] = await Promise.all([
     prisma.bill.findMany({
-      where: { drawId: draw.id, status: { in: ["LOCKED", "SETTLED"] } },
-      orderBy: [{ agent: { code: "asc" } }, { drawSequence: "asc" }],
+      where: { drawId: { in: drawIds }, status: { in: ["LOCKED", "SETTLED"] } },
+      orderBy: [{ agent: { code: "asc" } }, { drawSequence: "asc" }, { id: "asc" }],
       select: {
+        id: true,
+        slipId: true,
         drawSequence: true,
         title: true,
         agent: { select: { code: true, name: true } },
@@ -71,7 +75,7 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
             isWinner: true,
             payout: true,
             prizeTypeId: true,
-            prizeType: { select: { code: true, name: true, matchRule: true } },
+            prizeType: { select: { code: true, name: true, matchRule: true, lotteryType: true } },
             winningPrizes: {
               orderBy: [{ payout: "desc" }, { prizeKey: "asc" }],
               select: { prizeLabelSnapshot: true, payoutRateSnapshot: true, payout: true, isPaid: true },
@@ -81,7 +85,7 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
       },
     }),
     prisma.result.findMany({
-      where: { drawId: draw.id, status: "APPROVED" },
+      where: { drawId: { in: drawIds }, status: "APPROVED" },
       orderBy: { version: "desc" },
       select: { prizeTypeId: true, value: true },
     }),
@@ -97,7 +101,7 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
   for (const bill of bills) {
     for (const item of bill.items) {
       const resultValue = resultByPrizeType.get(item.prizeTypeId);
-      const isLaoSetEntry = draw.lotteryType === "LAO_SET" && item.prizeType.code === 201;
+      const isLaoSetEntry = item.prizeType.lotteryType === "LAO_SET" && item.prizeType.code === 201;
       const paidPrizeText = item.winningPrizes
         .filter((prize) => prize.isPaid)
         .map((prize) => `${prize.prizeLabelSnapshot} (${moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท)`)
@@ -138,7 +142,7 @@ export async function reconciliationExport(actor: Actor, drawId: string): Promis
   }
 
   const title = `${lotteryLabel(draw.lotteryType)} งวด ${drawDateLabel(draw)}`;
-  return { rows, title, filenameBase: `กระทบยอด_${lotteryLabel(draw.lotteryType)}_${drawDateLabel(draw)}` };
+  return { rows, title, billCount: new Set(bills.map((bill) => bill.slipId ?? bill.id)).size, filenameBase: `กระทบยอด_${lotteryLabel(draw.lotteryType)}_${drawDateLabel(draw)}` };
 }
 
 export { COLUMNS as RECONCILIATION_COLUMNS };

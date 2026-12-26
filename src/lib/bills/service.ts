@@ -3,7 +3,7 @@ import { containsText, likeContainsPattern } from "@/lib/text-search";
 import { rawRows } from "@/lib/raw-rows";
 import { BillStatus as BillStatusEnum } from "@prisma/client";
 import type { BillStatus, LotteryType } from "@prisma/client";
-import { betStatusOf, lotteryLabel, normalizedNumber, type BetTab } from "./betting";
+import { betStatusOf, entryLotteryLabel, groupLotteryParts, normalizedNumber, type BetTab } from "./betting";
 import { withItemCounts } from "./item-counts";
 import { prisma } from "@/lib/db";
 import { billScope, orgScope, requirePermission, type Actor } from "@/lib/auth/context";
@@ -400,16 +400,42 @@ export async function updateBillBeforeCutoff(
   allowItemRemoval = false,
   allowItemAddition = false,
 ): Promise<void> {
+  await updateBillPartsBeforeCutoff(actor, { title: input.title, parts: [{ billId, items: input.items }] }, reasonOverride, allowItemRemoval, allowItemAddition);
+}
+
+/**
+ * แก้หลายส่วนของบิลใบเดียวกันพร้อมกัน เช่นบิลหวยลาวที่มีทั้งเลข 2-3 ตัวและแบบชุด
+ *
+ * ทุกส่วนอยู่ใน batch เดียว ส่วนใดไม่ผ่าน (เลขเต็ม งวดปิด วงเงิน) ไม่มีส่วนใดถูกบันทึก
+ */
+export async function updateBillPartsBeforeCutoff(
+  actor: Actor,
+  input: { title: string; parts: readonly { billId: string; items: readonly ItemInput[] }[] },
+  reasonOverride?: string,
+  allowItemRemoval = false,
+  allowItemAddition = false,
+): Promise<void> {
   requirePermission(actor, "bill.editBeforeCutoff");
   const title = input.title.trim();
   if (!title) throw new ValidationError("กรุณากรอกชื่อลูกค้า");
-  if (input.items.length === 0) throw new ValidationError("บิลต้องมีอย่างน้อยหนึ่งรายการ");
+  if (input.parts.length === 0 || input.parts.some((part) => part.items.length === 0)) throw new ValidationError("บิลต้องมีอย่างน้อยหนึ่งรายการ");
 
-  const plan = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
-  const { bill, rules } = plan;
-  const { statements, after, reservations, shouldRecalculate } = billEditBatch(actor, plan, title, reasonOverride, new Date());
+  const itemsByBill = new Map(input.parts.map((part) => [part.billId, part.items]));
+  const billIds = await sameSlipBillIds(actor, input.parts.map((part) => part.billId));
+  const planAll = async () => {
+    const plans = [];
+    for (const id of billIds) plans.push(await planBillEdit(actor, id, { title, items: itemsByBill.get(id)! }, allowItemRemoval, allowItemAddition));
+    return plans;
+  };
+
+  // ส่วนที่ไม่ได้แก้ไม่ต้องเขียนทับ ประวัติการแก้ไขจึงมีเฉพาะส่วนที่เปลี่ยนจริง
+  const now = new Date();
+  const edits = (await planAll())
+    .map((plan) => ({ ...plan, ...billEditBatch(actor, plan, title, reasonOverride, now) }))
+    .filter((edit) => billIds.length === 1 || !sameBillContent(edit.before, edit.after));
+  if (edits.length === 0) return;
   try {
-    await runBatch(statements);
+    await runBatch(edits.flatMap((edit) => edit.statements));
   } catch (error) {
     if (error instanceof BatchGuardError) {
       /*
@@ -418,21 +444,37 @@ export async function updateBillBeforeCutoff(
        * (สถานะเปลี่ยน งวดปิด วงเงินเต็ม) ถ้าผ่าน แปลว่าบิลถูกแก้เป็นอย่างอื่นพร้อมกัน ให้ผู้ใช้ดูรายการ
        * ล่าสุดก่อน ไม่แก้ทับอัตโนมัติ
        */
-      const current = await planBillEdit(actor, billId, input, allowItemRemoval, allowItemAddition);
-      if (sameBillContent(current.before, after)) return;
+      const current = new Map((await planAll()).map((plan) => [plan.bill.id, plan.before]));
+      if (edits.every((edit) => sameBillContent(current.get(edit.bill.id)!, edit.after))) return;
       throw new ConflictError("บิลถูกแก้ไขพร้อมกัน กรุณาเปิดบิลใหม่แล้วแก้อีกครั้ง");
     }
     if (error instanceof BatchConstraintError && error.constraint === "number_usage_within_cap") {
-      const over = await numbersOverCap(prisma, { drawId: bill.drawId, reservations });
-      const detail = over.map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`).join(" · ");
-      throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${detail}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
+      const over = (await Promise.all(edits.map(async ({ bill, reservations, rules }) =>
+        (await numbersOverCap(prisma, { drawId: bill.drawId, reservations })).map((item) => `${rules.get(item.prizeTypeId)?.name ?? "รางวัล"} ${item.number}`)))).flat();
+      throw new ValidationError(over.length > 0 ? `เลขเต็มแล้วระหว่างแก้บิล: ${over.join(" · ")}` : "เลขเต็มระหว่างแก้บิล กรุณาลองใหม่");
     }
     throw error;
   }
-  if (shouldRecalculate) {
-    await calculateSettlement(actor, bill.drawId);
-    await approveSettlement(actor, bill.drawId);
+  // การคำนวณผลทำทั้งคู่งวดหวยลาวอยู่แล้ว จึงสั่งครั้งเดียวต่อคู่
+  const recalculate = new Map(edits.filter((edit) => edit.shouldRecalculate).map(({ bill }) => [bill.draw.laoFamilyId ?? bill.drawId, bill.drawId]));
+  for (const drawId of recalculate.values()) {
+    await calculateSettlement(actor, drawId);
+    await approveSettlement(actor, drawId);
   }
+}
+
+/** ยืนยันว่าทุก id เป็นส่วนของบิลใบเดียวกันที่ผู้ใช้เห็นได้ คืนลำดับเดียวกันเสมอเพื่อให้ทุกคำขอจองแถวเรียงกัน */
+async function sameSlipBillIds(actor: Actor, ids: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 1) return unique;
+  const bills = await prisma.bill.findMany({
+    where: { id: { in: unique }, ...billScope(actor) },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, slipId: true },
+  });
+  if (bills.length === 0 || bills.length !== unique.length) throw new NotFoundError("ไม่พบบิล");
+  if (new Set(bills.map((bill) => bill.slipId ?? bill.id)).size > 1) throw new ValidationError("รายการที่ส่งมาไม่ใช่บิลใบเดียวกัน");
+  return bills.map((bill) => bill.id);
 }
 
 /**
@@ -697,12 +739,26 @@ export async function deleteBillItemBeforeCutoff(actor: Actor, billId: string, i
   const bill = await prisma.bill.findFirst({
     where: { id: billId, ...billScope(actor) },
     select: {
+      id: true, slipId: true, organizationId: true, agentId: true,
       title: true,
+      draw: { select: { name: true, lotteryType: true, drawDate: true } },
       items: { orderBy: { createdAt: "asc" }, select: { id: true, prizeTypeId: true, number: true, stake: true, packagePrice: true, quantity: true } },
     },
   });
   if (!bill) throw new NotFoundError("ไม่พบบิล");
   if (!bill.items.some((item) => item.id === itemId)) throw new NotFoundError("ไม่พบรายการเลขในบิล");
+  if (bill.items.length <= 1) {
+    // บิลหวยลาวเก็บเลข 2-3 ตัวกับแบบชุดแยกส่วนกัน ถ้าอีกส่วนยังมีรายการ ผู้ใช้เห็นว่าบิลยังไม่หมด จึงลบส่วนนี้ให้
+    const primaryId = bill.slipId ?? bill.id;
+    const siblings = await prisma.bill.findMany({
+      where: {
+        organizationId: bill.organizationId, agentId: bill.agentId, status: { not: "CANCELLED" },
+        OR: [{ id: primaryId }, { slipId: primaryId }], NOT: { id: bill.id },
+      },
+      select: { draw: { select: { name: true, lotteryType: true, drawDate: true } } },
+    });
+    if (siblings.some((sibling) => groupLotteryParts([bill, sibling]).length === 1)) return softDeleteBillBeforeCutoff(actor, bill.id);
+  }
   if (bill.items.length <= 1) throw new ValidationError("รายการสุดท้ายลบแยกไม่ได้ กรุณาใช้เมนูจัดการบิลเพื่อลบทั้งบิล");
   const removed = bill.items.find((item) => item.id === itemId)!;
   await updateBillBeforeCutoff(actor, billId, {
@@ -735,75 +791,134 @@ function billMutationAllowedSql(actor: Actor, drawId: string, now: Date): Prisma
  * ยอมรับยอดเกินจริง
  */
 export async function softDeleteBillBeforeCutoff(actor: Actor, billId: string): Promise<void> {
-  requirePermission(actor, "bill.delete");
-  const loaded = await loadBillForDeletion(actor, billId);
-  if (loaded === "already-deleted") return;
-  const { bill, deleteReason } = loaded;
+  await softDeleteBillPartsBeforeCutoff(actor, [billId]);
+}
 
-  const token = newToken();
+/** ลบหลายส่วนของบิลใบเดียวกันใน batch เดียว ส่วนใดลบไม่ได้ ไม่มีส่วนใดถูกลบ ส่วนที่ลบไปแล้วข้ามไป */
+export async function softDeleteBillPartsBeforeCutoff(actor: Actor, billIds: readonly string[]): Promise<void> {
+  requirePermission(actor, "bill.delete");
+  if (billIds.length === 0) throw new NotFoundError("ไม่พบบิล");
+  const ids = await sameSlipBillIds(actor, billIds);
+  const loadAll = async () => {
+    const parts = [];
+    for (const id of ids) {
+      const loaded = await loadBillForDeletion(actor, id);
+      if (loaded !== "already-deleted") parts.push(loaded);
+    }
+    return parts;
+  };
+  const parts = await loadAll();
+  if (parts.length === 0) return;
+
   const deletedAt = new Date();
   try {
-    await runBatch([
-      execute(Prisma.sql`
-        UPDATE ${batchTable("bills")} SET
-          "status" = 'CANCELLED',
-          "cancelledById" = ${actor.userId},
-          "cancelledAt" = ${deletedAt},
-          "cancelReason" = ${deleteReason},
-          "writeToken" = ${token},
-          "updatedAt" = ${deletedAt}
-        WHERE "id" = ${bill.id}
-          AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
-          AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
-          AND ${billMutationAllowedSql(actor, bill.drawId, deletedAt)}`),
-      guardClaimed("bills", bill.id, token),
-      /*
-       * คืนยอดที่บิลนี้จองไว้ เลขนั้นจึงรับเพิ่มได้ทันที
-       *
-       * คืนเฉพาะบิลที่เคยถูกนับ บิลร่างไม่เคยจองยอดจึงไม่มีอะไรให้คืน
-       * ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบและเพดานจะคุมผิด
-       * รายการที่คืนคือชุดที่อ่านมา ซึ่งการจองด้านบนรับประกันว่ายังเป็นชุดเดิม
-       */
-      ...(bill.status === "DRAFT" ? [] : releaseNumbersStatements({
-        drawId: bill.drawId,
-        reservations: bill.items.map((item) => ({
-          prizeTypeId: item.prizeTypeId,
-          number: normalizedNumber(item.number, item.prizeType.matchRule),
-          stake: moneyDecimal(item.stake),
-          itemCount: 1,
-          cap: null,
-        })),
-      }, deletedAt)),
-      auditStatement({
-        organizationId: bill.organizationId,
-        actorId: actor.userId,
-        requestId: actor.requestId,
-        ipAddress: actor.ipAddress,
-        action: "DELETE",
-        entityType: "Bill",
-        entityId: bill.id,
-        before: {
-          status: bill.status,
-          title: bill.title,
-          totalStake: moneyDecimal(bill.totalStake).toFixed(2),
-          items: bill.items.map(itemSnapshot),
-        },
-        after: { status: "CANCELLED", deletedAt: deletedAt.toISOString(), excludedFromCalculation: true },
-        reason: deleteReason,
-      }, deletedAt),
-    ]);
+    await runBatch(parts.flatMap(({ bill, deleteReason }) => billDeleteStatements(actor, bill, deleteReason, deletedAt)));
   } catch (error) {
     if (!(error instanceof BatchGuardError)) throw error;
     // ลบซ้ำที่แข่งกัน: อีกคำขอลบไปแล้ว ถือว่าสำเร็จเหมือนลบซ้ำตามลำดับ
     // ถ้าไม่ใช่ ตรวจใหม่เพื่อให้ได้เหตุผลจริง (งวดปิด มีผลรางวัล สถานะเปลี่ยน)
-    if ((await loadBillForDeletion(actor, billId)) === "already-deleted") return;
+    if ((await loadAll()).length === 0) return;
     throw new ConflictError("บิลถูกแก้ไขระหว่างลบ กรุณาลองใหม่");
   }
 }
 
-/** Owner ดึงบิลที่ลบเชิงระบบกลับมา พร้อมจองยอดต่อเลขและนำกลับเข้าการคำนวณ */
+function billDeleteStatements(
+  actor: Actor,
+  bill: Exclude<Awaited<ReturnType<typeof loadBillForDeletion>>, "already-deleted">["bill"],
+  deleteReason: string,
+  deletedAt: Date,
+): BatchStatement[] {
+  const token = newToken();
+  return [
+    execute(Prisma.sql`
+      UPDATE ${batchTable("bills")} SET
+        "status" = 'CANCELLED',
+        "cancelledById" = ${actor.userId},
+        "cancelledAt" = ${deletedAt},
+        "cancelReason" = ${deleteReason},
+        "writeToken" = ${token},
+        "updatedAt" = ${deletedAt}
+      WHERE "id" = ${bill.id}
+        AND "status" = ${enumLiteral(BillStatusEnum, bill.status)}
+        AND COALESCE("writeToken", '') = ${bill.writeToken ?? ""}
+        AND ${billMutationAllowedSql(actor, bill.drawId, deletedAt)}`),
+    guardClaimed("bills", bill.id, token),
+    /*
+     * คืนยอดที่บิลนี้จองไว้ เลขนั้นจึงรับเพิ่มได้ทันที
+     *
+     * คืนเฉพาะบิลที่เคยถูกนับ บิลร่างไม่เคยจองยอดจึงไม่มีอะไรให้คืน
+     * ถ้าคืนยอดของบิลร่างด้วย ยอดสะสมจะติดลบและเพดานจะคุมผิด
+     * รายการที่คืนคือชุดที่อ่านมา ซึ่งการจองด้านบนรับประกันว่ายังเป็นชุดเดิม
+     */
+    ...(bill.status === "DRAFT" ? [] : releaseNumbersStatements({
+      drawId: bill.drawId,
+      reservations: bill.items.map((item) => ({
+        prizeTypeId: item.prizeTypeId,
+        number: normalizedNumber(item.number, item.prizeType.matchRule),
+        stake: moneyDecimal(item.stake),
+        itemCount: 1,
+        cap: null,
+      })),
+    }, deletedAt)),
+    auditStatement({
+      organizationId: bill.organizationId,
+      actorId: actor.userId,
+      requestId: actor.requestId,
+      ipAddress: actor.ipAddress,
+      action: "DELETE",
+      entityType: "Bill",
+      entityId: bill.id,
+      before: {
+        status: bill.status,
+        title: bill.title,
+        totalStake: moneyDecimal(bill.totalStake).toFixed(2),
+        items: bill.items.map(itemSnapshot),
+      },
+      after: { status: "CANCELLED", deletedAt: deletedAt.toISOString(), excludedFromCalculation: true },
+      reason: deleteReason,
+    }, deletedAt),
+  ];
+}
+
+/**
+ * Owner ดึงบิลที่ลบเชิงระบบกลับมา พร้อมจองยอดต่อเลขและนำกลับเข้าการคำนวณ
+ *
+ * บิลที่ถูกลบพร้อมกันหลายส่วน (เช่นหวยลาวที่มีทั้งเลข 2-3 ตัวและแบบชุด) กลับมาพร้อมกันทุกส่วน
+ */
 export async function restoreDeletedBill(actor: Actor, billId: string): Promise<void> {
   requirePermission(actor, "audit.viewDeletions");
+  const opened = await prisma.bill.findFirst({
+    where: { id: billId, ...orgScope(actor), status: "CANCELLED" },
+    select: { id: true, slipId: true, agentId: true, cancelledAt: true },
+  });
+  if (!opened) throw new NotFoundError("ไม่พบบิลที่สามารถดึงกลับได้");
+  const primaryId = opened.slipId ?? opened.id;
+  const together = opened.cancelledAt === null ? [opened] : await prisma.bill.findMany({
+    where: {
+      ...orgScope(actor), agentId: opened.agentId, status: "CANCELLED", cancelledAt: opened.cancelledAt,
+      OR: [{ id: primaryId }, { slipId: primaryId }],
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  const now = new Date();
+  const parts = [];
+  for (const part of together) parts.push(await planBillRestore(actor, part.id, now));
+  try {
+    await runBatch(parts.flatMap((part) => part.statements));
+  } catch (error) {
+    if (error instanceof BatchGuardError) throw new ConflictError("บิลถูกเปลี่ยนแปลงหรือไม่สามารถดึงกลับได้แล้ว");
+    throw error;
+  }
+  // งวดที่ปิดบัญชีแล้วต้องคำนวณผลและ Settlement ใหม่ทั้งคู่ ก่อนปิดบัญชีกลับอัตโนมัติ
+  const recalculate = new Map(parts.filter((part) => part.shouldRecalculate).map((part) => [part.laoFamilyId ?? part.drawId, part.drawId]));
+  for (const drawId of recalculate.values()) {
+    await calculateSettlement(actor, drawId);
+    await approveSettlement(actor, drawId);
+  }
+}
+
+async function planBillRestore(actor: Actor, billId: string, now: Date) {
   const bill = await prisma.bill.findFirst({
     where: { id: billId, ...orgScope(actor), status: "CANCELLED" },
     select: {
@@ -835,7 +950,6 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
   const restoredStatus: BillStatus = shouldRecalculate || bill.draw.status !== "OPEN"
     ? "LOCKED"
     : beforeStatus === "DRAFT" ? "DRAFT" : "CONFIRMED";
-  const now = new Date();
   const token = newToken();
   const prizeRules = new Map((await prisma.prizeType.findMany({
     where: { organizationId: actor.organizationId, id: { in: bill.items.map((item) => item.prizeTypeId) } },
@@ -853,36 +967,27 @@ export async function restoreDeletedBill(actor: Actor, billId: string): Promise<
       cap: null,
     };
   });
-  try {
-    await runBatch([
-      execute(Prisma.sql`
-        UPDATE ${batchTable("bills")} SET "status" = ${enumLiteral(BillStatusEnum, restoredStatus)},
-          "cancelledById" = NULL, "cancelledAt" = NULL, "cancelReason" = NULL,
-          "writeToken" = ${token}, "updatedAt" = ${now}
-        WHERE "id" = ${bill.id} AND "organizationId" = ${actor.organizationId} AND "status" = 'CANCELLED'
-      `),
-      guardClaimed("bills", bill.id, token),
-      ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: bill.drawId, reservations }, now)),
-      ...(shouldRecalculate ? [execute(Prisma.sql`
-        UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
-         WHERE "organizationId" = ${actor.organizationId}
-           AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
-      auditStatement({
-        organizationId: actor.organizationId, actorId: actor.userId, requestId: actor.requestId, ipAddress: actor.ipAddress,
-        action: "UPDATE", entityType: "Bill", entityId: bill.id,
-        before: { status: "CANCELLED" }, after: { status: restoredStatus, restoredAt: now.toISOString() },
-        reason: "Owner ดึงบิลที่ลบกลับมา",
-      }, now),
-    ]);
-  } catch (error) {
-    if (error instanceof BatchGuardError) throw new ConflictError("บิลถูกเปลี่ยนแปลงหรือไม่สามารถดึงกลับได้แล้ว");
-    throw error;
-  }
-  if (shouldRecalculate) {
-    // งวดที่ปิดบัญชีแล้วต้องคำนวณผลและ Settlement ใหม่ทั้งคู่ ก่อนปิดบัญชีกลับอัตโนมัติ
-    await calculateSettlement(actor, bill.drawId);
-    await approveSettlement(actor, bill.drawId);
-  }
+  const statements: BatchStatement[] = [
+    execute(Prisma.sql`
+      UPDATE ${batchTable("bills")} SET "status" = ${enumLiteral(BillStatusEnum, restoredStatus)},
+        "cancelledById" = NULL, "cancelledAt" = NULL, "cancelReason" = NULL,
+        "writeToken" = ${token}, "updatedAt" = ${now}
+      WHERE "id" = ${bill.id} AND "organizationId" = ${actor.organizationId} AND "status" = 'CANCELLED'
+    `),
+    guardClaimed("bills", bill.id, token),
+    ...(restoredStatus === "DRAFT" ? [] : reserveNumbersStatements({ organizationId: actor.organizationId, drawId: bill.drawId, reservations }, now)),
+    ...(shouldRecalculate ? [execute(Prisma.sql`
+      UPDATE ${batchTable("draws")} SET "status" = 'RESULT_PENDING', "closedAt" = NULL, "updatedAt" = ${now}
+       WHERE "organizationId" = ${actor.organizationId}
+         AND ("id" = ${bill.drawId}${bill.draw.laoFamilyId ? Prisma.sql` OR "laoFamilyId" = ${bill.draw.laoFamilyId}` : Prisma.empty})`)] : []),
+    auditStatement({
+      organizationId: actor.organizationId, actorId: actor.userId, requestId: actor.requestId, ipAddress: actor.ipAddress,
+      action: "UPDATE", entityType: "Bill", entityId: bill.id,
+      before: { status: "CANCELLED" }, after: { status: restoredStatus, restoredAt: now.toISOString() },
+      reason: "Owner ดึงบิลที่ลบกลับมา",
+    }, now),
+  ];
+  return { statements, shouldRecalculate, drawId: bill.drawId, laoFamilyId: bill.draw.laoFamilyId };
 }
 
 /** อ่านและตรวจบิลที่จะลบ ใช้ทั้งก่อน batch และหลัง batch ถูกย้อนเพื่อหาเหตุผล */
@@ -1777,7 +1882,7 @@ async function planAddToSlip(actor: Actor, billId: string, title: string, input:
   const renamed = !parts.some((part) => part.title === title);
   const changed: { id: string; items: ItemInput[] }[] = [];
   for (const part of parts) {
-    const label = lotteryLabel(part.draw.lotteryType);
+    const label = entryLotteryLabel(part.draw.lotteryType);
     const editable = canEditBillItems(actor, part);
     const items = byDraw.get(part.drawId);
     byDraw.delete(part.drawId);
@@ -1821,7 +1926,7 @@ async function planAddToSlip(actor: Actor, billId: string, title: string, input:
     for (const [drawId, items] of added) {
       const draw = draws.find((row) => row.id === drawId);
       if (!draw) throw new NotFoundError("ไม่พบงวดที่เลือก");
-      if (types.has(draw.lotteryType)) throw new ConflictError(`บิลนี้มี${lotteryLabel(draw.lotteryType)}งวดอื่นอยู่แล้ว กรุณาสร้างบิลใหม่สำหรับงวดนี้`);
+      if (types.has(draw.lotteryType)) throw new ConflictError(`บิลนี้มี${entryLotteryLabel(draw.lotteryType)}งวดอื่นอยู่แล้ว กรุณาสร้างบิลใหม่สำหรับงวดนี้`);
       types.add(draw.lotteryType);
       if (draw.status !== "OPEN" || Date.now() >= draw.cutoffAt.getTime()) throw new ConflictError("หมดเวลาการเดิมพันสำหรับงวดนี้");
       additions.push(await planNewPart(actor, { id: newToken(), agent, draw, items, rules }));

@@ -28,6 +28,11 @@ import {
 
 export type ActionState = { error: string | null; message: string | null };
 
+/** หน้างวดหวยลาวเปิดได้จาก id ของทั้งสองฝั่ง จึงล้างทุกหน้างวด ไม่ใช่เฉพาะ id ที่กดบันทึก */
+function revalidateDrawPages() {
+  revalidatePath("/draws/[id]", "page");
+}
+
 function fail(error: unknown): ActionState {
   if (error instanceof AppError) return { error: error.message, message: null };
   throw error;
@@ -94,11 +99,11 @@ export async function enterResultAction(
   }
 
   if (!autoApproved) {
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     return { error: null, message: "บันทึกผลแล้ว" };
   }
   const settle = await settleWhenResultsComplete(actor, drawId);
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   return savedState("บันทึกและยืนยันผลแล้ว", settle);
 }
 
@@ -129,11 +134,11 @@ export async function enterResultsBatchAction(
   }
 
   if (!autoApproved) {
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     return { error: null, message: `บันทึกผลแล้ว ${count} รายการ รอผู้ตรวจยืนยัน` };
   }
   const settle = await settleWhenResultsComplete(actor, drawId);
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   return savedState(`บันทึกและยืนยันผลแล้ว ${count} รายการ`, settle);
 }
 
@@ -152,7 +157,7 @@ export async function approveResultAction(
 
   // อนุมัติผลรายการสุดท้าย (หรืออนุมัติการแก้ผล) แล้วคำนวณการเงินต่อทันที
   const settle = await settleWhenResultsComplete(actor, drawId);
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   return savedState("อนุมัติผลแล้ว", settle);
 }
 
@@ -173,7 +178,7 @@ export async function rejectResultAction(
     return fail(error);
   }
 
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   return { error: null, message: "ตีกลับผลแล้ว" };
 }
 
@@ -199,12 +204,12 @@ export async function proposeResultCorrectionAction(
 
   if (autoApproved) {
     const settle = await settleWhenResultsComplete(actor, drawId);
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     revalidatePath("/reports");
     return savedState("แก้ผลและยืนยันผลใหม่แล้ว", settle);
   }
 
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   return { error: null, message: "ส่งคำขอแก้ผลแล้ว รอ Owner อนุมัติ" };
 }
 
@@ -217,7 +222,7 @@ export async function calculateSettlementAction(
 
   try {
     const previews = await calculateSettlement(actor, drawId);
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     revalidatePath("/draws");
     revalidatePath("/draws/all");
     revalidatePath("/reports");
@@ -240,7 +245,7 @@ export async function reconcileAction(
     return fail(error);
   }
 
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   revalidatePath("/draws");
   return { error: null, message: "ตรวจสอบยอดแล้ว" };
 }
@@ -258,7 +263,7 @@ export async function approveSettlementAction(
     return fail(error);
   }
 
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   revalidatePath("/draws");
   revalidatePath("/draws/all");
   revalidatePath("/reports");
@@ -282,7 +287,7 @@ export async function addRestrictionAction(_prev: ActionState, formData: FormDat
   } catch (error) {
     return fail(error);
   }
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   revalidatePath("/prize-types");
   revalidatePath("/bills");
   revalidatePath("/bills/new");
@@ -293,7 +298,7 @@ export async function removeRestrictionAction(_prev: ActionState, formData: Form
   const actor = await requireActor();
   try {
     const { drawId } = await removeRestriction(actor, String(formData.get("restrictionId") ?? ""));
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     revalidatePath("/prize-types");
     revalidatePath("/bills");
     revalidatePath("/bills/new");
@@ -311,7 +316,7 @@ export async function updateNumberCapAction(_prev: ActionState, formData: FormDa
   } catch (error) {
     return fail(error);
   }
-  revalidatePath(`/draws/${drawId}`);
+  revalidateDrawPages();
   revalidatePath("/bills");
   revalidatePath("/bills/new");
   revalidatePath("/prize-types");
@@ -320,7 +325,7 @@ export async function updateNumberCapAction(_prev: ActionState, formData: FormDa
 
 // ---------------------------------------------------------------- หวยลาว
 
-/** ลงผลหวยลาวจากเลขที่ออกเต็ม บันทึกให้ทั้งงวดหวยลาวและหวยลาวชุดของวันเดียวกัน แล้วคำนวณเงินต่อทันที */
+/** ลงผลหวยลาวจากเลขที่ออกเต็ม บันทึกให้ทั้งเลข 2-3 ตัวและแบบชุดของงวดเดียวกัน แล้วคำนวณเงินต่อทันที */
 export async function enterLaoResultAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const actor = await requireActor();
   const drawId = String(formData.get("drawId") ?? "");
@@ -340,15 +345,12 @@ export async function enterLaoResultAction(_prev: ActionState, formData: FormDat
     if (state.error) failed = state.error;
     else if (state.message) messages.push(state.message);
   }
-  for (const saved of outcome.saved) {
-    revalidatePath(`/draws/${saved.drawId}`);
-  }
+  revalidateDrawPages();
   revalidatePath("/draws");
   revalidatePath("/reports");
   if (failed) return { error: failed, message: null };
-  const count = outcome.saved.length;
-  const skipped = outcome.skipped.length > 0 ? ` · ข้าม ${outcome.skipped.join(", ")} (ยังไม่ปิดรับหรือมีผลแล้ว)` : "";
-  return { error: null, message: `${count === 2 ? "บันทึกผลให้ทั้งหวยลาวและหวยลาวชุดแล้ว" : messages[0] ?? "บันทึกผลแล้ว"}${skipped}` };
+  const skipped = outcome.skipped.length > 0 ? " · บางส่วนยังไม่ปิดรับหรือมีผลแล้ว ระบบข้ามให้" : "";
+  return { error: null, message: `${messages[0] ?? "บันทึกผลแล้ว"}${skipped}` };
 }
 
 export async function setCapOverrideAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -361,7 +363,7 @@ export async function setCapOverrideAction(_prev: ActionState, formData: FormDat
       number: String(formData.get("number") ?? ""),
       cap: String(formData.get("cap") ?? ""),
     });
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     revalidatePath("/bills");
     revalidatePath("/bills/new");
     return { error: null, message: "บันทึกเพดานเฉพาะเลขแล้ว" };
@@ -374,7 +376,7 @@ export async function removeCapOverrideAction(_prev: ActionState, formData: Form
   const actor = await requireActor();
   try {
     const { drawId } = await removeCapOverride(actor, String(formData.get("overrideId") ?? ""));
-    revalidatePath(`/draws/${drawId}`);
+    revalidateDrawPages();
     revalidatePath("/bills");
     revalidatePath("/bills/new");
     return { error: null, message: "กลับไปใช้เพดานทั้งงวดแล้ว" };

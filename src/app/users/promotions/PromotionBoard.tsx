@@ -120,21 +120,21 @@ export function PromotionBoard({ rows }: { rows: PromotionBoardRow[] }) {
             <DatePicker id="bulk-promotion-end" name="commissionPromotionEndsOn" placeholder="เลือกวันสิ้นสุด" ariaLabel="เลือกวันสิ้นสุดโปรโมชั่น" />
             <small>นับรวมวันสิ้นสุด</small>
           </div>
-          <label className="promotion-field">ยอดขั้นต่ำหวยรัฐบาลต่องวด
+          <label className="promotion-field">ยอดขั้นต่ำหวยรัฐบาลในช่วงโปรฯ
             <input name="commissionPromotionThaiMinGross" type="number" min="0.01" step="0.01" placeholder="เช่น 20000" />
             <small>เว้นว่างทั้งคู่ = ไม่ตั้งโปรฯ หวยรัฐบาล</small>
           </label>
           <label className="promotion-field">ค่าคอมโปรฯ หวยรัฐบาล (%)
             <input name="commissionPromotionThaiRate" type="number" min="0" max="100" step="0.0001" placeholder="เช่น 32" />
-            <small>ใช้เมื่อยอดหวยรัฐบาลของงวดถึงเกณฑ์</small>
+            <small>ใช้เมื่อยอดหวยรัฐบาลรวมในช่วงโปรฯ ถึงเกณฑ์</small>
           </label>
-          <label className="promotion-field">ยอดขั้นต่ำหวยลาว Family ต่องวด
+          <label className="promotion-field">ยอดขั้นต่ำหวยลาวในช่วงโปรฯ
             <input name="commissionPromotionLaoMinGross" type="number" min="0.01" step="0.01" placeholder="เช่น 15000" />
-            <small>หวยลาวและหวยลาวชุดนับแยกกันทีละงวด</small>
+            <small>รวมเลข 2-3 ตัวกับแบบชุดทุกงวดในช่วงโปรฯ</small>
           </label>
-          <label className="promotion-field">ค่าคอมโปรฯ หวยลาว Family (%)
+          <label className="promotion-field">ค่าคอมโปรฯ หวยลาว (%)
             <input name="commissionPromotionLaoRate" type="number" min="0" max="100" step="0.0001" placeholder="เช่น 30" />
-            <small>ใช้อัตราเดียวกันทั้งหวยลาวและหวยลาวชุด</small>
+            <small>ใช้กับหวยลาวทุกแบบ รวมแบบชุด</small>
           </label>
         </div>
         <footer className="promotion-form-actions">
@@ -173,7 +173,7 @@ export function PromotionBoard({ rows }: { rows: PromotionBoardRow[] }) {
           <th scope="col">สถานะโปรฯ</th>
           <th scope="col">ช่วงเวลา</th>
           <th scope="col">หวยรัฐบาล</th>
-          <th scope="col">หวยลาว Family</th>
+          <th scope="col">หวยลาว</th>
           <th scope="col">อัตราปกติ</th>
           <th scope="col"><span className="sr-only">แก้ไข</span></th>
         </tr></thead>
@@ -183,7 +183,7 @@ export function PromotionBoard({ rows }: { rows: PromotionBoardRow[] }) {
           <td data-label="สถานะโปรฯ"><span className={`promotion-badge ${TONE[row.state]}`}>{PROMOTION_STATE_LABEL[row.state]}</span></td>
           <td data-label="ช่วงเวลา"><small>{timingText(row)}</small></td>
           <td data-label="หวยรัฐบาล" className="num">{targetText(row.thaiMinGross, row.thaiRate)}</td>
-          <td data-label="หวยลาว Family" className="num">{targetText(row.laoMinGross, row.laoRate)}</td>
+          <td data-label="หวยลาว" className="num">{targetText(row.laoMinGross, row.laoRate)}</td>
           <td data-label="อัตราปกติ" className="num"><small>ไทย {Number(row.commissionRate).toFixed(0)}% · ลาว {Number(row.laoCommissionRate).toFixed(0)}%</small></td>
           <td>{row.userId ? <a className="promotion-edit-link" href={`/users/${row.userId}/edit`}>แก้ทีละคน</a> : <small>ไม่มีบัญชีผู้ใช้</small>}</td>
         </tr>)}</tbody>

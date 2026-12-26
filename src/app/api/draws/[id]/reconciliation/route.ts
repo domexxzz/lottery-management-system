@@ -15,7 +15,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
   try {
     const data = await reconciliationExport(actor, id);
-    const types = ["text", "text", "text", "text", "text", "text", "text", "text", "text", "text", "money", "decimal", "text", "text", "money"] as const;
+    // ตรงกับลำดับหัวคอลัมน์ใน RECONCILIATION_COLUMNS ทีละช่อง
+    const types = ["text", "text", "text", "text", "text", "text", "text", "text", "text", "text", "money", "integer", "money", "text", "text", "text", "text", "text", "money"] as const;
+    const columnIndex = (header: (typeof RECONCILIATION_COLUMNS)[number]) => RECONCILIATION_COLUMNS.indexOf(header);
+    const total = (header: (typeof RECONCILIATION_COLUMNS)[number]) => data.rows.reduce((sum, row) => sum + Number(row[columnIndex(header)] ?? 0), 0);
     const report: ReportExportInput = {
       filename: `reconciliation_${id}`,
       title: `กระทบยอด ${data.title}`,
@@ -23,10 +26,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       sheetName: "Details",
       metadata: [{ label: "งวด", value: data.title }],
       summary: [
-        { label: "จำนวนบิล", value: new Set(data.rows.map((row) => String(row[2] ?? ""))).size, type: "integer", unit: "บิล" },
+        { label: "จำนวนบิล", value: data.billCount, type: "integer", unit: "บิล" },
         { label: "จำนวนรายการเลข", value: data.rows.length, type: "integer", unit: "รายการ" },
-        { label: "ยอดเดิมพันรวม", value: data.rows.reduce((sum, row) => sum + Number(row[10] ?? 0), 0), type: "money", unit: "บาท" },
-        { label: "ยอดจ่ายรวม", value: data.rows.reduce((sum, row) => sum + Number(row[14] ?? 0), 0), type: "money", unit: "บาท" },
+        { label: "ยอดเดิมพันรวม", value: total("ยอดเดิมพัน (บาท)"), type: "money", unit: "บาท" },
+        { label: "ยอดจ่ายรวม", value: total("ยอดจ่าย (บาท)"), type: "money", unit: "บาท" },
       ],
       columns: RECONCILIATION_COLUMNS.map((header, index) => ({ header: header.replace(/ \(บาท\)$/u, ""), type: types[index], width: index === 3 || index === 5 || index === 7 ? 24 : index === 8 ? 18 : undefined })),
       rows: data.rows,

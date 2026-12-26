@@ -23,7 +23,7 @@ function Feedback({ state }: { state: ActionState }) {
 
 /**
  * ลงผลหวยลาว: กรอกเลขที่ออกเต็ม (เช่น 489441) ระบบแยกให้ดูก่อนบันทึก
- * แอดมินตรวจว่าถูกแล้วค่อยกดบันทึก ระบบบันทึกให้ทั้งหวยลาวและหวยลาวชุดของวันเดียวกัน
+ * แอดมินตรวจว่าถูกแล้วค่อยกดบันทึก ระบบบันทึกให้ทั้งเลข 2-3 ตัวและแบบชุดของงวดเดียวกัน
  */
 export function LaoResultForm({ drawId }: { drawId: string }) {
   const [state, action, pending] = useActionState(enterLaoResultAction, INITIAL);
@@ -64,13 +64,13 @@ export function LaoResultForm({ drawId }: { drawId: string }) {
         </dl>
         <small>โต๊ดใช้เลขชุดเดียวกัน สลับตำแหน่งได้ทุกแบบ</small>
       </div>
-      <button type="submit" disabled={pending || !parts}>{pending ? "กำลังบันทึกและคำนวณ..." : "✓ บันทึกผลและคำนวณ (หวยลาว + หวยลาวชุด)"}</button>
+      <button type="submit" disabled={pending || !parts}>{pending ? "กำลังบันทึกและคำนวณ..." : "✓ บันทึกผลและคำนวณ"}</button>
       <Feedback state={state} />
     </form>
   );
 }
 
-export type LaoPrizeOption = { id: string; code: number; name: string; digits: number };
+export type LaoPrizeOption = { id: string; drawId: string; code: number; name: string; digits: number };
 
 export type CapOverrideRow = { id: string; number: string; cap: string; prizeTypeName: string };
 
@@ -86,19 +86,20 @@ function RemoveOverrideButton({ id }: { id: string }) {
 }
 
 /** Owner ตั้งเพดานเฉพาะเลข: ปลดเลขที่เต็มแล้ว (เพิ่มเพดาน) หรือลดเพดานเลขเสี่ยง */
-export function CapOverrideManager({ drawId, editable, capLabel, prizeTypes, rows }: { drawId: string; editable: boolean; capLabel: string; prizeTypes: LaoPrizeOption[]; rows: CapOverrideRow[] }) {
+export function CapOverrideManager({ editable, capLabel, prizeTypes, rows }: { editable: boolean; capLabel: string; prizeTypes: LaoPrizeOption[]; rows: CapOverrideRow[] }) {
   const [state, action, pending] = useActionState(setCapOverrideAction, INITIAL);
   const [prizeTypeId, setPrizeTypeId] = useState(prizeTypes[0]?.id ?? "");
   const selected = prizeTypes.find((prizeType) => prizeType.id === prizeTypeId);
+  // แต่ละฝั่งของหวยลาวมีเพดานแยกกัน ประเภทที่เลือกจึงเป็นตัวบอกว่าบันทึกเข้าฝั่งไหน
   return (
     <section className="cap-override-manager" aria-labelledby="cap-override-heading">
       <header>
         <h2 id="cap-override-heading">เพดานเฉพาะเลข</h2>
-        <span>เพดานทั้งงวดเลขละ {capLabel} · ตั้งเลขไหนต่างจากนี้ได้ เช่น ปลดเลขที่เต็มแล้ว หรือลดเพดานเลขเสี่ยง</span>
+        <span>เพดานทั้งงวด {capLabel} · ตั้งเลขไหนต่างจากนี้ได้ เช่น ปลดเลขที่เต็มแล้ว หรือลดเพดานเลขเสี่ยง</span>
       </header>
       {editable && (
         <form action={action} className="cap-override-form">
-          <input type="hidden" name="drawId" value={drawId} />
+          <input type="hidden" name="drawId" value={selected?.drawId ?? ""} />
           <label>
             ประเภท
             <select name="prizeTypeId" value={prizeTypeId} onChange={(event) => setPrizeTypeId(event.target.value)}>

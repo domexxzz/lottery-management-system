@@ -5,6 +5,8 @@ import { getActor, orgScope, requirePermission } from "@/lib/auth/context";
 import { auditDateRange, auditDrawWhere } from "@/lib/audit/history";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { statusLabel } from "@/lib/bills/lifecycle";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { countSlips } from "@/lib/bills/slip-sql";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { prisma } from "@/lib/db";
 import { createReportDownload, type ReportExportInput } from "@/lib/export/report";
@@ -79,7 +81,7 @@ export async function GET(request: Request) {
           { header: "ผู้ยืนยัน", width: 20 }, { header: "เวลาที่ยืนยัน", type: "datetime" }, { header: "เหตุผลตีกลับ", width: 32 },
         ],
         rows: results.map((result) => [
-          result.draw.name, result.prizeType.code, result.prizeType.name, result.value, result.prizeType.digits, result.version,
+          drawDisplayName(result.draw.name), result.prizeType.code, result.prizeType.name, result.value, result.prizeType.digits, result.version,
           result.maker.displayName, result.enteredAt, RESULT_LABEL[result.status], result.checker?.displayName ?? "",
           result.checkedAt, result.rejectReason ?? "",
         ]),
@@ -97,7 +99,7 @@ export async function GET(request: Request) {
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: {
-        drawSequence: true, title: true, status: true, createdAt: true, totalStake: true,
+        id: true, slipId: true, drawSequence: true, title: true, status: true, createdAt: true, totalStake: true,
         draw: { select: { name: true } }, agent: { select: { code: true } }, createdBy: { select: { displayName: true } },
         items: {
           orderBy: { createdAt: "asc" },
@@ -112,7 +114,7 @@ export async function GET(request: Request) {
       sheetName: "Bill Keying History",
       metadata,
       summary: [
-        { label: "จำนวนบิล", value: bills.length, type: "integer", unit: "บิล" },
+        { label: "จำนวนบิล", value: countSlips(bills), type: "integer", unit: "บิล" },
         { label: "จำนวนรายการเลข", value: bills.reduce((sum, bill) => sum + bill.items.length, 0), type: "integer", unit: "รายการ" },
         { label: "ยอดเดิมพันรวม", value: bills.reduce((sum, bill) => sum + moneyDecimal(bill.totalStake).toNumber(), 0), type: "money", unit: "บาท" },
       ],
@@ -123,7 +125,7 @@ export async function GET(request: Request) {
         { header: "จำนวนหลัก", type: "integer" }, { header: "ยอดเดิมพัน", type: "money" }, { header: "อัตราจ่าย Snapshot", type: "decimal" },
       ],
       rows: bills.flatMap((bill) => bill.items.map((item) => [
-        visibleBillNumber(bill.drawSequence), bill.title, bill.draw.name, bill.agent.code, bill.createdBy.displayName,
+        visibleBillNumber(bill.drawSequence), bill.title, drawDisplayName(bill.draw.name), bill.agent.code, bill.createdBy.displayName,
         bill.createdAt, statusLabel(bill.status), item.prizeType.code, item.prizeType.name, item.number,
         item.prizeType.digits, moneyDecimal(item.stake).toNumber(), bill.status === "DRAFT" ? null : rateDecimal(item.payoutRateSnapshot).toNumber(),
       ])),

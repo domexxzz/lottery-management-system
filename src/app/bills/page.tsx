@@ -3,18 +3,19 @@ import type { LotteryType } from "@prisma/client";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db";
-import { compactRate } from "@/lib/bills/betting";
+import { compactRate, drawDisplayName } from "@/lib/bills/betting";
 import { rateDecimal } from "@/lib/money";
 import { parseHistoryFilter, type HistoryParams } from "@/lib/bills/history-filter";
 import { resolveHistoryScope } from "@/lib/bills/history-scope";
 import { fullNumbersByDraw } from "@/lib/draws/number-cap";
 import { topNumbersByDigits, type ExposureRow } from "@/lib/draws/number-exposure";
+import { groupReportDraws } from "@/lib/reports/draw-groups";
 import { AgentBillBoard, TOP_NUMBER_COUNT, type RestrictionAnnouncement } from "./AgentBillBoard";
 import "./slip-board.css";
 
 export const dynamic = "force-dynamic";
 
-const ANNOUNCE_DRAW_SELECT = { id: true, name: true, drawDate: true, opensAt: true, cutoffAt: true, numberCap: true, lotteryType: true, status: true } as const;
+const ANNOUNCE_DRAW_SELECT = { id: true, name: true, drawDate: true, opensAt: true, cutoffAt: true, numberCap: true, lotteryType: true, laoFamilyId: true, status: true } as const;
 
 /** จำนวนหลักที่หวยแต่ละประเภทเปิดขาย (1 = เลขวิ่ง) */
 const SOLD_DIGIT_GROUPS: Record<LotteryType, readonly number[]> = { THAI_GOVERNMENT: [2, 3, 1], LAO: [2, 3], LAO_SET: [4] };
@@ -52,11 +53,9 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
   ]);
 
   // ประกาศตามประเภทหวยและงวดที่เลือก: เลือกงวดแล้วประกาศเฉพาะงวดนั้น ไม่งั้นทุกงวดที่เปิดรับของประเภทที่เลือก
-  const pinnedDrawId = scope.drawId;
-  const announceDraws = pinnedDrawId
-    ? openDraws.some((draw) => draw.id === pinnedDrawId)
-      ? openDraws.filter((draw) => draw.id === pinnedDrawId)
-      : await prisma.draw.findMany({ where: { ...orgScope(actor), id: pinnedDrawId }, select: ANNOUNCE_DRAW_SELECT })
+  const pinnedDrawIds = scope.drawId ? scope.drawIds ?? [] : [];
+  const announceDraws = pinnedDrawIds.length > 0
+    ? await prisma.draw.findMany({ where: { ...orgScope(actor), id: { in: pinnedDrawIds } }, select: ANNOUNCE_DRAW_SELECT })
     : openDraws;
   const drawIds = announceDraws.map((draw) => draw.id);
   const [restrictedNumbers, fullByDraw, topByDraw] = drawIds.length === 0
@@ -83,7 +82,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
       ]);
 
   // เลขอั้นและเลขเต็มแยกกล่อง เลขเต็มรวมทั้งเลขที่ยอดครบเพดานและเลขที่ตั้งปิดไว้เอง
-  const announcements: RestrictionAnnouncement[] = announceDraws.map((draw) => {
+  const announcementByDraw = new Map(announceDraws.map((draw) => {
     const rows = restrictedNumbers.filter((row) => row.drawId === draw.id);
     const autoFull = [...(fullByDraw.get(draw.id) ?? [])]
       .sort((a, b) => a.prizeTypeCode - b.prizeTypeCode || a.number.localeCompare(b.number))
@@ -101,9 +100,9 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
     // กลุ่มที่หวยประเภทนั้นเปิดขายแสดงเสมอแม้ยังไม่มีคนซื้อ กลุ่มอื่นแสดงเมื่อมียอดจริง เลขวิ่ง (1) อยู่ท้ายสุด
     const digitGroups = [...new Set([...SOLD_DIGIT_GROUPS[draw.lotteryType], ...top.keys()])]
       .sort((a, b) => (a === 1 ? 99 : a) - (b === 1 ? 99 : b));
-    return {
+    const announcement: RestrictionAnnouncement = {
       drawId: draw.id,
-      drawName: draw.name,
+      drawName: drawDisplayName(draw.name),
       lotteryType: draw.lotteryType,
       open: draw.status === "OPEN" && draw.cutoffAt.getTime() > Date.now(),
       drawDate: draw.drawDate,
@@ -131,7 +130,21 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
         })),
       })),
     };
-  });
+    return [draw.id, announcement] as const;
+  }));
+  // งวดหวยลาวเก็บเป็นสองงวดคู่กัน ประกาศรวมเป็นกล่องเดียว (2 ตัว 3 ตัว และ 4 ตัวของชุด)
+  const announcements = groupReportDraws(announceDraws)
+    .sort((a, b) => a.cutoffAt.getTime() - b.cutoffAt.getTime())
+    .map((draw): RestrictionAnnouncement => {
+      const parts = [draw.id, ...draw.memberIds.filter((id) => id !== draw.id)].map((id) => announcementByDraw.get(id)!);
+      return {
+        ...parts[0]!,
+        open: parts.some((part) => part.open),
+        reduced: parts.flatMap((part) => part.reduced),
+        full: parts.flatMap((part) => part.full),
+        top: parts.flatMap((part) => part.top).sort((a, b) => (a.key === "1" ? 99 : Number(a.key)) - (b.key === "1" ? 99 : Number(b.key))),
+      };
+    });
 
   return (
     <main className="workspace-page bills-page slip-board-page">

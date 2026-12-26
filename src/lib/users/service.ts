@@ -100,16 +100,16 @@ function commissionPromotion(input: CommissionPromotionInput) {
   }
   if (!raw.startsOn || !raw.endsOn) throw new ValidationError("กรุณากรอกช่วงวันโปรโมชั่นให้ครบ");
   if (Boolean(raw.thaiMinGross) !== Boolean(raw.thaiRate)) throw new ValidationError("กรุณากรอกยอดขั้นต่ำและค่าคอมหวยรัฐบาลให้ครบทั้งคู่");
-  if (Boolean(raw.laoMinGross) !== Boolean(raw.laoRate)) throw new ValidationError("กรุณากรอกยอดขั้นต่ำและค่าคอมหวยลาว Family ให้ครบทั้งคู่");
+  if (Boolean(raw.laoMinGross) !== Boolean(raw.laoRate)) throw new ValidationError("กรุณากรอกยอดขั้นต่ำและค่าคอมหวยลาว ให้ครบทั้งคู่");
   if (!raw.thaiMinGross && !raw.laoMinGross) throw new ValidationError("กรุณาตั้งโปรโมชั่นหวยรัฐบาลหรือหวยลาวอย่างน้อยหนึ่งประเภท");
   const startsOn = parseDay(raw.startsOn);
   const endsOn = parseDay(raw.endsOn);
   if (!startsOn || !endsOn) throw new ValidationError("วันที่โปรโมชั่นไม่ถูกต้อง");
   if (endsOn < startsOn) throw new ValidationError("วันสิ้นสุดโปรโมชั่นต้องไม่ก่อนวันเริ่มต้น");
   const thaiMinGross = decimal(raw.thaiMinGross, "ยอดขายขั้นต่ำหวยรัฐบาล", true);
-  const laoMinGross = decimal(raw.laoMinGross, "ยอดขายขั้นต่ำหวยลาว Family", true);
+  const laoMinGross = decimal(raw.laoMinGross, "ยอดขายขั้นต่ำหวยลาว", true);
   const thaiRate = raw.thaiRate ? decimal(raw.thaiRate, "ค่าคอมโปรโมชั่นหวยรัฐบาล") : null;
-  const laoRate = raw.laoRate ? decimal(raw.laoRate, "ค่าคอมโปรโมชั่นหวยลาว Family") : null;
+  const laoRate = raw.laoRate ? decimal(raw.laoRate, "ค่าคอมโปรโมชั่นหวยลาว") : null;
   return {
     startsOn: new Date(`${startsOn}T00:00:00.000Z`),
     endsOn: new Date(`${endsOn}T00:00:00.000Z`),
@@ -440,7 +440,7 @@ export async function updateManagedUser(actor: Actor, userId: string, input: Upd
     ? decimal(input.commissionRate?.trim() || AGENT_COMMISSION_RATE.toString(), "ค่าคอมหวยรัฐบาล")!
     : null;
   const laoCommissionRate = input.role === "AGENT"
-    ? decimal(input.laoCommissionRate?.trim() || AGENT_LAO_COMMISSION_RATE.toString(), "ค่าคอมหวยลาวและหวยลาวชุด")!
+    ? decimal(input.laoCommissionRate?.trim() || AGENT_LAO_COMMISSION_RATE.toString(), "ค่าคอมหวยลาว")!
     : null;
   const promotion = input.role === "AGENT" ? commissionPromotion(input) : null;
   const creditLimit = input.role === "AGENT" ? decimal(input.creditLimit, "วงเงินรวมต่องวด", true) : null;

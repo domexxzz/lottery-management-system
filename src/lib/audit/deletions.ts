@@ -1,5 +1,6 @@
-import type { Prisma, Role } from "@prisma/client";
+import { Prisma, type Role } from "@prisma/client";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
+import { drawDisplayName } from "@/lib/bills/betting";
 import { prisma } from "@/lib/db";
 
 /**
@@ -78,7 +79,7 @@ function drawEntry(before: Record<string, unknown>): { title: string; statusBefo
   addCount(impact, "เลขอั้น", before.restrictedNumbers);
   addCount(impact, "เพดานเลข", before.capOverrides);
   return {
-    title: text(before.name) ?? "ไม่ทราบชื่องวด",
+    title: drawDisplayName(text(before.name) ?? "ไม่ทราบชื่องวด"),
     statusBefore: text(before.status),
     impact,
   };
@@ -93,6 +94,19 @@ function billEntry(before: Record<string, unknown>): { title: string; statusBefo
     title: text(before.title) ?? "ไม่ระบุชื่อลูกค้า",
     statusBefore: text(before.status),
     impact,
+  };
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** รวมข้อมูลก่อนลบของทุกส่วนในบิลใบเดียวกัน: ยอดบวกกัน รายการต่อกัน */
+function mergedBillBefore(parts: Record<string, unknown>[]): Record<string, unknown> {
+  return {
+    ...parts[0],
+    totalStake: parts.reduce((sum, part) => sum.plus(text(part.totalStake) ?? 0), new Prisma.Decimal(0)).toFixed(2),
+    items: parts.flatMap((part) => Array.isArray(part.items) ? part.items : []),
   };
 }
 
@@ -141,9 +155,9 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
   });
 
   const deletedBillIds = rows.filter((row) => row.entityType === "Bill").map((row) => row.entityId);
-  const restorableBills = new Set((deletedBillIds.length ? await prisma.bill.findMany({
-    where: { organizationId: actor.organizationId, id: { in: deletedBillIds }, status: "CANCELLED" }, select: { id: true },
-  }) : []).map((bill) => bill.id));
+  const existingBills = new Map((deletedBillIds.length ? await prisma.bill.findMany({
+    where: { organizationId: actor.organizationId, id: { in: deletedBillIds } }, select: { id: true, slipId: true, status: true },
+  }) : []).map((bill) => [bill.id, bill]));
   const restoreRows = deletedBillIds.length ? await prisma.auditEvent.findMany({
     where: {
       organizationId: actor.organizationId, entityType: "Bill", entityId: { in: deletedBillIds },
@@ -154,10 +168,20 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
   }) : [];
   const restoreByBill = new Map(restoreRows.map((row) => [row.entityId, row]));
 
-  return rows.map((row): DeletionLogEntry => {
-    const before = (row.before && typeof row.before === "object" && !Array.isArray(row.before)
-      ? row.before
-      : {}) as Record<string, unknown>;
+  /*
+   * บิลใบเดียวหลายส่วนที่ลบพร้อมกันมีบันทึกส่วนละแถว แต่ผู้ใช้ลบครั้งเดียว จึงแสดงเป็นรายการเดียวและรวมยอด
+   * ลบพร้อมกัน = บิลใบเดียวกันและเวลาเดียวกัน (เขียนใน batch เดียวด้วยเวลาเดียวกัน)
+   */
+  const together = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const bill = existingBills.get(row.entityId);
+    const key = row.entityType === "Bill" && bill ? `${bill.slipId ?? bill.id}:${row.createdAt.getTime()}` : row.id;
+    together.set(key, [...(together.get(key) ?? []), row]);
+  }
+
+  return [...together.values()].map((group): DeletionLogEntry => {
+    const row = group[0]!;
+    const before = group.length === 1 ? record(row.before) : mergedBillBefore(group.map((part) => record(part.before)));
     const kind: DeletionKind = row.entityType === "Draw" ? "DRAW" : "BILL";
     const parsed = kind === "DRAW" ? drawEntry(before) : billEntry(before);
     return {
@@ -179,7 +203,7 @@ export async function listDeletionLog(actor: Actor, filter: DeletionLogFilter = 
       reason: row.reason,
       ipAddress: row.ipAddress,
       impact: parsed.impact,
-      restorable: kind === "BILL" && restorableBills.has(row.entityId),
+      restorable: kind === "BILL" && existingBills.get(row.entityId)?.status === "CANCELLED",
       restoredAt: restoreByBill.get(row.entityId)?.createdAt ?? null,
       restoredByName: restoreByBill.get(row.entityId)?.actor?.displayName ?? null,
       restoredByLogin: restoreByBill.get(row.entityId)?.actor?.login ?? null,

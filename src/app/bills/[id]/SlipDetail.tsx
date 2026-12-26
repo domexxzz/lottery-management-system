@@ -1,49 +1,11 @@
-import { moneyDecimal, rateDecimal } from "@/lib/money";
+import { moneyDecimal } from "@/lib/money";
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
 import type { ReactNode } from "react";
-import {
-  BET_STATUS_LABEL,
-  betStatusOf,
-  compactRate,
-  drawDateLabel,
-  itemBetStatus,
-  lotteryLabel,
-  type BetStatus,
-} from "@/lib/bills/betting";
+import { BET_STATUS_LABEL, drawDateLabel, lotteryLabel, slipBetStatus, type BetStatus } from "@/lib/bills/betting";
+import { visibleSlipParts } from "@/lib/bills/slips";
 import { LotteryFlag } from "../ThaiFlag";
 import { SlipItems, type SlipItemRow } from "./SlipItems";
-import { laoSetPackageLabel } from "@/lib/lao/rules";
-
-type SlipItem = {
-  id: string;
-  number: string;
-  stake: bigint | Prisma.Decimal;
-  packagePrice: bigint | Prisma.Decimal | null;
-  quantity: number;
-  payout: bigint | Prisma.Decimal;
-  isWinner: boolean;
-  payoutRateSnapshot: bigint | Prisma.Decimal;
-  prizeType: { name: string; digits: number };
-  winningPrizes: Array<{ id: string; prizeLabelSnapshot: string; payoutRateSnapshot: bigint | Prisma.Decimal; payout: bigint | Prisma.Decimal; isPaid: boolean }>;
-};
-
-type SlipBill = {
-  id: string;
-  drawId: string;
-  billNumber: string | null;
-  drawSequence: number | null;
-  title: string;
-  status: "DRAFT" | "CONFIRMED" | "LOCKED" | "SETTLED" | "CANCELLED";
-  totalStake: bigint | Prisma.Decimal;
-  totalPayout: bigint | Prisma.Decimal;
-  createdAt: Date;
-  confirmedAt: Date | null;
-  createdBy: { displayName: string };
-  agent: { code: string; name: string };
-  draw: { name: string; drawDate: Date | null; lotteryType: string; cutoffAt: Date; status: string; officialNumber: string | null };
-  items: SlipItem[];
-};
+import { slipItemRows, type SlipPart } from "./slip-rows";
 
 const THAI_DATE_TIME = new Intl.DateTimeFormat("th-TH", {
   day: "numeric",
@@ -64,78 +26,41 @@ function signed(value: number): string {
 }
 
 /** ผลได้เสียของลูกค้าต่อรายการ: ถูกได้ยอดจ่ายเต็ม (เดิมพัน × อัตราจ่าย) ไม่ถูกเสียเงินแทง */
-function profitOf(status: BetStatus, item: SlipItem): number | null {
-  if (status === "WON") return moneyDecimal(item.payout).toNumber();
-  if (status === "LOST") return -moneyDecimal(item.stake).toNumber();
-  if (status === "CANCELLED") return 0;
-  return null;
+function profitOf(row: SlipItemRow): number {
+  if (row.status === "WON") return row.prize ?? 0;
+  return row.status === "LOST" ? -row.stake : 0;
 }
 
-export function SlipDetail({ bill, settledAt, showDrawLink, canManageItems = false, canEditPackagePrice = false, beforeItems }: { bill: SlipBill; settledAt: Date | null; showDrawLink: boolean; canManageItems?: boolean; canEditPackagePrice?: boolean; beforeItems?: ReactNode }) {
-  const rows: SlipItemRow[] = bill.items.map((item, index) => {
-    const status = itemBetStatus(bill.status, item.isWinner);
-    const winningPrizes = item.winningPrizes.map((prize) => ({
-      id: prize.id,
-      label: prize.prizeLabelSnapshot,
-      rate: rateDecimal(prize.payoutRateSnapshot).toNumber(),
-      payout: moneyDecimal(prize.payout).toNumber(),
-      isPaid: prize.isPaid,
-    }));
-    return {
-      id: item.id,
-      billId: bill.id,
-      order: index + 1,
-      number: item.number,
-      lotteryType: bill.draw.lotteryType,
-      lotteryLabel: bill.draw.lotteryType === "THAI_GOVERNMENT" ? "หวยไทย" : lotteryLabel(bill.draw.lotteryType),
-      prizeTypeName: item.prizeType.name,
-      // packagePrice/stake เป็นสตางค์ อัตราจ่ายเป็นหนึ่งในหมื่น (BigInt) แปลงเป็นบาท/เท่าก่อนแสดงและก่อนส่งให้ฟอร์มแก้ไข
-      packageLabel: bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
-      quantity: item.quantity,
-      unitStake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
-      digits: item.prizeType.digits,
-      canManage: canManageItems,
-      canEditPackagePrice,
-      stake: moneyDecimal(item.stake).toNumber(),
-      rate: bill.status === "DRAFT" ? null : compactRate(rateDecimal(item.payoutRateSnapshot)),
-      rateText: bill.draw.lotteryType === "LAO_SET"
-        ? winningPrizes.length > 0
-          ? `ตรวจพบ ${winningPrizes.length} รางวัล · จ่ายสูงสุด 1 รางวัล`
-          : "ตามตาราง 8 รางวัล"
-        : bill.status === "DRAFT" ? "—" : `${compactRate(rateDecimal(item.payoutRateSnapshot))} เท่า`,
-      status,
-      statusLabel: BET_STATUS_LABEL[status],
-      winningPrizes,
-      prize: status === "WON" ? moneyDecimal(item.payout).toNumber() : status === "LOST" || status === "CANCELLED" ? 0 : null,
-    };
-  });
+/**
+ * รายละเอียดของหวยหนึ่งงวดในบิล
+ *
+ * parts มีมากกว่าหนึ่งเฉพาะหวยลาว ซึ่งเก็บเลข 2-3 ตัวกับแบบชุดแยกกัน หน้านี้รวมเป็นบิลเดียว ส่วนแรกที่ยังใช้งานเป็นตัวแทนของบิล
+ */
+export function SlipDetail({ parts, settledAt, showDrawLink, manageableBillIds = [], canEditPackagePrice = false, beforeItems }: { parts: SlipPart[]; settledAt: Date | null; showDrawLink: boolean; manageableBillIds?: string[]; canEditPackagePrice?: boolean; beforeItems?: ReactNode }) {
+  const rows = slipItemRows(parts, manageableBillIds, canEditPackagePrice);
+  const counted = visibleSlipParts(parts);
+  const bill = counted[0]!;
 
-  const sum = (statuses: BetStatus[], pick: (row: SlipItemRow, item: SlipItem) => number) => {
-    let count = 0;
-    let amount = 0;
-    rows.forEach((row, index) => {
-      if (!statuses.includes(row.status)) return;
-      count += 1;
-      amount += pick(row, bill.items[index] as SlipItem);
-    });
-    return { count, amount };
+  const sum = (statuses: BetStatus[], pick: (row: SlipItemRow) => number) => {
+    const selected = rows.filter((row) => statuses.includes(row.status));
+    return { count: selected.length, amount: selected.reduce((total, row) => total + pick(row), 0) };
   };
   const pending = sum(["PENDING", "DRAFT"], (row) => row.stake);
-  const won = sum(["WON"], (_row, item) => moneyDecimal(item.payout).toNumber());
+  const won = sum(["WON"], (row) => row.prize ?? 0);
   const lost = sum(["LOST"], (row) => row.stake);
   const cancelled = sum(["CANCELLED"], (row) => row.stake);
 
-  const billStatus = betStatusOf(bill);
-  const stakeTotal = moneyDecimal(bill.totalStake).toNumber();
-  const payoutTotal = moneyDecimal(bill.totalPayout).toNumber();
+  const billStatus = slipBetStatus(parts);
+  const stakeTotal = counted.reduce((total, part) => total + moneyDecimal(part.totalStake).toNumber(), 0);
+  const payoutTotal = counted.reduce((total, part) => total + moneyDecimal(part.totalPayout).toNumber(), 0);
+  // ยังมีรายการรอผลอยู่ ไม่สรุปกำไรขาดทุนครึ่งเดียว
+  const decided = rows.every((row) => row.prize !== null);
   // ผลสุทธิ (สรุปด้านข้าง) = ถูก + ยอดจ่ายเต็ม, ไม่ถูก − เงินแทง
-  const net = billStatus === "WON" || billStatus === "LOST" || billStatus === "CANCELLED"
-    ? rows.reduce((total, row, index) => total + (profitOf(row.status, bill.items[index] as SlipItem) ?? 0), 0)
-    : null;
+  const net = decided ? rows.reduce((total, row) => total + profitOf(row), 0) : null;
   // ผลได้เสีย = ยอดจ่ายรางวัลเต็มของรายการที่ถูก ไม่หักเงินแทง
-  const prizeTotal = net === null ? null : rows.reduce((total, row) => total + (row.prize ?? 0), 0);
-  const settled = bill.status === "SETTLED";
-  const closed = bill.status === "LOCKED" || settled;
+  const prizeTotal = decided ? rows.reduce((total, row) => total + (row.prize ?? 0), 0) : null;
+  const settled = counted.every((part) => part.status === "SETTLED");
+  const closed = counted.every((part) => part.status === "LOCKED" || part.status === "SETTLED");
   const returnRate = stakeTotal > 0 ? (payoutTotal / stakeTotal) * 100 : 0;
 
   const steps = [

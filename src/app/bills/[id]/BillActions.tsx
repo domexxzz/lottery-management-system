@@ -112,25 +112,25 @@ export function ConfirmButton({ billId, evidenceReady, evidenceMessage }: { bill
   );
 }
 
-export function DeleteBillForm({ billId, billLabel, attachmentCount }: { billId: string; billLabel: string; attachmentCount: number }) {
+export function DeleteBillForm({ billIds, billLabel, attachmentCount }: { billIds: string[]; billLabel: string; attachmentCount: number }) {
   const [state, formAction, pending] = useActionState(deleteBillAction, INITIAL);
 
   return (
     <form className="delete-bill-form" action={formAction} onSubmit={(event) => {
       const evidence = attachmentCount > 0 ? ` (หลักฐาน ${attachmentCount} ไฟล์จะยังเก็บในประวัติ)` : "";
-      if (!window.confirm(`ยืนยันลบ${billLabel}ใช่ไหม?${evidence} บิลจะไม่ถูกนำไปคำนวณ แต่ยังตรวจสอบประวัติได้`)) event.preventDefault();
+      if (!window.confirm(`ยืนยันลบ${billLabel} ใช่ไหม?${evidence} บิลจะไม่ถูกนำไปคำนวณ แต่ยังตรวจสอบประวัติได้`)) event.preventDefault();
     }}>
-      <input type="hidden" name="billId" value={billId} />
+      {billIds.map((id) => <input key={id} type="hidden" name="billId" value={id} />)}
       {state.error !== null && <p className="error" role="alert">{state.error}</p>}
-      <p className="notice">บิลจะหายจากรายการที่ใช้งานและไม่ถูกนำไปคำนวณ แต่เลขเดิมพัน หลักฐาน ผู้ลบ เวลา และประวัติยังคงอยู่</p>
+      <p className="notice">{billLabel} จะหายจากรายการที่ใช้งานและไม่ถูกนำไปคำนวณ แต่เลขเดิมพัน หลักฐาน ผู้ลบ เวลา และประวัติยังคงอยู่</p>
       <button type="submit" className="danger-button" disabled={pending}>
-        {pending ? "กำลังลบบิล..." : "ลบบิล"}
+        {pending ? "กำลังลบ..." : `ลบ${billLabel}`}
       </button>
     </form>
   );
 }
 
-type EditableItem = { id: string; prizeTypeId: string; prizeTypeName: string; number: string; stake: string; quantity: number; digits: number; packageLabel?: string | null; lockedStake?: boolean; packagePrices?: number[] };
+type EditableItem = { id: string; billId: string; prizeTypeId: string; prizeTypeName: string; number: string; stake: string; quantity: number; digits: number; packageLabel?: string | null; lockedStake?: boolean; packagePrices?: number[] };
 
 export function EditBillForm({ billId, title, items }: { billId: string; title: string; items: EditableItem[] }) {
   const [state, formAction, pending] = useActionState(updateBillAction, INITIAL);
@@ -142,6 +142,7 @@ export function EditBillForm({ billId, title, items }: { billId: string; title: 
         {items.map((item, index) => (
           <fieldset key={item.id}>
             <legend>รายการ {index + 1} · {item.prizeTypeName}{item.packageLabel ? ` · ${item.packageLabel}` : ""}</legend>
+            <input type="hidden" name="itemBillId" value={item.billId} />
             <input type="hidden" name="prizeTypeId" value={item.prizeTypeId} />
             <label>เลขที่แทง<input name="number" defaultValue={item.number} inputMode="numeric" pattern={`\\d{${item.digits}}`} maxLength={item.digits} required /></label>
             {item.packagePrices ? (

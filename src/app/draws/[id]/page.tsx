@@ -29,6 +29,7 @@ import { listCapOverrides } from "@/lib/lao/service";
 import { listRestrictions } from "@/lib/draws/restrictions";
 import { capLabel, fullNumbersByDraw } from "@/lib/draws/number-cap";
 import { compactRate } from "@/lib/bills/betting";
+import { drawFamilyIds, familyDrawName, laoSideLabel, mergeLaoDraws } from "@/lib/draws/family";
 import { prisma } from "@/lib/db";
 import { DRAW_DISPLAY_STATUS_LABEL, getDrawDisplayStatus } from "@/lib/draws/display-status";
 import { visibleBillNumber } from "@/lib/bills/numbering";
@@ -92,44 +93,92 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
 
   const { id } = await params;
 
-  let results;
-  let settlementData;
+  // งวดหวยลาวเก็บเป็นสองแถว (เลข 2-3 ตัว กับแบบชุด) หน้านี้แสดงเป็นงวดเดียว เปิดจาก id ฝั่งไหนก็ได้หน้าเดียวกัน
+  let members;
   try {
-    [results, settlementData] = await Promise.all([
-      listResults(actor, id),
-      listSettlements(actor, id),
-    ]);
+    const familyIds = await drawFamilyIds(actor, id);
+    members = await Promise.all(familyIds.map(async (drawId) => {
+      const [results, settlementData] = await Promise.all([listResults(actor, drawId), listSettlements(actor, drawId)]);
+      return { ...results, settlements: settlementData.settlements, winningItems: settlementData.winningItems };
+    }));
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
 
-  const { draw, prizeTypes, latestByPrizeType, approvedByPrizeType } = results;
+  const lead = mergeLaoDraws(members.map(({ draw, settlements }) => ({
+    ...draw, laoFamilyId: members.length > 1 ? "pair" : null, opensAt: draw.cutoffAt, lockedAt: null, settlements, slipCount: 0, _count: { bills: 0, results: 0 },
+  })))[0]!;
+  // แถวตัวแทนคือฝั่งที่ยังมีงานค้าง ปุ่มลงผล คำนวณ และปิดบัญชีของหวยลาวทำทั้งคู่จากฝั่งไหนก็ได้
+  const draw = members.find((member) => member.draw.id === lead.id)!.draw;
+  const drawName = familyDrawName(members.map((member) => member.draw.name));
+  const prizeRows = members.flatMap((member) => member.prizeTypes.map((pt) => ({
+    pt,
+    draw: member.draw,
+    latest: member.latestByPrizeType.get(pt.id),
+    approvedResult: member.approvedByPrizeType.get(pt.id),
+  })));
+  const officialNumber = members.find((member) => member.draw.officialNumber)?.draw.officialNumber ?? null;
+  const resultAt = draw.resultAt;
+
+  // Agent คนเดียวมียอดได้ทั้งสองฝั่ง รวมเป็นแถวเดียว บวกจากยอดที่คำนวณไว้แล้ว ไม่คิดใหม่
+  const settlements = [...members.flatMap((member) => member.settlements)
+    .reduce((byAgent, row) => byAgent.set(row.agentId, [...(byAgent.get(row.agentId) ?? []), row]), new Map<string, (typeof members)[number]["settlements"]>())
+    .values()]
+    .map((rows) => {
+      const promoted = rows.find((row) => row.commissionPromotionApplied);
+      return {
+        ...rows[0]!,
+        gross: rows.reduce((sum, row) => sum + row.gross, 0n),
+        payout: rows.reduce((sum, row) => sum + row.payout, 0n),
+        commission: rows.reduce((sum, row) => sum + row.commission, 0n),
+        net: rows.reduce((sum, row) => sum + row.net, 0n),
+        rates: [...new Set(rows.map((row) => `${rateDecimal(row.commissionRateSnapshot).toFixed(2)}%`))].join(" / "),
+        commissionPromotionApplied: promoted !== undefined,
+        commissionBaseRateSnapshot: promoted?.commissionBaseRateSnapshot ?? null,
+        status: rows.find((row) => row.status !== "APPROVED")?.status ?? rows[0]!.status,
+      };
+    })
+    .sort((a, b) => a.agent.code.localeCompare(b.agent.code));
+  const winningItems = members.flatMap((member) => member.winningItems)
+    .sort((a, b) => (a.payout === b.payout ? 0 : a.payout > b.payout ? -1 : 1));
+
   const canManageRestrictions = can(actor.role, "draw.manage");
-  const [restrictionRows, restrictionPrizeTypes, capDraw] = canManageRestrictions
-    ? await Promise.all([
-        listRestrictions(actor, draw.id),
-        prisma.prizeType.findMany({
-          where: {
-            ...orgScope(actor),
-            isActive: true,
-            lotteryType: draw.lotteryType,
-            ...(draw.lotteryType === "LAO_SET" ? { code: { in: [...LAO_SET_ACTIVE_CODES] } } : {}),
-          },
-          orderBy: { code: "asc" },
-          select: { id: true, code: true, name: true, digits: true, payoutRate: true },
-        }),
-        prisma.draw.findFirst({ where: { ...orgScope(actor), id: draw.id }, select: { id: true, numberCap: true } }),
-      ])
-    : [[], [], null];
-  const fullNumberRows = capDraw
-    ? (await fullNumbersByDraw(prisma, actor.organizationId, [capDraw])).get(capDraw.id) ?? []
+  const limits = canManageRestrictions
+    ? await Promise.all(members.map(async ({ draw: member }) => {
+        const [restrictions, prizeTypes, capDraw, capOverrides] = await Promise.all([
+          listRestrictions(actor, member.id),
+          prisma.prizeType.findMany({
+            where: {
+              ...orgScope(actor),
+              isActive: true,
+              lotteryType: member.lotteryType,
+              ...(member.lotteryType === "LAO_SET" ? { code: { in: [...LAO_SET_ACTIVE_CODES] } } : {}),
+            },
+            orderBy: { code: "asc" },
+            select: { id: true, code: true, name: true, digits: true, payoutRate: true },
+          }),
+          prisma.draw.findFirst({ where: { ...orgScope(actor), id: member.id }, select: { id: true, numberCap: true } }),
+          listCapOverrides(actor, member.id),
+        ]);
+        const fullNumbers = capDraw
+          ? (await fullNumbersByDraw(prisma, actor.organizationId, [capDraw])).get(capDraw.id) ?? []
+          : [];
+        return { draw: member, restrictions, prizeTypes, numberCap: capDraw?.numberCap ?? null, capOverrides, fullNumbers };
+      }))
     : [];
-  const prizeNameById = new Map(restrictionPrizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
+  const limitPrizeTypes = limits.flatMap((side) => side.prizeTypes.map((prizeType) => ({ ...prizeType, drawId: side.draw.id })));
+  const prizeNameById = new Map(limitPrizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
+  // เพดานเท่ากันทั้งสองฝั่งบอกครั้งเดียว ต่างกันค่อยแยกบอก
+  const capTexts = limits.map((side) => `เลขละ ${capLabel(side.numberCap)}${side.numberCap ? " บาท" : ""}`);
+  const capText = new Set(capTexts).size <= 1
+    ? capTexts[0] ?? ""
+    : limits.map((side, index) => `${laoSideLabel(side.draw.lotteryType)} ${capTexts[index]}`).join(" · ");
+  const capOverrideRows = limits.flatMap((side) => side.capOverrides);
   const isLao = isLaoLottery(draw.lotteryType);
-  const settlementImpact = draw.lotteryType === "LAO_SET" ? await laoSetSettlementImpact(actor, draw.id) : null;
+  const setDraw = members.find((member) => member.draw.lotteryType === "LAO_SET")?.draw;
+  const settlementImpact = setDraw ? await laoSetSettlementImpact(actor, setDraw.id) : null;
   const canOverrideCap = can(actor.role, "number.capOverride");
-  const capOverrideRows = canManageRestrictions ? await listCapOverrides(actor, draw.id) : [];
   const canEnter = can(actor.role, "result.enter");
   const canApproveResult = can(actor.role, "result.approve");
   const canApproveCorrection = can(actor.role, "result.approveCorrection");
@@ -140,20 +189,18 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
   const canViewAgentProfiles = can(actor.role, "report.viewAllAgents");
 
   const winsByAgent = new Map<string, WinItem[]>();
-  for (const item of settlementData.winningItems) {
+  for (const item of winningItems) {
     const list = winsByAgent.get(item.bill.agentId) ?? [];
     list.push(item);
     winsByAgent.set(item.bill.agentId, list);
   }
 
-  const approvedCount = approvedByPrizeType.size;
+  const approvedCount = prizeRows.filter((row) => row.approvedResult).length;
   const displayStatus = getDrawDisplayStatus(draw);
   const bulkFormId = "bulk-result-form";
-  const editablePrizeTypes = prizeTypes.filter((pt) => !approvedByPrizeType.has(pt.id));
+  const editablePrizeTypes = prizeRows.filter((row) => !row.approvedResult).map((row) => row.pt);
   const editableCount = editablePrizeTypes.length;
-  const pendingCorrections = prizeTypes.filter(
-    (pt) => approvedByPrizeType.has(pt.id) && latestByPrizeType.get(pt.id)?.status === "DRAFT",
-  ).length;
+  const pendingCorrections = prizeRows.filter((row) => row.approvedResult && row.latest?.status === "DRAFT").length;
   const gloDateOptions = recentOfficialDrawDates(new Date(), 24).map((date) => ({
     value: date,
     label: officialDrawName(date) ?? date,
@@ -163,8 +210,8 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
     <main className="workspace-page draw-detail-page">
       <section className="card workspace-card" aria-labelledby="draw-heading">
         <p><Link href="/draws">← กลับไปรายการงวด</Link></p>
-        <header className="page-hero"><div className="page-hero-copy"><p className="page-eyebrow">Draw & Settlement</p><h1 id="draw-heading">{draw.name}</h1><p>บันทึกผลและคำนวณ Settlement จากข้อมูลจริงของงวด</p></div><span className={`status-pill ${displayStatus === "OPEN" ? "success" : displayStatus === "CLOSED" ? "warning" : "info"}`}>{DRAW_DISPLAY_STATUS_LABEL[displayStatus]}</span></header>
-        <div className="draw-detail-summary"><div><span>ผลที่อนุมัติแล้ว</span><strong>{approvedCount} / {prizeTypes.length}</strong></div><div><span>Settlement</span><strong>{settlementData.settlements.length}</strong><small>Agent</small></div><div><span>สถานะงวด</span><strong>{DRAW_DISPLAY_STATUS_LABEL[displayStatus]}</strong></div></div>
+        <header className="page-hero"><div className="page-hero-copy"><p className="page-eyebrow">Draw & Settlement</p><h1 id="draw-heading">{drawName}</h1><p>บันทึกผลและคำนวณ Settlement จากข้อมูลจริงของงวด</p></div><span className={`status-pill ${displayStatus === "OPEN" ? "success" : displayStatus === "CLOSED" ? "warning" : "info"}`}>{DRAW_DISPLAY_STATUS_LABEL[displayStatus]}</span></header>
+        <div className="draw-detail-summary"><div><span>ผลที่อนุมัติแล้ว</span><strong>{approvedCount} / {prizeRows.length}</strong></div><div><span>Settlement</span><strong>{settlements.length}</strong><small>Agent</small></div><div><span>สถานะงวด</span><strong>{DRAW_DISPLAY_STATUS_LABEL[displayStatus]}</strong></div></div>
 
         <h2>ผลรางวัล</h2>
         {draw.status === "OPEN" ? (
@@ -178,9 +225,9 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
             </p>
           )}
           {isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && <div className="result-entry-guide"><span className="result-entry-guide-icon"><DashboardIcon name="edit" /></span><div><strong>กรอกและยืนยันผลรางวัล</strong><small>ตรวจเลขให้ถูกต้องก่อนบันทึก เมื่อกดแล้วผลจะได้รับการยืนยันทันทีโดยไม่ต้องตรวจซ้ำ</small></div><a href="#result-entry-list">กรอกผลด้านล่าง ↓</a></div>}
-          {isLao && draw.resultAt && !draw.officialNumber && <p className="muted">ออกผล {RESULT_TIME.format(draw.resultAt)} น.</p>}
-          {isLao && draw.officialNumber && <p className="lao-official-number"><span>ผลที่ออก</span><strong>{draw.officialNumber}</strong></p>}
-          {isLao && canEnter && editableCount > 0 && approvedCount === 0 && draw.status !== "CLOSED" && <LaoResultForm drawId={draw.id} />}
+          {isLao && resultAt && !officialNumber && <p className="muted">ออกผล {RESULT_TIME.format(resultAt)} น.</p>}
+          {isLao && officialNumber && <p className="lao-official-number"><span>ผลที่ออก</span><strong>{officialNumber}</strong></p>}
+          {isLao && canEnter && editableCount > 0 && members.some((member) => member.approvedByPrizeType.size === 0) && draw.status !== "CLOSED" && <LaoResultForm drawId={draw.id} />}
           {!isLao && canEnter && editableCount > 0 && draw.status !== "CLOSED" && <ResultFiller drawId={draw.id} formId={bulkFormId} dateOptions={gloDateOptions} parts={requiredDrawnParts(editablePrizeTypes.map((pt) => pt.code))} />}
           {settlementImpact && settlementImpact.affectedItems > 0 && (
             <div className="notice settlement-impact-notice" role="alert">
@@ -200,11 +247,9 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
               </tr>
             </thead>
             <tbody>
-              {prizeTypes.map((pt) => {
-                const latest = latestByPrizeType.get(pt.id);
-                const approvedResult = approvedByPrizeType.get(pt.id);
+              {prizeRows.map(({ pt, draw: rowDraw, latest, approvedResult }) => {
                 // ล็อกช่องกรอกเมื่อมีผลที่อนุมัติแล้ว แม้ version ล่าสุดจะเป็นคำขอแก้ที่ยังไม่อนุมัติ
-                const locked = draw.status === "CLOSED" || approvedResult !== undefined;
+                const locked = rowDraw.status === "CLOSED" || approvedResult !== undefined;
                 const correctionPending = approvedResult !== undefined && latest?.status === "DRAFT";
                 // ความยาวของผลที่ประกาศ ไม่ใช่ความยาวของเลขที่แทง — ต่างกันในรางวัลวิ่ง
                 // null = รางวัลวิ่งที่ยังไม่ได้ตั้งค่าใน Rulebook จึงลงผลไม่ได้
@@ -215,6 +260,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                   <tr key={pt.id}>
                     <td>
                       {pt.code}. {pt.name}
+                      {members.length > 1 && rowDraw.lotteryType === "LAO_SET" && <span className="muted"> · แบบชุด</span>}
                       <span className="muted">
                         {" "}
                         (แทง {pt.digits} หลัก
@@ -279,10 +325,10 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                       {canProposeCorrection &&
                         !correctionPending &&
                         approvedResult !== undefined &&
-                        draw.status !== "CLOSED" &&
+                        rowDraw.status !== "CLOSED" &&
                         resultLength !== null && (
                           <ProposeCorrectionForm
-                            drawId={draw.id}
+                            drawId={rowDraw.id}
                             prizeTypeId={pt.id}
                             code={pt.code}
                             currentValues={storedResultValues(approvedResult)}
@@ -294,8 +340,8 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                       {latest?.status === "DRAFT" &&
                         (latest.version === 1 ? canApproveResult : canApproveCorrection) && (
                         <>
-                          <ApproveResultForm drawId={draw.id} resultId={latest.id} />
-                          <RejectResultForm drawId={draw.id} resultId={latest.id} />
+                          <ApproveResultForm drawId={rowDraw.id} resultId={latest.id} />
+                          <RejectResultForm drawId={rowDraw.id} resultId={latest.id} />
                         </>
                       )}
                     </td>
@@ -316,7 +362,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
           <CalculateForm drawId={draw.id} />
         )}
 
-        {settlementData.settlements.length === 0 ? (
+        {settlements.length === 0 ? (
           <p className="muted">ยังไม่ได้คำนวณ</p>
         ) : (
           <>
@@ -332,7 +378,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                 </tr>
               </thead>
               <tbody>
-                {settlementData.settlements.map((s) => {
+                {settlements.map((s) => {
                   const wins = winsByAgent.get(s.agentId) ?? [];
                   return (
                   <Fragment key={s.id}>
@@ -352,7 +398,7 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
                     <td className="num">{moneyDecimal(s.payout).toFixed(2)}</td>
                     <td className="num">
                       {moneyDecimal(s.commission).toFixed(2)}
-                      <span className="muted"> ({rateDecimal(s.commissionRateSnapshot).toFixed(2)}%)</span>
+                      <span className="muted"> ({s.rates})</span>
                       {/*
                         * บอกด้วยว่าเรตนี้มาจากโปรโมชั่น ไม่ใช่เรตปกติ
                         *
@@ -406,16 +452,16 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
         )}
         {canManageRestrictions && (
           <RestrictionManager
-            drawId={draw.id}
             editable={draw.status === "OPEN"}
-            prizeTypes={restrictionPrizeTypes.map((prizeType) => ({
+            prizeTypes={limitPrizeTypes.map((prizeType) => ({
               id: prizeType.id,
+              drawId: prizeType.drawId,
               code: prizeType.code,
               name: prizeType.name,
               digits: prizeType.digits,
               payoutRate: compactRate(rateDecimal(prizeType.payoutRate)),
             }))}
-            rows={restrictionRows.map((row) => ({
+            rows={limits.flatMap((side) => side.restrictions).map((row) => ({
               id: row.id,
               number: row.number,
               kind: row.kind,
@@ -423,9 +469,13 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
               prizeTypeName: row.prizeType.name,
               normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
             }))}
-            numberCap={capDraw?.numberCap ? String(moneyDecimal(capDraw.numberCap).toNumber()) : ""}
-            capLabel={capLabel(capDraw?.numberCap ?? null)}
-            fullNumbers={fullNumberRows.map((row) => ({
+            numberCaps={limits.map((side) => ({
+              drawId: side.draw.id,
+              label: limits.length > 1 ? laoSideLabel(side.draw.lotteryType) : null,
+              numberCap: side.numberCap ? String(moneyDecimal(side.numberCap).toNumber()) : "",
+            }))}
+            capLabel={capText}
+            fullNumbers={limits.flatMap((side) => side.fullNumbers).map((row) => ({
               key: `${row.prizeTypeId}:${row.number}`,
               prizeTypeName: prizeNameById.get(row.prizeTypeId) ?? "-",
               number: row.number,
@@ -435,10 +485,9 @@ export default async function DrawDetailPage({ params }: { params: Promise<{ id:
         )}
         {canManageRestrictions && (canOverrideCap || capOverrideRows.length > 0) && (
           <CapOverrideManager
-            drawId={draw.id}
             editable={canOverrideCap && draw.status === "OPEN"}
-            capLabel={`${capLabel(capDraw?.numberCap ?? null)}${capDraw?.numberCap ? " บาท" : ""}`}
-            prizeTypes={restrictionPrizeTypes.map((prizeType) => ({ id: prizeType.id, code: prizeType.code, name: prizeType.name, digits: prizeType.digits }))}
+            capLabel={capText}
+            prizeTypes={limitPrizeTypes.map((prizeType) => ({ id: prizeType.id, drawId: prizeType.drawId, code: prizeType.code, name: prizeType.name, digits: prizeType.digits }))}
             rows={capOverrideRows.map((row) => ({ id: row.id, number: row.number, cap: MONEY.format(moneyDecimal(row.cap).toNumber()), prizeTypeName: row.prizeType.name }))}
           />
         )}

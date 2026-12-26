@@ -1,32 +1,8 @@
-import { moneyDecimal, rateDecimal } from "@/lib/money";
-import type { Prisma } from "@prisma/client";
-import { BET_STATUS_LABEL, compactRate, drawDateLabel, itemBetStatus, lotteryLabel, type BetStatus } from "@/lib/bills/betting";
+import { moneyDecimal } from "@/lib/money";
+import { drawDateLabel, groupLotteryParts, lotteryGroupCount, type BetStatus } from "@/lib/bills/betting";
 import { LotteryFlag } from "../ThaiFlag";
-import { SlipItems, type SlipItemRow } from "./SlipItems";
-import { laoSetPackageLabel } from "@/lib/lao/rules";
-
-type SlipPart = {
-  id: string;
-  drawSequence: number | null;
-  title: string;
-  status: "DRAFT" | "CONFIRMED" | "LOCKED" | "SETTLED" | "CANCELLED";
-  totalStake: bigint | Prisma.Decimal;
-  totalPayout: bigint | Prisma.Decimal;
-  agent: { code: string; name: string };
-  draw: { name: string; drawDate: Date | null; lotteryType: string; officialNumber: string | null };
-  items: Array<{
-    id: string;
-    number: string;
-    stake: bigint | Prisma.Decimal;
-    packagePrice: bigint | Prisma.Decimal | null;
-    quantity: number;
-    payout: bigint | Prisma.Decimal;
-    isWinner: boolean;
-    payoutRateSnapshot: bigint | Prisma.Decimal;
-    prizeType: { name: string; digits: number };
-    winningPrizes: Array<{ id: string; prizeLabelSnapshot: string; payoutRateSnapshot: bigint | Prisma.Decimal; payout: bigint | Prisma.Decimal; isPaid: boolean }>;
-  }>;
-};
+import { SlipItems } from "./SlipItems";
+import { slipItemRows, type SlipPart } from "./slip-rows";
 
 function baht(value: number): string {
   return value.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -34,45 +10,8 @@ function baht(value: number): string {
 
 /** มุมมองเริ่มต้นของบิลหลายหวย: รวมรายการทุกส่วนไว้หน้าเดียว แต่ยังคงชื่อหวยกำกับทุกรายการ */
 export function SlipAllDetail({ parts, manageableBillIds = [], canEditPackagePrice = false }: { parts: SlipPart[]; manageableBillIds?: string[]; canEditPackagePrice?: boolean }) {
-  let order = 0;
-  const rows: SlipItemRow[] = parts.flatMap((part) => part.items.map((item) => {
-    order += 1;
-    const status = itemBetStatus(part.status, item.isWinner);
-    const winningPrizes = item.winningPrizes.map((prize) => ({
-      id: prize.id,
-      label: prize.prizeLabelSnapshot,
-      rate: rateDecimal(prize.payoutRateSnapshot).toNumber(),
-      payout: moneyDecimal(prize.payout).toNumber(),
-      isPaid: prize.isPaid,
-    }));
-    return {
-      id: item.id,
-      billId: part.id,
-      order,
-      number: item.number,
-      lotteryType: part.draw.lotteryType,
-      lotteryLabel: part.draw.lotteryType === "THAI_GOVERNMENT" ? "หวยไทย" : lotteryLabel(part.draw.lotteryType),
-      prizeTypeName: item.prizeType.name,
-      // packagePrice/stake เป็นสตางค์ อัตราจ่ายเป็นหนึ่งในหมื่น (BigInt) แปลงเป็นบาท/เท่าก่อนแสดงและก่อนส่งให้ฟอร์มแก้ไข
-      packageLabel: part.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null,
-      quantity: item.quantity,
-      unitStake: moneyDecimal(item.packagePrice ?? item.stake).toNumber(),
-      digits: item.prizeType.digits,
-      canManage: manageableBillIds.includes(part.id),
-      canEditPackagePrice,
-      stake: moneyDecimal(item.stake).toNumber(),
-      rate: part.status === "DRAFT" ? null : compactRate(rateDecimal(item.payoutRateSnapshot)),
-      rateText: part.draw.lotteryType === "LAO_SET"
-        ? winningPrizes.length > 0
-          ? `ตรวจพบ ${winningPrizes.length} รางวัล · จ่ายสูงสุด 1 รางวัล`
-          : "ตามตาราง 8 รางวัล"
-        : part.status === "DRAFT" ? "—" : `${compactRate(rateDecimal(item.payoutRateSnapshot))} เท่า`,
-      status,
-      statusLabel: BET_STATUS_LABEL[status],
-      winningPrizes,
-      prize: status === "WON" ? moneyDecimal(item.payout).toNumber() : status === "LOST" || status === "CANCELLED" ? 0 : null,
-    };
-  }));
+  const rows = slipItemRows(parts, manageableBillIds, canEditPackagePrice);
+  const lotteries = groupLotteryParts(parts);
   const activeParts = parts.filter((part) => part.status !== "CANCELLED");
   const totalStake = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalStake).toNumber(), 0);
   const totalPayout = activeParts.reduce((sum, part) => sum + moneyDecimal(part.totalPayout).toNumber(), 0);
@@ -93,7 +32,7 @@ export function SlipAllDetail({ parts, manageableBillIds = [], canEditPackagePri
       <section className="slip-panel slip-all-overview" aria-labelledby="slip-all-heading">
         <header className="slip-panel-head">
           <h2 id="slip-all-heading">รายละเอียดรวมทั้งบิล</h2>
-          <span>{parts.length} ประเภทหวย</span>
+          <span>{lotteryGroupCount(lotteries)}</span>
         </header>
         <div className="slip-all-facts">
           <div><small>เลขบิล</small><strong>{first?.drawSequence === null ? "บิลร่าง" : `บิล ${first?.drawSequence ?? "-"}`}</strong><span>ลูกค้า: {first?.title ?? "-"}</span></div>
@@ -102,11 +41,11 @@ export function SlipAllDetail({ parts, manageableBillIds = [], canEditPackagePri
           <div><small>เงินรางวัลรวม</small><strong>{waiting ? "รอผล" : `${baht(totalPayout)} บาท`}</strong><span>{waiting ? "ยังมีงวดรอผลรางวัล" : "ตรวจครบทุกงวดแล้ว"}</span></div>
         </div>
         <div className="slip-all-draws">
-          {parts.map((part) => (
-            <span key={part.id} className={`is-${part.draw.lotteryType.toLowerCase()}`}>
-              <LotteryFlag lotteryType={part.draw.lotteryType} />
-              <b>{lotteryLabel(part.draw.lotteryType)}</b>
-              <small>งวด {drawDateLabel(part.draw)} · {part.items.length} รายการ</small>
+          {lotteries.map((group) => (
+            <span key={group.key} className={`is-${group.lotteryType.toLowerCase()}`}>
+              <LotteryFlag lotteryType={group.lotteryType} />
+              <b>{group.label}</b>
+              <small>งวด {drawDateLabel(group.parts[0]!.draw)} · {group.parts.reduce((sum, part) => sum + part.items.length, 0)} รายการ</small>
             </span>
           ))}
         </div>

@@ -1,5 +1,6 @@
 import { moneyText } from "@/lib/money";
 import type { AttachmentType } from "@prisma/client";
+import { drawDisplayName } from "@/lib/bills/betting";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/db";
@@ -150,7 +151,7 @@ function buildCaption(
 
   const lines = [
     `${TYPE_LABEL[(shown ?? first).type]} รอตรวจ`,
-    `${visibleBillNumber(first.bill.drawSequence)} · รอบ ${first.bill.draw.name}`,
+    `${visibleBillNumber(first.bill.drawSequence)} · รอบ ${drawDisplayName(first.bill.draw.name)}`,
     `Agent ${first.bill.agent.code} · ยอด ${stake} บาท`,
     `ส่งเมื่อ ${formatTime(first.createdAt, first.organization.timezone)}`,
   ];

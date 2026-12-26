@@ -5,6 +5,7 @@ import {
   BET_TABS,
   betStatusOf,
   drawDateLabel,
+  groupLotteryParts,
   lotteryLabel,
   type BetTab,
 } from "@/lib/bills/betting";
@@ -38,9 +39,8 @@ const TAB_ICON: Record<BetTab, string> = {
 /** สถานะรองที่มือถือรวมไว้ในปุ่ม "เพิ่มเติม" */
 const MORE_TABS: readonly BetTab[] = ["LOST", "CANCELLED"];
 
-type LotteryFilter ="ALL" | "THAI_GOVERNMENT" | "LAO_COMBINED" | "LAO" | "LAO_SET";
-const LOTTERY_FILTERS: readonly LotteryFilter[] = ["ALL", "THAI_GOVERNMENT", "LAO_COMBINED", "LAO", "LAO_SET"];
-const lotteryFilterLabel = (value: Exclude<LotteryFilter, "ALL">) => value === "LAO_COMBINED" ? "หวยลาวและหวยลาวชุด" : lotteryLabel(value);
+type LotteryFilter = "ALL" | "THAI_GOVERNMENT" | "LAO_COMBINED";
+const LOTTERY_FILTERS: readonly LotteryFilter[] = ["ALL", "THAI_GOVERNMENT", "LAO_COMBINED"];
 
 const SCOPE_LABEL: Record<DrawScope, string> = {
   current: "งวดปัจจุบัน",
@@ -160,7 +160,7 @@ export async function AgentBillBoard({
     query: filter.query,
     dateFrom: filter.dateFrom,
     dateTo: filter.dateTo,
-    drawId: scope.drawId || undefined,
+    drawIds: scope.drawIds,
     drawWhere: scope.drawWhere,
     agentId: filter.agentId || undefined,
     page: filter.showAll ? filter.page : 1,
@@ -215,7 +215,7 @@ export async function AgentBillBoard({
           {LOTTERY_FILTERS.map((value) => (
             <Link key={value} href={lotteryHref(value)} aria-current={(filter.lotteryType ?? "ALL") === value ? "page" : undefined}>
               {value !== "ALL" && <LotteryFlag lotteryType={value} />}
-              {value === "ALL" ? "ทั้งหมด" : lotteryFilterLabel(value)}
+              {value === "ALL" ? "ทั้งหมด" : lotteryLabel(value)}
             </Link>
           ))}
         </nav>
@@ -347,11 +347,11 @@ export async function AgentBillBoard({
 
       <AgentBillFilters
         // ไม่ใส่คำค้นใน key: ค้นหาอัตโนมัติขณะพิมพ์ ถ้า remount ช่องพิมพ์จะหลุดโฟกัส
-        key={`${scope.scope}|${filter.from}|${filter.to}|${filter.drawId}|${filter.agentId}`}
+        key={`${scope.scope}|${filter.from}|${filter.to}|${filter.drawId}|${filter.drawIds.join(",")}|${filter.agentId}`}
         query={filter.query}
         from={filter.from}
         to={filter.to}
-        drawId={filter.drawId}
+        drawId={filter.drawId ? scope.drawId : ""}
         drawIds={filter.drawIds.join(",")}
         defaultDrawId={scope.drawId}
         scope={scope.scope}
@@ -389,8 +389,9 @@ export async function AgentBillBoard({
                 const hasPendingPart = bill.parts.some((part) => part.status === "CONFIRMED" || part.status === "LOCKED");
                 const statusLabel = bill.cancelReason === "ลบบิลก่อนปิดรับ" && betStatus === "CANCELLED"
                   ? "ลบแล้ว"
-                  : betStatus === "WON" && hasPendingPart ? "ถูกรางวัล · บางประเภทยังรอผล" : BET_STATUS_LABEL[betStatus];
+                  : betStatus === "WON" && hasPendingPart ? "ถูกรางวัล · บางงวดยังรอผล" : BET_STATUS_LABEL[betStatus];
                 const payout = moneyDecimal(bill.totalPayout).toNumber();
+                const lotteries = groupLotteryParts(bill.parts);
                 return (
                   <li key={bill.id} className="slip-history-card">
                     <header className="slip-card-head">
@@ -409,9 +410,9 @@ export async function AgentBillBoard({
                       <p><span>ชื่อลูกค้า</span><strong>{bill.title}</strong></p>
                       <p><span>ชื่อ Agent</span><strong>{bill.agent.code} · {bill.agent.name}</strong></p>
                     </div>
-                    <div className={`slip-card-finance ${bill.parts.length > 1 ? "is-multi" : ""}`}>
-                      {bill.parts.length > 1 ? (
-                        <div className="slip-card-types"><small>ประเภทหวยในบิลนี้</small><div>{bill.parts.map((part) => <span key={part.id} className={part.status === "CANCELLED" ? "is-cancelled" : undefined}><LotteryFlag lotteryType={part.draw.lotteryType} />{lotteryLabel(part.draw.lotteryType)} · {drawDateLabel(part.draw)}</span>)}</div></div>
+                    <div className={`slip-card-finance ${lotteries.length > 1 ? "is-multi" : ""}`}>
+                      {lotteries.length > 1 ? (
+                        <div className="slip-card-types"><small>ประเภทหวยในบิลนี้</small><div>{lotteries.map((group) => <span key={group.key} className={group.parts.every((part) => part.status === "CANCELLED") ? "is-cancelled" : undefined}><LotteryFlag lotteryType={group.lotteryType} />{group.label} · {drawDateLabel(group.parts[0]!.draw)}</span>)}</div></div>
                       ) : (
                         <div className="slip-card-draw"><LotteryFlag lotteryType={bill.draw.lotteryType} /><span><small>{bill.draw.lotteryType === "THAI_GOVERNMENT" ? "งวด" : lotteryLabel(bill.draw.lotteryType)}</small><strong>{drawDateLabel(bill.draw)}</strong></span></div>
                       )}

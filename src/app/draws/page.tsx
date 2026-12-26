@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { listDraws } from "@/lib/draws/service";
+import { mergeLaoDraws } from "@/lib/draws/family";
 import { currentMonthOfficialDrawDates, officialDrawName, upcomingOfficialDrawDates } from "@/lib/draws/schedule";
 import { CreateDrawWizard } from "./DrawForms";
 import { prisma } from "@/lib/db";
@@ -31,10 +32,10 @@ export default async function DrawsPage({ searchParams }: { searchParams: Promis
   const drawScope = resolveDashboardDrawScope(allDraws, first(params.lottery), first(params.drawId));
   const dateFrom = parseDay(first(params.dateFrom));
   const dateTo = parseDay(first(params.dateTo));
-  const draws = allDraws.filter((draw) => (
+  const draws = mergeLaoDraws(allDraws.filter((draw) => (
     (drawScope.drawIds === undefined || drawScope.drawIds.includes(draw.id))
     && inRange(drawDay(draw), dateFrom, dateTo)
-  ));
+  )));
   const latestDraws = draws.slice(0, 5);
   const canManage = can(actor.role, "draw.manage");
   const canDelete = can(actor.role, "draw.delete");

@@ -4,6 +4,10 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
+import { inListSql } from "@/lib/batch";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { drawFamilySql, slipKeySql } from "@/lib/bills/slip-sql";
+import { recentVisibleDraws } from "@/lib/draws/family";
 import { sanitizeLabel } from "./sanitize";
 import { groupByUtcMonth, toInstant, type RawInstant } from "@/lib/utc-month";
 
@@ -92,8 +96,8 @@ const drawProfitRanking = define({
   }),
   async run(actor, params) {
     const rows = await rawRows<{ draw_name: string; cutoff_at: Date; gross: bigint | null; payout: bigint | null; commission: bigint | null; net: bigint | null }>(Prisma.sql`
-      SELECT d."name" AS draw_name,
-             d."cutoffAt" AS cutoff_at,
+      SELECT MIN(d."name") AS draw_name,
+             MAX(d."cutoffAt") AS cutoff_at,
              CAST(SUM(s."gross") AS BIGINT) AS gross,
              CAST(SUM(s."payout") AS BIGINT) AS payout,
              CAST(SUM(s."commission") AS BIGINT) AS commission,
@@ -101,7 +105,7 @@ const drawProfitRanking = define({
       FROM ${table("settlements")} s
       JOIN ${table("draws")} d ON d."id" = s."drawId"
       WHERE s."organizationId" = ${actor.organizationId}
-      GROUP BY d."id", d."name", d."cutoffAt"
+      GROUP BY ${drawFamilySql}
       ORDER BY CAST(SUM(s."net") AS BIGINT) ${params.order === "best" ? Prisma.raw("DESC") : Prisma.raw("ASC")}
       LIMIT ${params.limit}
     `, { cutoff_at: "date", gross: "bigint", payout: "bigint", commission: "bigint", net: "bigint" });
@@ -109,7 +113,7 @@ const drawProfitRanking = define({
       coverage: "ทุกรอบที่คำนวณ Settlement แล้ว รอบที่ยังไม่คำนวณไม่อยู่ในผลนี้",
       rows: rows.map((row, index) => ({
         rank: index + 1,
-        drawName: sanitizeLabel(row.draw_name),
+        drawName: sanitizeLabel(drawDisplayName(row.draw_name)),
         cutoffAt: row.cutoff_at.toISOString(),
         sales: money(row.gross),
         prizeExpense: money(row.payout),
@@ -131,7 +135,7 @@ const customerRanking = define({
   async run(actor, params) {
     const orderBy =
       params.metric === "bills"
-        ? Prisma.raw('COUNT(*)')
+        ? Prisma.sql`COUNT(DISTINCT ${slipKeySql})`
         : params.metric === "winnings"
           ? Prisma.raw('SUM(b."totalPayout")')
           : Prisma.raw('SUM(b."totalStake")');
@@ -144,14 +148,15 @@ const customerRanking = define({
         winnings: bigint | null;
       }>(Prisma.sql`
       SELECT b."title" AS customer_reference,
-             COUNT(*) AS bills,
-             COUNT(DISTINCT b."drawId") AS draws_played,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
+             COUNT(DISTINCT ${drawFamilySql}) AS draws_played,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend,
              -- AVG ของสตางค์ได้ทศนิยม ปัดเป็นจำนวนเต็มใน SQL เพื่อให้ Postgres
              -- กับ SQLite ได้ค่าเท่ากัน และฝั่ง TS รับเป็นสตางค์เหมือนคอลัมน์อื่น
-             CAST(ROUND(AVG(b."totalStake")) AS BIGINT) AS avg_bill,
+             CAST(ROUND(1.0 * SUM(b."totalStake") / COUNT(DISTINCT ${slipKeySql})) AS BIGINT) AS avg_bill,
              CAST(SUM(b."totalPayout") AS BIGINT) AS winnings
       FROM ${table("bills")} b
+      JOIN ${table("draws")} d ON d."id" = b."drawId"
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
       GROUP BY b."title"
@@ -190,24 +195,25 @@ const customerDetail = define({
         payout: bigint | null;
         items: unknown;
       }>(Prisma.sql`
-      SELECT d."name" AS draw_name,
-             d."cutoffAt" AS cutoff_at,
-             b."drawSequence" AS draw_sequence,
-             b."totalStake" AS stake,
-             b."totalPayout" AS payout,
-             (SELECT COUNT(*) FROM ${table("bill_items")} bi WHERE bi."billId" = b."id") AS items
+      SELECT MIN(d."name") AS draw_name,
+             MAX(d."cutoffAt") AS cutoff_at,
+             MIN(b."drawSequence") AS draw_sequence,
+             CAST(SUM(b."totalStake") AS BIGINT) AS stake,
+             CAST(SUM(b."totalPayout") AS BIGINT) AS payout,
+             SUM((SELECT COUNT(*) FROM ${table("bill_items")} bi WHERE bi."billId" = b."id")) AS items
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d."id" = b."drawId"
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
         AND b."title" = ${params.customerReference}
-      ORDER BY d."cutoffAt" DESC
+      GROUP BY ${slipKeySql}, ${drawFamilySql}
+      ORDER BY MAX(d."cutoffAt") DESC
       LIMIT ${params.limit}
     `, { cutoff_at: "date", stake: "bigint", payout: "bigint" });
     return {
       coverage: `บิลที่ยืนยันแล้วของลูกค้า ${sanitizeLabel(params.customerReference)} เรียงจากรอบล่าสุด`,
       rows: rows.map((row) => ({
-        drawName: sanitizeLabel(row.draw_name),
+        drawName: sanitizeLabel(drawDisplayName(row.draw_name)),
         cutoffAt: row.cutoff_at.toISOString(),
         billNumber: row.draw_sequence === null ? "บิลร่าง" : `บิล ${row.draw_sequence}`,
         items: num(row.items),
@@ -229,11 +235,7 @@ const numberDemand = define({
   async run(actor, params) {
     const currentDraw =
       params.scope === "current_draw"
-        ? await prisma.draw.findFirst({
-            where: { organizationId: actor.organizationId },
-            orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-            select: { id: true, name: true },
-          })
+        ? (await recentVisibleDraws(actor.organizationId, 1))[0] ?? null
         : null;
 
     if (params.scope === "current_draw" && !currentDraw) {
@@ -241,7 +243,7 @@ const numberDemand = define({
     }
 
     const drawFilter = currentDraw
-      ? Prisma.sql`AND b."drawId" = ${currentDraw.id}`
+      ? Prisma.sql`AND ${inListSql(Prisma.sql`b."drawId"`, currentDraw.memberIds)}`
       : Prisma.empty;
 
     const rows = await rawRows<{ number: string; prize_type: string; item_count: unknown; stake: bigint | null }>(Prisma.sql`
@@ -325,7 +327,7 @@ const agentPerformance = define({
       }>(Prisma.sql`
       SELECT a."code" AS code,
              a."name" AS name,
-             COUNT(b."id") AS bills,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
              COUNT(DISTINCT b."title") AS customers,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
              COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
@@ -363,8 +365,8 @@ const salesByMonth = define({
        จำนวนงวดต่อองค์กรน้อย การดึงทุกงวดจึงไม่ใช่ภาระ ยอดเงินรวมด้วย bigint
        จึงไม่มีเศษหาย ดู utc-month.ts ว่าทำไมเป็นเดือนแบบ UTC */
     const perDraw = await rawRows<{ cutoff_at: RawInstant; bills: unknown; sales: bigint | null; payout: bigint | null }>(Prisma.sql`
-      SELECT d."cutoffAt" AS cutoff_at,
-             COUNT(b."id") AS bills,
+      SELECT MAX(d."cutoffAt") AS cutoff_at,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales,
              COALESCE(CAST(SUM(b."totalPayout") AS BIGINT), 0) AS payout
       FROM ${table("draws")} d
@@ -372,7 +374,7 @@ const salesByMonth = define({
         ON b."drawId" = d."id"
        AND b."status" IN (${COUNTED})
       WHERE d."organizationId" = ${actor.organizationId}
-      GROUP BY d."id", d."cutoffAt"
+      GROUP BY ${drawFamilySql}
     `, { sales: "bigint", payout: "bigint" });
     const months = groupByUtcMonth(perDraw, (row) => row.cutoff_at).slice(0, params.limit);
     return {
@@ -397,18 +399,13 @@ const churnedCustomers = define({
     limit: limitSchema,
   }),
   async run(actor, params) {
-    const recent = await prisma.draw.findMany({
-      where: { organizationId: actor.organizationId },
-      orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-      take: params.windowDraws,
-      select: { id: true },
-    });
+    const recent = await recentVisibleDraws(actor.organizationId, params.windowDraws);
     if (recent.length === 0) return { coverage: "ยังไม่มีรอบในระบบ", rows: [] };
 
-    const recentIds = recent.map((draw) => draw.id);
+    const recentIds = recent.flatMap((draw) => draw.memberIds);
     const rows = await rawRows<{ customer_reference: string; bills: unknown; spend: bigint | null; last_draw: string; last_cutoff: RawInstant }>(Prisma.sql`
       SELECT b."title" AS customer_reference,
-             COUNT(*) AS bills,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend,
              -- ชื่องวดล่าสุดของลูกค้า เดิมใช้ (ARRAY_AGG(... ORDER BY ...))[1] ซึ่ง SQLite ไม่มี
              -- subquery แบบ ORDER BY ... LIMIT 1 ได้ค่าเดียวกันและพอร์ตได้
@@ -438,7 +435,7 @@ const churnedCustomers = define({
         customerReference: sanitizeLabel(row.customer_reference),
         billsBefore: num(row.bills),
         spendBefore: money(row.spend),
-        lastDraw: sanitizeLabel(row.last_draw),
+        lastDraw: sanitizeLabel(drawDisplayName(row.last_draw)),
         lastSeenAt: toInstant(row.last_cutoff).toISOString(),
       })),
     };
@@ -451,14 +448,9 @@ const riskByNumber = define({
     "ภาระผูกพันของรอบที่ยังไม่ปิดบัญชี ใช้ตอบ ถ้าเลขนี้ออกต้องจ่ายเท่าไร เลขไหนเสี่ยงสุด เจ็บหนักสุด",
   schema: z.object({ limit: limitSchema }),
   async run(actor, params) {
-    const draw = await prisma.draw.findFirst({
-      where: {
-        organizationId: actor.organizationId,
-        status: { notIn: ["CLOSED"] },
-        bills: { some: { status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } } },
-      },
-      orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-      select: { id: true, name: true },
+    const [draw] = await recentVisibleDraws(actor.organizationId, 1, {
+      status: { notIn: ["CLOSED"] },
+      bills: { some: { status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } } },
     });
     if (!draw) {
       return {
@@ -480,7 +472,7 @@ const riskByNumber = define({
       JOIN ${table("bills")} b ON b."id" = bi."billId"
       JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
       WHERE bi."organizationId" = ${actor.organizationId}
-        AND b."drawId" = ${draw.id}
+        AND ${inListSql(Prisma.sql`b."drawId"`, draw.memberIds)}
         AND b."status" IN (${COUNTED})
       GROUP BY bi."number", pt."name"
       ORDER BY CAST(SUM((2 * bi."stake" * bi."payoutRateSnapshot" + 10000) / 20000) AS BIGINT) DESC
@@ -529,11 +521,12 @@ const customerNumberRepeat = define({
              bi."number" AS number,
              COUNT(*) AS item_count,
              CAST(SUM(bi."stake") AS BIGINT) AS stake,
-             COUNT(DISTINCT b."id") AS bills,
-             COUNT(DISTINCT b."drawId") AS draws,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
+             COUNT(DISTINCT ${drawFamilySql}) AS draws,
              COUNT(DISTINCT bi."prizeTypeId") AS prize_types
       FROM ${table("bill_items")} bi
       JOIN ${table("bills")} b ON b."id" = bi."billId"
+      JOIN ${table("draws")} d ON d."id" = b."drawId"
       WHERE bi."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
       GROUP BY b."title", bi."number"

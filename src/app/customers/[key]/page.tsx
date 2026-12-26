@@ -7,9 +7,11 @@ import { billScope, getActor, orgScope } from "@/lib/auth/context";
 import { statusLabel } from "@/lib/bills/lifecycle";
 import { visibleBillNumber } from "@/lib/bills/numbering";
 import { customerNameFromProfileKey } from "@/lib/customers/profile-key";
-import { drawNameWithoutLottery, lotteryLabel } from "@/lib/bills/betting";
+import { drawDisplayName, drawNameWithoutLottery, groupLotteryParts } from "@/lib/bills/betting";
+import { countSlips } from "@/lib/bills/slip-sql";
 import { recentSlips } from "@/lib/bills/slips";
 import { prisma } from "@/lib/db";
+import { groupReportDraws } from "@/lib/reports/draw-groups";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
 import "./profile.css";
 
@@ -51,7 +53,7 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
     prisma.billItem.aggregate({ where: { bill: customerWhere }, _count: { _all: true } }),
     recentSlips(actor.organizationId, customerWhere, 20),
     // บิลของลูกค้าคนเดียว ใช้นับว่าเป็นกี่ใบ (บิลหลายประเภทหวยเป็นหนึ่งใบ)
-    prisma.bill.findMany({ where: customerWhere, select: { id: true, slipId: true, agentId: true, totalPayout: true } }),
+    prisma.bill.findMany({ where: customerWhere, select: { id: true, slipId: true, agentId: true, drawId: true, totalPayout: true } }),
     prisma.billItem.count({ where: { isWinner: true, bill: customerWhere } }),
     prisma.billItem.findMany({
       where: { isWinner: true, bill: customerWhere },
@@ -86,22 +88,28 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
   const agentIds = agentGroups.map((row) => row.agentId);
   const prizeTypeIds = prizeGroups.map((row) => row.prizeTypeId);
   const [draws, agents, prizeTypes] = await Promise.all([
-    drawIds.length ? prisma.draw.findMany({ where: { ...orgScope(actor), id: { in: drawIds } }, select: { id: true, name: true, cutoffAt: true } }) : [],
+    drawIds.length ? prisma.draw.findMany({ where: { ...orgScope(actor), id: { in: drawIds } }, select: { id: true, name: true, drawDate: true, cutoffAt: true, status: true, lotteryType: true, laoFamilyId: true } }) : [],
     agentIds.length ? prisma.agent.findMany({ where: { ...orgScope(actor), id: { in: agentIds } }, select: { id: true, code: true, name: true } }) : [],
     prizeTypeIds.length ? prisma.prizeType.findMany({ where: { ...orgScope(actor), id: { in: prizeTypeIds } }, select: { id: true, code: true, name: true } }) : [],
   ]);
 
   const gross = moneyDecimal(billTotals._sum.totalStake).toNumber();
   const payout = moneyDecimal(billTotals._sum.totalPayout).toNumber();
-  const countSlips = (rows: typeof billRefs) => new Set(rows.map((bill) => bill.slipId ?? bill.id)).size;
   const billCount = countSlips(billRefs);
   const winningBills = countSlips(billRefs.filter((bill) => bill.totalPayout > 0n));
   const itemCount = itemTotals._count._all;
   const averageBill = billCount > 0 ? gross / billCount : 0;
-  const drawById = new Map(draws.map((draw) => [draw.id, draw]));
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
   const prizeById = new Map(prizeTypes.map((prize) => [prize.id, prize]));
-  const drawRows = drawGroups.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber() })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  const drawRows = groupReportDraws(draws).map((draw) => {
+    const rows = drawGroups.filter((row) => draw.memberIds.includes(row.drawId));
+    return {
+      draw,
+      bills: countSlips(billRefs.filter((bill) => draw.memberIds.includes(bill.drawId))),
+      gross: rows.reduce((sum, row) => sum + moneyDecimal(row._sum.totalStake).toNumber(), 0),
+      payout: rows.reduce((sum, row) => sum + moneyDecimal(row._sum.totalPayout).toNumber(), 0),
+    };
+  });
   const agentRows = agentGroups.map((row) => ({ agent: agentById.get(row.agentId), bills: countSlips(billRefs.filter((bill) => bill.agentId === row.agentId)), gross: moneyDecimal(row._sum.totalStake).toNumber() })).filter((row) => row.agent).sort((a, b) => b.gross - a.gross);
   const topPrizes = prizeGroups.map((row) => ({ prize: prizeById.get(row.prizeTypeId), count: row._count._all, stake: moneyDecimal(row._sum.stake).toNumber(), payout: moneyDecimal(row._sum.payout).toNumber() })).filter((row) => row.prize).sort((a, b) => b.stake - a.stake).slice(0, 5);
   const maxPrizeStake = Math.max(...topPrizes.map((row) => row.stake), 1);
@@ -127,16 +135,16 @@ export default async function CustomerProfilePage({ params }: { params: Promise<
 
     <section className="customer-panel customer-winning-history" aria-label="ประวัติการถูกรางวัล">
       <header><div><p>Prize History</p><h2>ประวัติการถูกรางวัล</h2></div><span>{winningItemCount} รายการ</span></header>
-      {winningItems.length === 0 ? <p className="customer-empty">ลูกค้ารายนี้ยังไม่มีประวัติถูกรางวัล</p> : <><div className="customer-table-wrap"><table><thead><tr><th>งวด</th><th>เลขบิล</th><th>ประเภทรางวัล</th><th>เลขที่ถูก</th><th className="num">เงินที่ลง</th><th className="num">เงินรางวัล</th></tr></thead><tbody>{winningItems.map((item) => <tr key={item.id}><td><Link href={`/draws/${item.bill.draw.id}`}>{item.bill.draw.name}</Link><small>{DATE_TIME.format(item.bill.draw.cutoffAt)}</small></td><td><Link href={`/bills/${item.bill.id}#bill-items`}>{visibleBillNumber(item.bill.drawSequence)}</Link></td><td><strong>{winningPrizeLabelByItemId.get(item.id) ?? `${item.prizeType.code}. ${item.prizeType.name}`}</strong></td><td><b className="winning-number">{item.number}</b></td><td className="num">{MONEY.format(moneyDecimal(item.stake).toNumber())}</td><td className="num payout">{MONEY.format(moneyDecimal(item.payout).toNumber())}</td></tr>)}</tbody></table></div>{winningItemCount > winningItems.length && <p className="customer-history-note">แสดง 100 รายการล่าสุดจากทั้งหมด {winningItemCount} รายการ</p>}</>}
+      {winningItems.length === 0 ? <p className="customer-empty">ลูกค้ารายนี้ยังไม่มีประวัติถูกรางวัล</p> : <><div className="customer-table-wrap"><table><thead><tr><th>งวด</th><th>เลขบิล</th><th>ประเภทรางวัล</th><th>เลขที่ถูก</th><th className="num">เงินที่ลง</th><th className="num">เงินรางวัล</th></tr></thead><tbody>{winningItems.map((item) => <tr key={item.id}><td><Link href={`/draws/${item.bill.draw.id}`}>{drawDisplayName(item.bill.draw.name)}</Link><small>{DATE_TIME.format(item.bill.draw.cutoffAt)}</small></td><td><Link href={`/bills/${item.bill.id}#bill-items`}>{visibleBillNumber(item.bill.drawSequence)}</Link></td><td><strong>{winningPrizeLabelByItemId.get(item.id) ?? `${item.prizeType.code}. ${item.prizeType.name}`}</strong></td><td><b className="winning-number">{item.number}</b></td><td className="num">{MONEY.format(moneyDecimal(item.stake).toNumber())}</td><td className="num payout">{MONEY.format(moneyDecimal(item.payout).toNumber())}</td></tr>)}</tbody></table></div>{winningItemCount > winningItems.length && <p className="customer-history-note">แสดง 100 รายการล่าสุดจากทั้งหมด {winningItemCount} รายการ</p>}</>}
     </section>
 
     <section className="customer-insight-grid">
-      <article className="customer-panel"><header><div><p>Purchase History</p><h2>พฤติกรรมแยกตามงวด</h2></div><span>{drawRows.length} งวด</span></header><div className="customer-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดซื้อ</th><th className="num">รับรางวัล</th></tr></thead><tbody>{drawRows.map((row) => <tr key={row.draw!.id}><td><Link href={`/draws/${row.draw!.id}`}>{row.draw!.name}</Link><small>{DATE_TIME.format(row.draw!.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className={`num ${row.payout > 0 ? "payout" : ""}`}>{MONEY.format(row.payout)}</td></tr>)}</tbody></table></div></article>
+      <article className="customer-panel"><header><div><p>Purchase History</p><h2>พฤติกรรมแยกตามงวด</h2></div><span>{drawRows.length} งวด</span></header><div className="customer-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดซื้อ</th><th className="num">รับรางวัล</th></tr></thead><tbody>{drawRows.map((row) => <tr key={row.draw.id}><td><Link href={`/draws/${row.draw.id}`}>{row.draw.name}</Link><small>{DATE_TIME.format(row.draw.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className={`num ${row.payout > 0 ? "payout" : ""}`}>{MONEY.format(row.payout)}</td></tr>)}</tbody></table></div></article>
       <article className="customer-panel"><header><div><p>Product Preference</p><h2>ประเภทรางวัลที่ซื้อบ่อย</h2></div><span>Top 5</span></header>{topPrizes.length === 0 ? <p className="customer-empty">ยังไม่มีข้อมูล</p> : <div className="customer-prize-list">{topPrizes.map((row, index) => <div key={row.prize!.id}><b>{index + 1}</b><div><strong>{row.prize!.code}. {row.prize!.name}</strong><span><i style={{ width: `${row.stake / maxPrizeStake * 100}%` }} /></span><small>{row.count} รายการ · รับรางวัล {MONEY.format(row.payout)}</small></div><em>{MONEY.format(row.stake)}</em></div>)}</div>}</article>
       <article className="customer-panel number-panel"><header><div><p>Number Preference</p><h2>เลขที่ซื้อบ่อย</h2></div><span>Top 5</span></header>{numberGroups.length === 0 ? <p className="customer-empty">ยังไม่มีข้อมูล</p> : <div className="customer-number-list">{numberGroups.map((row, index) => <div key={row.number}><b>{index + 1}</b><strong>{row.number}</strong><span>{row._count._all} ครั้ง</span><em>{MONEY.format(moneyDecimal(row._sum.stake).toNumber())} บาท</em></div>)}</div>}</article>
       {actor.role !== "AGENT" && <article className="customer-panel agent-touchpoint-panel"><header><div><p>Agent Relationship</p><h2>Agent ที่รับบิล</h2></div><span>{agentRows.length} คน</span></header><div className="customer-agent-list">{agentRows.map((row) => actor.role === "OWNER" ? <Link key={row.agent!.id} href={`/agents/${row.agent!.id}`}><span>{row.agent!.code.slice(0, 2)}</span><div><strong>{row.agent!.code} · {row.agent!.name}</strong><small>{row.bills} บิล · ดูโปรไฟล์ Agent →</small></div><em>{MONEY.format(row.gross)}</em></Link> : <div className="customer-agent-row" key={row.agent!.id}><span>{row.agent!.code.slice(0, 2)}</span><div><strong>{row.agent!.code} · {row.agent!.name}</strong><small>{row.bills} บิล</small></div><em>{MONEY.format(row.gross)}</em></div>)}</div></article>}
     </section>
 
-    <section className="customer-panel customer-recent"><header><div><p>Bill Timeline</p><h2>ประวัติบิลล่าสุด</h2></div><span>สูงสุด 20 บิล</span></header><div className="customer-table-wrap"><table><thead><tr><th>เลขบิล</th><th>งวด</th>{actor.role !== "AGENT" && <th>Agent</th>}<th>วันที่</th><th className="num">รายการ</th><th className="num">ยอดซื้อ</th><th className="num">รับรางวัล</th><th>สถานะ</th></tr></thead><tbody>{recentBills.map((bill) => <tr key={bill.id}><td><Link href={`/bills/${bill.id}#bill-items`}>{visibleBillNumber(bill.drawSequence)}</Link></td><td>{bill.parts.map((part) => <span key={part.id} className="customer-bill-part">{lotteryLabel(part.draw.lotteryType)} · {drawNameWithoutLottery(part.draw)}</span>)}</td>{actor.role !== "AGENT" && <td>{bill.agent.code}<small>{bill.agent.name}</small></td>}<td>{DATE_TIME.format(bill.createdAt)}</td><td className="num">{bill._count.items}</td><td className="num">{MONEY.format(moneyDecimal(bill.totalStake).toNumber())}</td><td className={`num ${moneyDecimal(bill.totalPayout).toNumber() > 0 ? "payout" : ""}`}>{MONEY.format(moneyDecimal(bill.totalPayout).toNumber())}</td><td><b className={`customer-status status-${bill.status.toLowerCase()}`}>{statusLabel(bill.status)}</b></td></tr>)}</tbody></table></div></section>
+    <section className="customer-panel customer-recent"><header><div><p>Bill Timeline</p><h2>ประวัติบิลล่าสุด</h2></div><span>สูงสุด 20 บิล</span></header><div className="customer-table-wrap"><table><thead><tr><th>เลขบิล</th><th>งวด</th>{actor.role !== "AGENT" && <th>Agent</th>}<th>วันที่</th><th className="num">รายการ</th><th className="num">ยอดซื้อ</th><th className="num">รับรางวัล</th><th>สถานะ</th></tr></thead><tbody>{recentBills.map((bill) => <tr key={bill.id}><td><Link href={`/bills/${bill.id}#bill-items`}>{visibleBillNumber(bill.drawSequence)}</Link></td><td>{groupLotteryParts(bill.parts).map((group) => <span key={group.key} className="customer-bill-part">{group.label} · {drawNameWithoutLottery(group.parts[0]!.draw)}</span>)}</td>{actor.role !== "AGENT" && <td>{bill.agent.code}<small>{bill.agent.name}</small></td>}<td>{DATE_TIME.format(bill.createdAt)}</td><td className="num">{bill._count.items}</td><td className="num">{MONEY.format(moneyDecimal(bill.totalStake).toNumber())}</td><td className={`num ${moneyDecimal(bill.totalPayout).toNumber() > 0 ? "payout" : ""}`}>{MONEY.format(moneyDecimal(bill.totalPayout).toNumber())}</td><td><b className={`customer-status status-${bill.status.toLowerCase()}`}>{statusLabel(bill.status)}</b></td></tr>)}</tbody></table></div></section>
   </main>;
 }

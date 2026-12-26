@@ -1,4 +1,5 @@
 import type { DrawStatus, LotteryType } from "@prisma/client";
+import { drawDisplayName } from "@/lib/bills/betting";
 import { groupReportDraws, type LogicalReportDraw, type ReportCategory } from "@/lib/reports/draw-groups";
 
 export type DashboardLotteryCategory = "ALL" | ReportCategory;
@@ -24,7 +25,7 @@ export type DashboardDrawScope = {
 const THAI_DRAW_DAY = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
 
 export function dashboardDrawLabel(draw: Pick<DashboardPhysicalDraw, "drawDate" | "name">): string {
-  return draw.drawDate ? THAI_DRAW_DAY.format(draw.drawDate) : draw.name.replace(/^งวด\s*/, "");
+  return draw.drawDate ? THAI_DRAW_DAY.format(draw.drawDate) : drawDisplayName(draw.name).replace(/^งวด\s*/, "");
 }
 
 export function parseDashboardLotteryCategory(value: string | null | undefined): DashboardLotteryCategory {
@@ -42,7 +43,7 @@ export function drawMatchesDashboardCategory(draw: Pick<DashboardPhysicalDraw, "
 
 /**
  * แปลงงวดจริงเป็นงวดที่ผู้ใช้เห็นในหน้าภาพรวม
- * หวยลาวและหวยลาวชุดที่มี laoFamilyId เดียวกันจะถูกเลือกและคำนวณพร้อมกันเสมอ
+ * สองฝั่งของงวดหวยลาวที่มี laoFamilyId เดียวกันจะถูกเลือกและคำนวณพร้อมกันเสมอ
  */
 export function resolveDashboardDrawScope(
   draws: readonly DashboardPhysicalDraw[],

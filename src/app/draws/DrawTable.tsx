@@ -4,6 +4,7 @@ import { DeleteDrawForm, EditDrawScheduleForm, LockDrawForm, ReopenDrawForm } fr
 import { officialDrawDateKey, toBangkokDateTimeLocal } from "@/lib/draws/schedule";
 import { DrawReviewButton } from "./DrawReviewButton";
 import type { listDraws } from "@/lib/draws/service";
+import type { MergedDraw } from "@/lib/draws/family";
 import {
   DRAW_DISPLAY_STATUS_LABEL,
   getDrawDisplayStatus as resolveDrawDisplayStatus,
@@ -18,7 +19,7 @@ const BANGKOK = new Intl.DateTimeFormat("th-TH", {
 
 export const DRAW_STATUS_LABEL = DRAW_DISPLAY_STATUS_LABEL;
 
-export type DrawRow = Awaited<ReturnType<typeof listDraws>>[number];
+export type DrawRow = MergedDraw<Awaited<ReturnType<typeof listDraws>>[number]>;
 
 export function getDrawDisplayStatus(draw: DrawRow): DrawDisplayStatus {
   return resolveDrawDisplayStatus(draw);
@@ -73,7 +74,7 @@ export function DrawTable({
           <td><Link href={`/draws/${draw.id}`}>{draw.name}</Link></td>
           <td>{BANGKOK.format(draw.opensAt)}</td>
           <td>{BANGKOK.format(draw.cutoffAt)}</td>
-          <td>{draw._count.bills}</td>
+          <td>{draw.billCount}</td>
           <td>
             <span className={`status-pill ${displayStatus === "OPEN" ? "success" : displayStatus === "CLOSED" ? "warning" : "info"}`}>
               {DRAW_STATUS_LABEL[displayStatus] ?? displayStatus}
@@ -103,9 +104,9 @@ export function DrawTable({
               opensAt={toBangkokDateTimeLocal(draw.opensAt)}
               cutoffAt={toBangkokDateTimeLocal(draw.cutoffAt)}
             />}
-            {canManage && draw.status === "OPEN" && <LockDrawForm drawId={draw.id} paired={draw.laoFamilyId !== null} />}
-            {canReopen && <ReopenDrawForm drawId={draw.id} drawName={draw.name} paired={draw.laoFamilyId !== null} suggestedCutoffAt={suggestedCutoffAt} />}
-            {canDelete && <DeleteDrawForm drawId={draw.id} drawName={draw.name} billCount={draw._count.bills} />}
+            {canManage && draw.status === "OPEN" && <LockDrawForm drawId={draw.id} />}
+            {canReopen && <ReopenDrawForm drawId={draw.id} drawName={draw.name} suggestedCutoffAt={suggestedCutoffAt} />}
+            {canDelete && <DeleteDrawForm drawId={draw.id} drawName={draw.name} billCount={draw.billCount} />}
           </div></td>}
         </tr>;
       })}

@@ -234,6 +234,16 @@ export function betStatusOf(bill: { status: BillStatusName; totalPayout: { toStr
   }
 }
 
+/**
+ * สถานะของบิลทั้งใบจากทุกส่วน กติกาเดียวกับหน้ารายการบิล (listBetBills): มีส่วนถูกรางวัลแล้ว = ถูกรางวัล
+ * ยังมีส่วนรอผล = กำลังแทง ส่วนที่ลบแล้วไม่นับ เว้นแต่ลบหมดทั้งใบ
+ */
+export function slipBetStatus(parts: readonly Parameters<typeof betStatusOf>[0][]): BetStatus {
+  const statuses = parts.map(betStatusOf);
+  for (const status of ["WON", "DRAFT", "PENDING", "LOST"] as const) if (statuses.includes(status)) return status;
+  return "CANCELLED";
+}
+
 /** สถานะของเลขแต่ละรายการในโพย */
 export function itemBetStatus(billStatus: BillStatusName, isWinner: boolean): BetStatus {
   if (billStatus === "CANCELLED") return "CANCELLED";
@@ -251,26 +261,71 @@ export function readBetTab(raw: string | undefined): BetTab {
 
 // ---------------------------------------------------------------- ประเภทหวย
 
-export const LOTTERY_TYPE_LABEL: Record<string, string> = {
+/*
+ * หวยลาวกับหวยลาวชุดเป็น "หวยลาว" เดียวกันทุกที่ที่แสดงข้อมูล (บิล งวด รายงาน ไฟล์ส่งออก)
+ *
+ * ข้างใต้ยังเก็บเป็นคนละงวดและคนละบิลย่อย เพราะวิธีตัดสินรางวัลและเพดานเลขต่างกัน แยกให้เห็นเฉพาะตอนที่
+ * ต้องเลือกหรือกรอกว่าจะแทงแบบไหน (หน้าสร้างบิล กติกาและอัตราจ่าย) ซึ่งใช้ entryLotteryLabel
+ */
+const LOTTERY_TYPE_LABEL: Record<string, string> = {
   THAI_GOVERNMENT: "หวยรัฐบาล",
   LAO: "หวยลาว",
-  LAO_SET: "หวยลาวชุด",
+  LAO_SET: "หวยลาว",
+  LAO_COMBINED: "หวยลาว",
 };
 
+const LAO_SET_ENTRY_LABEL = "หวยลาวชุด";
+
+/** ชื่อประเภทหวยสำหรับแสดงข้อมูล หวยลาวชุดนับเป็นหวยลาว */
 export function lotteryLabel(lotteryType: string): string {
   return LOTTERY_TYPE_LABEL[lotteryType] ?? lotteryType;
+}
+
+/** ชื่อประเภทหวยสำหรับหน้าที่ให้เลือกหรือกรอก ยังแยกหวยลาวกับหวยลาวชุด */
+export function entryLotteryLabel(lotteryType: string): string {
+  return lotteryType === "LAO_SET" ? LAO_SET_ENTRY_LABEL : lotteryLabel(lotteryType);
+}
+
+/** ชื่องวดที่ผู้ใช้เห็น ชื่อที่เก็บไว้ว่า "หวยลาวชุด 28 ธันวาคม 2569" แสดงเป็น "หวยลาว 28 ธันวาคม 2569" */
+export function drawDisplayName(name: string): string {
+  return name.startsWith(LAO_SET_ENTRY_LABEL) ? `${LOTTERY_TYPE_LABEL.LAO_SET}${name.slice(LAO_SET_ENTRY_LABEL.length)}` : name;
 }
 
 /** ชื่องวดที่ตัดชื่อหวยนำหน้าออก เช่น "หวยลาว 28 ธันวาคม 2569" → "28 ธันวาคม 2569" ใช้คู่กับ lotteryLabel */
 export function drawNameWithoutLottery(draw: { name: string; lotteryType: string }): string {
   const label = lotteryLabel(draw.lotteryType);
-  return draw.name.startsWith(`${label} `) ? draw.name.slice(label.length + 1) : draw.name;
+  const name = drawDisplayName(draw.name);
+  return name.startsWith(`${label} `) ? name.slice(label.length + 1) : name;
+}
+
+type LotteryPartDraw = { name: string; lotteryType: string; drawDate?: Date | null };
+export type LotteryPartGroup<T> = { key: string; lotteryType: string; label: string; parts: T[] };
+
+/**
+ * รวมส่วนของบิลที่ผู้ใช้เห็นเป็นหวยเดียวกัน: หวยลาวกับหวยลาวชุดของงวดวันเดียวกันเป็นกลุ่มเดียว
+ * คนละวันเป็นคนละกลุ่ม เพราะปิดรับและออกผลไม่พร้อมกัน ลำดับกลุ่มตามส่วนแรกที่พบ
+ */
+export function groupLotteryParts<T extends { draw: LotteryPartDraw }>(parts: readonly T[]): LotteryPartGroup<T>[] {
+  const groups = new Map<string, LotteryPartGroup<T>>();
+  for (const part of parts) {
+    const label = lotteryLabel(part.draw.lotteryType);
+    const key = `${label}:${part.draw.drawDate?.toISOString().slice(0, 10) ?? drawDisplayName(part.draw.name)}`;
+    const group = groups.get(key);
+    if (group) group.parts.push(part);
+    else groups.set(key, { key, lotteryType: part.draw.lotteryType === "LAO_SET" ? "LAO" : part.draw.lotteryType, label, parts: [part] });
+  }
+  return [...groups.values()];
+}
+
+/** จำนวนหวยในบิลสำหรับหัวข้อ เช่น "2 ประเภทหวย" ถ้าเป็นหวยเดียวกันคนละวันนับเป็น "2 งวด" */
+export function lotteryGroupCount(groups: readonly { label: string }[]): string {
+  return new Set(groups.map((group) => group.label)).size === groups.length ? `${groups.length} ประเภทหวย` : `${groups.length} งวด`;
 }
 
 /** วันที่งวดแบบ 01/11/2026 ถ้างวดเก่าไม่มี drawDate ให้ใช้ชื่องวดแทน */
 export function drawDateLabel(draw: { drawDate: Date | null; name: string }): string {
   // ผู้เรียกจะเติมคำว่า "งวด" นำหน้าเอง จึงตัดคำนี้ออกจากชื่อเดิมเพื่อไม่ให้ซ้ำ
-  if (!draw.drawDate) return draw.name.replace(/^งวด\s*/, "") || draw.name;
+  if (!draw.drawDate) return drawDisplayName(draw.name).replace(/^งวด\s*/, "") || draw.name;
   const day = String(draw.drawDate.getUTCDate()).padStart(2, "0");
   const month = String(draw.drawDate.getUTCMonth() + 1).padStart(2, "0");
   return `${day}/${month}/${draw.drawDate.getUTCFullYear()}`;

@@ -41,6 +41,8 @@ export function drawCommission(input: {
   lotteryType: LotteryType;
   drawDay: string;
   gross: Prisma.Decimal;
+  /** ยอดที่ใช้เทียบเกณฑ์โปรโมชั่น หวยลาวส่งยอดรวมสองฝั่งจาก thresholdGrossOf ไม่ส่ง = ใช้ gross */
+  promotionGross?: Prisma.Decimal;
   payout?: Prisma.Decimal;
   settlement?: SettlementCommissionFacts | null;
 }): DrawCommission {
@@ -66,6 +68,7 @@ export function drawCommission(input: {
     lotteryType: input.lotteryType,
     drawDay: input.drawDay,
     gross: input.gross,
+    promotionGross: input.promotionGross,
   });
   return {
     commission: commissionOf({
@@ -78,6 +81,26 @@ export function drawCommission(input: {
     promotionApplied: decision.promotionApplied,
     estimated: true,
   };
+}
+
+/**
+ * ยอดที่ใช้เทียบเกณฑ์โปรโมชั่นของ Agent ในงวดหนึ่ง
+ *
+ * หวยลาวหนึ่งงวดเก็บเป็นสองแถว (เลข 2-3 ตัวกับแบบชุด) แต่ใช้เกณฑ์เดียวกัน จึงรวมยอดทั้งสองฝั่ง
+ * ค่าคอมยังคิดจากยอดของแต่ละฝั่ง ยอดรวมนี้ใช้ตัดสินว่าได้อัตราไหนเท่านั้น
+ */
+export function thresholdGrossOf(
+  draws: Iterable<{ id: string; laoFamilyId: string | null }>,
+  rows: Iterable<{ agentId: string; drawId: string; gross: Prisma.Decimal }>,
+): (agentId: string, drawId: string) => Prisma.Decimal {
+  const familyByDraw = new Map([...draws].map((draw) => [draw.id, draw.laoFamilyId ?? draw.id]));
+  const keyOf = (agentId: string, drawId: string) => `${agentId}:${familyByDraw.get(drawId) ?? drawId}`;
+  const totals = new Map<string, Prisma.Decimal>();
+  for (const row of rows) {
+    const key = keyOf(row.agentId, row.drawId);
+    totals.set(key, (totals.get(key) ?? ZERO).plus(row.gross));
+  }
+  return (agentId, drawId) => totals.get(keyOf(agentId, drawId)) ?? ZERO;
 }
 
 /** สรุปอัตราที่ถูกใช้จริงในหลายงวด สำหรับแสดงเป็นป้ายเดียว */

@@ -1,4 +1,5 @@
 import type { DrawStatus, LotteryType } from "@prisma/client";
+import { drawDisplayName } from "@/lib/bills/betting";
 
 export const REPORT_LOTTERIES = ["THAI_GOVERNMENT", "LAO", "LAO_SET"] as const;
 export type ReportLotteryType = (typeof REPORT_LOTTERIES)[number];
@@ -23,7 +24,9 @@ export type LogicalReportDraw = PhysicalReportDraw & {
 
 export const isLaoLottery = (lotteryType: string) => lotteryType === "LAO" || lotteryType === "LAO_SET";
 export const reportCategoryOf = (lotteryType: string): ReportCategory => isLaoLottery(lotteryType) ? "LAO_COMBINED" : "THAI_GOVERNMENT";
-export const reportCategoryLabel = (category: ReportCategory) => category === "LAO_COMBINED" ? "หวยลาวและหวยลาวชุด" : "หวยรัฐบาล";
+export const reportCategoryLabel = (category: ReportCategory) => category === "LAO_COMBINED" ? "หวยลาว" : "หวยรัฐบาล";
+
+const STATUS_ORDER: readonly DrawStatus[] = ["OPEN", "LOCKED", "RESULT_PENDING", "SETTLED", "CLOSED"];
 
 export const isAllReportLotteries = (lotteries: ReportLottery) => lotteries.length === REPORT_LOTTERIES.length;
 
@@ -38,7 +41,7 @@ export function normalizeReportLotteries(requested: readonly string[]): ReportLo
   return thai ? ["THAI_GOVERNMENT"] : ["LAO", "LAO_SET"];
 }
 
-/** รวมงวดลาวและลาวชุดที่มี laoFamilyId เดียวกันให้เป็นหนึ่งงวดสำหรับรายงานเท่านั้น */
+/** รวมสองฝั่งของงวดหวยลาว (laoFamilyId เดียวกัน) เป็นงวดเดียวตามที่ผู้ใช้เห็น */
 export function groupReportDraws<T extends PhysicalReportDraw>(draws: readonly T[]): LogicalReportDraw[] {
   const groups = new Map<string, T[]>();
   for (const draw of draws) {
@@ -52,6 +55,9 @@ export function groupReportDraws<T extends PhysicalReportDraw>(draws: readonly T
     const representative = members.find((draw) => draw.lotteryType === "LAO") ?? members[0]!;
     return {
       ...representative,
+      name: drawDisplayName(representative.name),
+      // ฝั่งที่ยังมีงานค้างเป็นตัวบอกสถานะของทั้งงวด ฝั่งหนึ่งคำนวณแล้วแต่อีกฝั่งยังไม่ ถือว่ายังไม่เสร็จ
+      status: STATUS_ORDER.find((status) => members.some((draw) => draw.status === status)) ?? representative.status,
       category: reportCategoryOf(representative.lotteryType),
       memberIds: members.map((draw) => draw.id),
       allSettled: members.every((draw) => draw.status === "SETTLED" || draw.status === "CLOSED"),

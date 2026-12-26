@@ -1,8 +1,10 @@
 import { moneyDecimal } from "@/lib/money";
 import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
+import { slipKeySql } from "@/lib/bills/slip-sql";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
+import { drawFilterIds } from "@/lib/draws/family";
 import { NotFoundError } from "@/lib/errors";
 import { drawFilterSql, type DrawFilter } from "@/lib/draws/range";
 
@@ -30,6 +32,7 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
       SELECT b."agentId",
              CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
              CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE TRIM(b.title) END AS name,
+             ${slipKeySql} AS slip,
              b."totalStake" AS "totalStake", b."totalPayout" AS "totalPayout", b."createdAt"
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
@@ -39,7 +42,7 @@ async function queryCustomers(actor: Actor, agentId?: string, draws?: DrawFilter
     )
     SELECT n."agentId", a.code AS "agentCode", a.name AS "agentName",
            n.key, MIN(n.name) AS name,
-           CAST(COUNT(*) AS INTEGER) AS "billCount",
+           CAST(COUNT(DISTINCT n.slip) AS INTEGER) AS "billCount",
            COALESCE(CAST(SUM(n."totalStake") AS BIGINT), 0) AS gross,
            COALESCE(CAST(SUM(n."totalPayout") AS BIGINT), 0) AS payout,
            MAX(n."createdAt") AS "lastBillAt"
@@ -71,7 +74,7 @@ export async function listAgentCustomers(actor: Actor, agentId: string, drawId?:
   });
   if (!agent) throw new NotFoundError("ไม่พบ Agent");
 
-  const rows = await queryCustomers(actor, agent.id, drawId);
+  const rows = await queryCustomers(actor, agent.id, drawId ? await drawFilterIds(actor, drawId) : undefined);
 
   return {
     agent,

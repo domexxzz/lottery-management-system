@@ -6,15 +6,16 @@ import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
+import { drawFamilyKey, slipCountsByDraw } from "@/lib/bills/slip-sql";
 import { listBetBills } from "@/lib/bills/service";
 import { prisma } from "@/lib/db";
-import { BET_STATUS_LABEL, betStatusOf, drawNameWithoutLottery, lotteryLabel } from "@/lib/bills/betting";
+import { BET_STATUS_LABEL, betStatusOf, drawNameWithoutLottery, groupLotteryParts } from "@/lib/bills/betting";
 import { customerProfileKey } from "@/lib/customers/profile-key";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
 import { DashboardFilters } from "@/app/DashboardFilters";
 import { dashboardDrawLabel, drawMatchesDashboardCategory, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
-import { reportCategoryLabel } from "@/lib/reports/draw-groups";
-import { drawCommission, settlementFactsOf, summarizeCommissionRates, type DrawCommission } from "@/lib/agents/commission-basis";
+import { groupReportDraws, reportCategoryLabel } from "@/lib/reports/draw-groups";
+import { drawCommission, settlementFactsOf, summarizeCommissionRates, thresholdGrossOf, type DrawCommission } from "@/lib/agents/commission-basis";
 import { CommissionRateNote } from "@/components/CommissionRateNote";
 import { drawDay, inRange, parseDay } from "@/lib/draws/range";
 import "./profile.css";
@@ -93,13 +94,14 @@ export default async function AgentProfilePage({
     ...(hasDrawFilter ? { drawId: { in: filteredDrawIds } } : {}),
   };
 
-  const [billTotals, itemTotals, winningCustomers, slips, billsByDraw, prizeGroups, winningItems, settlements] = await Promise.all([
+  const [billTotals, itemTotals, winningCustomers, slips, billsByDraw, slipsByFamily, prizeGroups, winningItems, settlements] = await Promise.all([
     prisma.bill.aggregate({ where: billWhere, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.aggregate({ where: { bill: billWhere }, _count: { _all: true } }),
     prisma.bill.findMany({ where: { ...billWhere, totalPayout: { gt: 0 } }, distinct: ["title"], select: { title: true } }),
     // บิลหลายประเภทหวยเป็นหนึ่งใบ รวมและแบ่งหน้าแบบเดียวกับหน้ารายการบิล
     listBetBills(actor, { tab: "ALL", agentId: agent.id, drawIds: hasDrawFilter ? filteredDrawIds : undefined, page: billPage, pageSize: billPageSize }),
-    prisma.bill.groupBy({ by: ["drawId"], where: billWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
+    prisma.bill.groupBy({ by: ["drawId"], where: billWhere, _sum: { totalStake: true, totalPayout: true } }),
+    slipCountsByDraw({ organizationId: actor.organizationId, agentId: agent.id, drawIds: hasDrawFilter ? filteredDrawIds : undefined }),
     prisma.billItem.groupBy({ by: ["prizeTypeId"], where: { bill: billWhere }, _count: { _all: true }, _sum: { stake: true, payout: true } }),
     prisma.billItem.count({ where: { bill: billWhere, isWinner: true } }),
     prisma.settlement.findMany({ where: settlementWhere, select: { drawId: true, gross: true, payout: true, commission: true, net: true, status: true, calculatedAt: true, commissionRateSnapshot: true, commissionBaseRateSnapshot: true, commissionPromotionApplied: true } }),
@@ -123,6 +125,7 @@ export default async function AgentProfilePage({
    * งวดที่คำนวณแล้วใช้ยอดจริงจาก Settlement ส่วนงวดที่ยังไม่คำนวณประมาณจากกฎเดียวกัน
    * ของเดิมประมาณด้วยเรตปกติเสมอ งวดที่ยอดถึงเกณฑ์โปรโมชั่นแล้วจึงแสดงต่ำกว่าความจริง
    */
+  const thresholdGross = thresholdGrossOf(draws, billsByDraw.map((row) => ({ agentId: agent.id, drawId: row.drawId, gross: moneyDecimal(row._sum.totalStake) })));
   const moneyOf = (drawId: string, drawGross: number, drawPayout: number) => {
     const settlement = settlementByDraw.get(drawId);
     const draw = drawById.get(drawId);
@@ -131,6 +134,7 @@ export default async function AgentProfilePage({
       lotteryType: draw?.lotteryType ?? "THAI_GOVERNMENT",
       drawDay: draw ? drawDay(draw) : "",
       gross: new Prisma.Decimal(drawGross),
+      promotionGross: thresholdGross(agent.id, drawId),
       payout: new Prisma.Decimal(drawPayout),
       settlement: settlementFactsOf(settlement),
     });
@@ -138,21 +142,44 @@ export default async function AgentProfilePage({
     const drawNet = drawGross - amount;
     return { commission: amount, basis, estimated: basis.estimated, net: drawNet, payout: drawPayout, profit: drawNet - drawPayout };
   };
-  const performanceRows = billsByDraw.map((row) => ({ draw: drawById.get(row.drawId), bills: row._count._all, gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber(), settlement: settlementByDraw.get(row.drawId), money: moneyOf(row.drawId, moneyDecimal(row._sum.totalStake).toNumber(), moneyDecimal(row._sum.totalPayout).toNumber()) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  // ค่าคอมคิดแยกทีละฝั่งของหวยลาวเหมือน Settlement แล้วรวมเป็นแถวเดียวต่องวดด้านล่าง
+  const sideRows = billsByDraw.map((row) => ({ draw: drawById.get(row.drawId), gross: moneyDecimal(row._sum.totalStake).toNumber(), payout: moneyDecimal(row._sum.totalPayout).toNumber(), settlement: settlementByDraw.get(row.drawId), money: moneyOf(row.drawId, moneyDecimal(row._sum.totalStake).toNumber(), moneyDecimal(row._sum.totalPayout).toNumber()) })).filter((row) => row.draw).sort((a, b) => b.draw!.cutoffAt.getTime() - a.draw!.cutoffAt.getTime());
+  const sideByDraw = new Map(sideRows.map((row) => [row.draw!.id, row]));
+  const performanceRows = groupReportDraws(sideRows.map((row) => row.draw!)).map((draw) => {
+    const sides = draw.memberIds.map((id) => sideByDraw.get(id)!);
+    const total = (pick: (side: (typeof sides)[number]) => number) => sides.reduce((sum, side) => sum + pick(side), 0);
+    return {
+      draw,
+      bills: slipsByFamily.get(drawFamilyKey(draw)) ?? 0,
+      gross: total((side) => side.gross),
+      payout: total((side) => side.payout),
+      commission: total((side) => side.money.commission),
+      net: total((side) => side.money.net),
+      profit: total((side) => side.money.profit),
+      rates: [...new Set(sides.map((side) => Number(side.money.basis.rate)))].sort((a, b) => a - b),
+      promotionApplied: sides.some((side) => side.money.basis.promotionApplied),
+      estimated: sides.some((side) => side.money.estimated),
+      // ยังมีฝั่งที่ไม่คำนวณ ถือว่าทั้งงวดยังรอผล
+      settlementStatus: sides.every((side) => side.settlement)
+        ? (["DRAFT", "RECONCILED", "APPROVED"] as const).find((status) => sides.some((side) => side.settlement!.status === status)) ?? null
+        : null,
+    };
+  });
   const showAllPerformance = query.showAllDraws === "1" || Boolean(selectedDraw);
   const visiblePerformanceRows = showAllPerformance ? performanceRows : performanceRows.slice(0, 5);
   // ยอดรวมของทุกงวดในขอบเขตที่เลือก: ยอดสุทธิ = ยอดขาย − ค่าคอม · กำไร/ขาดทุน = ยอดสุทธิ − จ่ายรางวัล
-  const thaiRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType === "THAI_GOVERNMENT").map((row) => row.money.basis));
-  const laoRates = summarizeCommissionRates(performanceRows.filter((row) => row.draw!.lotteryType !== "THAI_GOVERNMENT").map((row) => row.money.basis));
-  const promotionDraws = thaiRates.promotionDraws + laoRates.promotionDraws;
-  const commissionByLottery = performanceRows.reduce((sum, row) => {
+  const thaiRates = summarizeCommissionRates(sideRows.filter((row) => row.draw!.lotteryType === "THAI_GOVERNMENT").map((row) => row.money.basis));
+  const laoRates = summarizeCommissionRates(sideRows.filter((row) => row.draw!.lotteryType !== "THAI_GOVERNMENT").map((row) => row.money.basis));
+  const laoPromotionDraws = performanceRows.filter((row) => row.promotionApplied && row.draw.lotteryType !== "THAI_GOVERNMENT").length;
+  const promotionDraws = thaiRates.promotionDraws + laoPromotionDraws;
+  const commissionByLottery = sideRows.reduce((sum, row) => {
     if (row.draw!.lotteryType === "THAI_GOVERNMENT") sum.thai += row.money.commission;
     else sum.lao += row.money.commission;
     return sum;
   }, { thai: 0, lao: 0 });
   const commission = commissionByLottery.thai + commissionByLottery.lao;
-  const hasEstimatedCommission = performanceRows.some((row) => row.money.estimated);
-  const hasUnsettled = performanceRows.some((row) => !row.settlement);
+  const hasEstimatedCommission = performanceRows.some((row) => row.estimated);
+  const hasUnsettled = performanceRows.some((row) => !row.settlementStatus);
   const net = gross - commission;
   const profit = net - payout;
   const prizeTypeIds = prizeGroups.map((row) => row.prizeTypeId);
@@ -216,11 +243,11 @@ export default async function AgentProfilePage({
     </section>
 
     <p className="agent-profile-accounting"><Link href={`/reports/accounting?period=month&agentId=${agent.id}`}>ดูสรุปบัญชีของ Agent นี้ รายงวด / รายเดือน / รายปี →</Link></p>
-    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาวและชุด</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(moneyDecimal(agent.creditLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(moneyDecimal(agent.perNumberLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
+    <section className="agent-profile-limits" aria-label="ข้อมูล Agent"><div><span>ค่าคอมหวยรัฐบาล</span><strong>{rateDecimal(agent.commissionRate).toFixed(2)}%</strong></div><div><span>ค่าคอมหวยลาว</span><strong>{rateDecimal(agent.laoCommissionRate).toFixed(2)}%</strong></div><div><span>วงเงินต่องวด</span><strong>{agent.creditLimit ? `${MONEY.format(moneyDecimal(agent.creditLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>วงเงินต่อเลข</span><strong>{agent.perNumberLimit ? `${MONEY.format(moneyDecimal(agent.perNumberLimit).toNumber())} บาท` : "ไม่จำกัด"}</strong></div><div><span>เข้าใช้ล่าสุด</span><strong>{agent.user?.lastLoginAt ? DATE_TIME.format(agent.user.lastLoginAt) : "ยังไม่เคยเข้าใช้"}</strong></div></section>
 
     <section className="agent-profile-kpis" aria-label={`ตัวเลขสรุป ${selectedLabel}`}>
       <article><span><Icon name="bill" /></span><div><small>{selectedDraw ? "ยอดขายงวดนี้" : "ยอดขายรวม"}</small><strong>{MONEY.format(gross)}</strong><em>เงินที่ลูกค้าแทงทั้งหมด · {billCount} บิล · เฉลี่ย {MONEY.format(averageBill)} บาท/บิล</em></div></article>
-      <article className="agent-profile-commission-card"><span><Icon name="agent" /></span><div><small>ค่าคอม Agent</small><strong>{MONEY.format(commission)} <small>บาท</small></strong><div className="agent-profile-commission-breakdown"><span>หวยไทย <b>{MONEY.format(commissionByLottery.thai)}</b><CommissionRateNote baseRates={thaiRates.baseRates} promotionRates={thaiRates.promotionRates} promotionDraws={thaiRates.promotionDraws} fallbackRate={commissionRate} estimated={thaiRates.estimated} /></span><span>หวยลาวและหวยลาวชุด <b>{MONEY.format(commissionByLottery.lao)}</b><CommissionRateNote baseRates={laoRates.baseRates} promotionRates={laoRates.promotionRates} promotionDraws={laoRates.promotionDraws} fallbackRate={laoCommissionRate} estimated={laoRates.estimated} /></span><span className="total">ค่าคอมรวม <b>{MONEY.format(commission)}</b></span></div>{promotionDraws > 0 && <em className="agent-profile-promotion-note">เข้าเกณฑ์โปรโมชั่นแล้ว {promotionDraws} งวด · คิดค่าคอมด้วยอัตราโปรโมชั่นให้แล้ว</em>}{hasEstimatedCommission && <em>งวดที่ยังไม่ออกผลเป็นยอดประมาณ คิดเรตโปรโมชั่นให้ด้วยเมื่อยอดถึงเกณฑ์</em>}</div></article>
+      <article className="agent-profile-commission-card"><span><Icon name="agent" /></span><div><small>ค่าคอม Agent</small><strong>{MONEY.format(commission)} <small>บาท</small></strong><div className="agent-profile-commission-breakdown"><span>หวยไทย <b>{MONEY.format(commissionByLottery.thai)}</b><CommissionRateNote baseRates={thaiRates.baseRates} promotionRates={thaiRates.promotionRates} promotionDraws={thaiRates.promotionDraws} fallbackRate={commissionRate} estimated={thaiRates.estimated} /></span><span>หวยลาว <b>{MONEY.format(commissionByLottery.lao)}</b><CommissionRateNote baseRates={laoRates.baseRates} promotionRates={laoRates.promotionRates} promotionDraws={laoPromotionDraws} fallbackRate={laoCommissionRate} estimated={laoRates.estimated} /></span><span className="total">ค่าคอมรวม <b>{MONEY.format(commission)}</b></span></div>{promotionDraws > 0 && <em className="agent-profile-promotion-note">เข้าเกณฑ์โปรโมชั่นแล้ว {promotionDraws} งวด · คิดค่าคอมด้วยอัตราโปรโมชั่นให้แล้ว</em>}{hasEstimatedCommission && <em>งวดที่ยังไม่ออกผลเป็นยอดประมาณ คิดเรตโปรโมชั่นให้ด้วยเมื่อยอดถึงเกณฑ์</em>}</div></article>
       <article><span><Icon name="report" /></span><div><small>ยอดสุทธิ</small><strong>{MONEY.format(net)}</strong><em>ยอดขาย − ค่าคอม (ยังไม่หักค่ารางวัล)</em></div></article>
       <article><span><Icon name="draw" /></span><div><small>จ่ายรางวัล</small><strong>{MONEY.format(payout)}</strong><em>เงินที่ต้องจ่ายลูกค้าที่ถูกรางวัล{hasUnsettled ? " · งวดที่ยังไม่ออกผลยังเป็น 0" : ""}</em></div></article>
       <article><span><Icon name="winner" /></span><div><small>ลูกค้าถูกรางวัล</small><strong>{winnerCount} คน</strong><em>{winningItems} รายการที่ถูก · {winnerRate.toFixed(1)}% ของบิล</em></div></article>
@@ -228,7 +255,7 @@ export default async function AgentProfilePage({
     </section>
 
     <section className="agent-profile-grid">
-      <article className="agent-profile-panel performance-panel" id="agent-performance"><header><div><p>Round Performance</p><h2>ผลงานแยกตามงวด</h2></div><div className="performance-panel-actions"><span>{showAllPerformance ? `ทั้งหมด ${performanceRows.length} งวด` : `${Math.min(performanceRows.length, 5)} งวดล่าสุด`}</span>{performanceRows.length > 5 && <Link href={performanceHref(!showAllPerformance)}>{showAllPerformance ? "แสดง 5 งวดล่าสุด" : "ดูเพิ่มเติม"}</Link>}</div></header>{performanceRows.length === 0 ? <p className="profile-empty">ยังไม่มีข้อมูลในงวดที่เลือก</p> : <div className="profile-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดขาย</th><th className="num">ค่าคอม</th><th className="num">ยอดสุทธิ</th><th className="num">จ่ายรางวัล</th><th className="num">กำไร/ขาดทุน</th><th>Settlement</th></tr></thead><tbody>{visiblePerformanceRows.map((row) => <tr key={row.draw!.id}><td><Link href={`/draws/${row.draw!.id}`}>{row.draw!.name}</Link><small>{DATE_TIME.format(row.draw!.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className="num">{MONEY.format(row.money.commission)}<small className="agent-profile-rate">{Number(row.money.basis.rate).toLocaleString("th-TH", { maximumFractionDigits: 2 })}%{row.money.basis.promotionApplied && <b> โปรฯ</b>}{row.money.estimated && " ประมาณการ"}</small></td><td className="num">{MONEY.format(row.money.net)}</td><td className="num">{row.settlement ? MONEY.format(row.payout) : "รอผล"}</td><td className={`num ${row.money.profit < 0 ? "negative-value" : "positive-value"}`}>{row.settlement ? `${row.money.profit < 0 ? "−" : "+"}${MONEY.format(Math.abs(row.money.profit))}` : "รอผล"}</td><td><b className={`profile-settlement ${row.settlement ? "ready" : "pending"}`}>{row.settlement ? SETTLEMENT_STATUS[row.settlement.status] : "ยังไม่คำนวณ"}</b></td></tr>)}</tbody></table></div>}</article>
+      <article className="agent-profile-panel performance-panel" id="agent-performance"><header><div><p>Round Performance</p><h2>ผลงานแยกตามงวด</h2></div><div className="performance-panel-actions"><span>{showAllPerformance ? `ทั้งหมด ${performanceRows.length} งวด` : `${Math.min(performanceRows.length, 5)} งวดล่าสุด`}</span>{performanceRows.length > 5 && <Link href={performanceHref(!showAllPerformance)}>{showAllPerformance ? "แสดง 5 งวดล่าสุด" : "ดูเพิ่มเติม"}</Link>}</div></header>{performanceRows.length === 0 ? <p className="profile-empty">ยังไม่มีข้อมูลในงวดที่เลือก</p> : <div className="profile-table-wrap"><table><thead><tr><th>งวด</th><th className="num">บิล</th><th className="num">ยอดขาย</th><th className="num">ค่าคอม</th><th className="num">ยอดสุทธิ</th><th className="num">จ่ายรางวัล</th><th className="num">กำไร/ขาดทุน</th><th>Settlement</th></tr></thead><tbody>{visiblePerformanceRows.map((row) => <tr key={row.draw.id}><td><Link href={`/draws/${row.draw.id}`}>{row.draw.name}</Link><small>{DATE_TIME.format(row.draw.cutoffAt)}</small></td><td className="num">{row.bills}</td><td className="num">{MONEY.format(row.gross)}</td><td className="num">{MONEY.format(row.commission)}<small className="agent-profile-rate">{row.rates.map((rate) => `${rate.toLocaleString("th-TH", { maximumFractionDigits: 2 })}%`).join(" / ")}{row.promotionApplied && <b> โปรฯ</b>}{row.estimated && " ประมาณการ"}</small></td><td className="num">{MONEY.format(row.net)}</td><td className="num">{row.settlementStatus ? MONEY.format(row.payout) : "รอผล"}</td><td className={`num ${row.profit < 0 ? "negative-value" : "positive-value"}`}>{row.settlementStatus ? `${row.profit < 0 ? "−" : "+"}${MONEY.format(Math.abs(row.profit))}` : "รอผล"}</td><td><b className={`profile-settlement ${row.settlementStatus ? "ready" : "pending"}`}>{row.settlementStatus ? SETTLEMENT_STATUS[row.settlementStatus] : "ยังไม่คำนวณ"}</b></td></tr>)}</tbody></table></div>}</article>
 
       <article className="agent-profile-panel prize-panel"><header><div><p>Sales Mix</p><h2>ประเภทรางวัลที่ขายดี</h2></div><span>Top 5</span></header>{topPrizes.length === 0 ? <p className="profile-empty">ยังไม่มีรายการขาย</p> : <div className="profile-prize-list">{topPrizes.map((row, index) => <div key={row.prize!.id}><b>{index + 1}</b><div><strong>{row.prize!.code}. {row.prize!.name}</strong><span><i style={{ width: `${row.stake / maxPrizeStake * 100}%` }} /></span><small>{row.count} รายการ · จ่าย {MONEY.format(row.payout)}</small></div><em>{MONEY.format(row.stake)}</em></div>)}</div>}</article>
     </section>
@@ -254,7 +281,7 @@ export default async function AgentProfilePage({
                 <p><small>ชื่อ Agent</small><strong>{agent.code} · {agent.name}</strong></p>
               </div>
               <div className="agent-bill-numbers">
-                <div><small>{bill.parts.length > 1 ? `${bill.parts.length} ประเภทหวยในบิลนี้` : "งวด"}</small>{bill.parts.map((part) => <strong key={part.id}>{lotteryLabel(part.draw.lotteryType)} · {drawNameWithoutLottery(part.draw)}{part.status === "CANCELLED" ? " (ลบแล้ว)" : ""}</strong>)}</div>
+                <div><small>{groupLotteryParts(bill.parts).length > 1 ? `${groupLotteryParts(bill.parts).length} ประเภทหวยในบิลนี้` : "งวด"}</small>{groupLotteryParts(bill.parts).map((group) => <strong key={group.key}>{group.label} · {drawNameWithoutLottery(group.parts[0]!.draw)}{group.parts.every((part) => part.status === "CANCELLED") ? " (ลบแล้ว)" : ""}</strong>)}</div>
                 <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(moneyDecimal(bill.totalStake).toNumber())} บาท</strong></div>
                 <div><small>จำนวนเลข</small><strong>{bill._count.items.toLocaleString("th-TH")} รายการ</strong></div>
                 <div><small>เงินรางวัล</small><strong className={payout > 0 ? "is-won" : undefined}>{payout > 0 ? `${MONEY.format(payout)} บาท` : "—"}</strong></div>

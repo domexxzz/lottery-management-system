@@ -1,6 +1,7 @@
 import { moneyDecimal, rateDecimal } from "@/lib/money";
 import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
+import { drawFamilySql, slipKeySql } from "@/lib/bills/slip-sql";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
 import { drawFilterSql, type DrawFilter } from "@/lib/draws/range";
@@ -115,7 +116,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
     }),
     rawRows<StatRow>(Prisma.sql`
       WITH bill_agg AS (
-        SELECT b."agentId", CAST(COUNT(*) AS INTEGER) AS "billCount",
+        SELECT b."agentId", CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS "billCount",
                COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
         FROM ${table("bills")} b
         WHERE ${billWhere(actor, draws)}
@@ -135,8 +136,8 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
                COALESCE(CAST(SUM(CASE WHEN d."lotteryType" = 'THAI_GOVERNMENT' THEN s.gross ELSE 0 END) AS BIGINT), 0) AS "thaiSettledGross",
                COALESCE(CAST(SUM(CASE WHEN d."lotteryType" IN ('LAO', 'LAO_SET') THEN s.gross ELSE 0 END) AS BIGINT), 0) AS "laoSettledGross",
                CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" = 'THAI_GOVERNMENT') AS INTEGER) AS "thaiPromotionDraws",
-               CAST(COUNT(*) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')) AS INTEGER) AS "laoPromotionDraws",
-               CAST(COUNT(*) AS INTEGER) AS "settledDraws",
+               CAST(COUNT(DISTINCT ${drawFamilySql}) FILTER (WHERE s."commissionPromotionApplied" AND d."lotteryType" IN ('LAO', 'LAO_SET')) AS INTEGER) AS "laoPromotionDraws",
+               CAST(COUNT(DISTINCT ${drawFamilySql}) AS INTEGER) AS "settledDraws",
                COALESCE(CAST(SUM(s.commission) AS BIGINT), 0) AS commission,
                COALESCE(CAST(SUM(s.net) AS BIGINT), 0) AS net
         FROM ${table("settlements")} s
@@ -170,6 +171,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
         SELECT b."agentId",
                CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE LOWER(TRIM(b.title)) END AS key,
                CASE WHEN TRIM(b.title) = '' THEN 'ไม่ระบุชื่อ' ELSE TRIM(b.title) END AS name,
+               ${slipKeySql} AS slip,
                b."totalStake" AS "totalStake"
         FROM ${table("bills")} b
         INNER JOIN ${table("agents")} a
@@ -179,7 +181,7 @@ export async function getOrganizationMapData(actor: Actor, draws?: DrawFilter) {
           AND (a."userId" IS NULL OR u."deletedAt" IS NULL)
       ), customers AS (
         SELECT nb."agentId", nb.key, MIN(nb.name) AS name,
-               CAST(COUNT(*) AS INTEGER) AS "billCount",
+               CAST(COUNT(DISTINCT nb.slip) AS INTEGER) AS "billCount",
                COALESCE(CAST(SUM(nb."totalStake") AS BIGINT), 0) AS gross
         FROM normalized_bills nb
         GROUP BY nb."agentId", nb.key

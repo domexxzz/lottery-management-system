@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getActor, orgScope } from "@/lib/auth/context";
+import { drawDisplayName } from "@/lib/bills/betting";
 import { prisma } from "@/lib/db";
 import { listAgentCustomers } from "@/lib/agents/customers";
 import { AppError } from "@/lib/errors";
@@ -20,7 +21,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const selectedDraw = drawId
       ? await prisma.draw.findFirst({ where: { ...orgScope(actor), id: drawId }, select: { name: true } })
       : null;
-    const scopeLabel = selectedDraw?.name ?? "ทุกงวด";
+    const scopeLabel = (selectedDraw && drawDisplayName(selectedDraw.name)) ?? "ทุกงวด";
     const safeCode = agent.code.replace(/[^A-Za-z0-9_-]/g, "_");
     const report: ReportExportInput = {
       filename: `agent-customers_${safeCode}_${drawId || "all"}`,

@@ -6,9 +6,10 @@ import { databaseSchema, prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { resolveRange, type AccountingQuery, type ResolvedRange } from "./accounting-period";
 import { groupReportDraws, type ReportCategory } from "./draw-groups";
-import { drawCommission, settlementFactsOf } from "@/lib/agents/commission-basis";
+import { drawCommission, settlementFactsOf, thresholdGrossOf } from "@/lib/agents/commission-basis";
 import { drawDay, inRange } from "@/lib/draws/range";
-import { MAX_PARAMS_PER_STATEMENT } from "@/lib/batch";
+import { inListSql, MAX_PARAMS_PER_STATEMENT } from "@/lib/batch";
+import { drawFamilyKey, drawFamilySql, slipKeySql } from "@/lib/bills/slip-sql";
 
 /**
  * สรุปบัญชีรายงวด สำหรับ Owner/Admin ทำบัญชี
@@ -231,7 +232,24 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
     ? await salesRows(Prisma.empty)
     : (await Promise.all(drawIdChunks.map((ids) => salesRows(Prisma.sql`AND b."drawId" IN (${Prisma.join(ids)})`)))).flat();
 
+  /*
+   * จำนวนบิลและลูกค้าที่ถูกรางวัล นับต่องวดที่ผู้ใช้เห็น
+   * บิลหรือลูกค้าที่อยู่ทั้งเลข 2-3 ตัวและแบบชุดของหวยลาวงวดเดียวกันนับครั้งเดียว บวกจากสองแถวจะได้เกินจริง
+   */
   const drawIds = [...new Set(rows.map((row) => row.drawId))];
+  const familyRows = drawIds.length === 0 ? [] : await prisma.$queryRaw<{ family: string; agentId: string; bills: number; winners: number }[]>(Prisma.sql`
+    SELECT ${drawFamilySql} AS family, b."agentId",
+           CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS bills,
+           CAST(COUNT(DISTINCT LOWER(TRIM(b.title))) FILTER (WHERE b."totalPayout" > 0) AS INTEGER) AS winners
+    FROM ${table("bills")} b
+    JOIN ${table("draws")} d ON d.id = b."drawId"
+    WHERE b."organizationId" = ${actor.organizationId}
+      AND b."status" IN ('CONFIRMED', 'LOCKED', 'SETTLED')
+      AND ${inListSql(Prisma.sql`b."drawId"`, drawIds)}
+      ${query.agentId ? Prisma.sql`AND b."agentId" = ${query.agentId}` : Prisma.empty}
+    GROUP BY 1, 2
+  `);
+  const familyCounts = new Map(familyRows.map((row) => [`${row.family}:${row.agentId}`, row]));
   const agentIds = [...new Set(rows.map((row) => row.agentId))];
   const [draws, agents, settlements] = drawIds.length === 0 ? [[], [], []] : await Promise.all([
     prisma.draw.findMany({
@@ -270,6 +288,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
     rowsByDraw.set(row.drawId, grouped);
   }
 
+  const thresholdGross = thresholdGrossOf(draws, rows.map((row) => ({ agentId: row.agentId, drawId: row.drawId, gross: moneyDecimal(row.gross) })));
   const physicalDrawRows = draws.map((draw) => {
     const settled = SETTLED.includes(draw.status);
     const lines: AccountingAgentLine[] = (rowsByDraw.get(draw.id) ?? [])
@@ -286,6 +305,7 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
           lotteryType: draw.lotteryType,
           drawDay: drawDay(draw),
           gross: new Prisma.Decimal(gross),
+          promotionGross: thresholdGross(row.agentId, draw.id),
           payout: moneyDecimal(row.payout),
           settlement: settlementFactsOf(settlementByKey.get(`${draw.id}:${row.agentId}`)),
         });
@@ -346,6 +366,11 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
           ...current,
           bills: current.bills + line.bills,
           winners: current.winners + line.winners,
+          // สองฝั่งได้เรตไม่เท่ากัน (คำนวณแล้วฝั่งเดียว อีกฝั่งยังเป็นประมาณการ) แสดงเรตเฉลี่ยจริงของยอดรวม ค่าคอมหารยอดขายจะได้ตรงกับตัวเลขที่เห็น
+          commissionRate: current.commissionRate === line.commissionRate || current.gross + line.gross === 0
+            ? current.commissionRate
+            : round2((current.commission + line.commission) / (current.gross + line.gross) * 100),
+          promotionApplied: current.promotionApplied || line.promotionApplied,
           gross: round2(current.gross + line.gross),
           commission: round2(current.commission + line.commission),
           estimated: current.estimated || line.estimated,
@@ -355,7 +380,10 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
         });
       }
     }
-    const lines = [...linesByAgent.values()].sort((a, b) => b.gross - a.gross || a.code.localeCompare(b.code));
+    const lines = [...linesByAgent.values()].map((line) => {
+      const counts = familyCounts.get(`${drawFamilyKey(logical)}:${line.agentId}`);
+      return { ...line, bills: counts?.bills ?? line.bills, winners: Math.min(line.winners, counts?.winners ?? line.winners) };
+    }).sort((a, b) => b.gross - a.gross || a.code.localeCompare(b.code));
     const settled = members.length > 0 && members.every((row) => row.settled);
     const sum = (pick: (line: AccountingAgentLine) => number) => round2(lines.reduce((total, line) => total + pick(line), 0));
     return {
@@ -389,8 +417,6 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
         draws: 0, bills: 0, winners: 0, gross: 0, commission: 0, net: 0, payout: 0, profit: 0, pendingDraws: 0,
         settledGross: 0, settledCommission: 0,
       };
-      const rateList = line.promotionApplied ? current.promotionRates : current.baseRates;
-      if (!rateList.includes(line.commissionRate)) rateList.push(line.commissionRate);
       if (line.promotionApplied) current.promotionDraws += 1;
       current.draws += 1;
       current.bills += line.bills;
@@ -405,10 +431,17 @@ export async function loadAccountingReport(actor: Actor, query: AccountingQuery,
         current.settledGross = round2(current.settledGross + line.gross);
         current.settledCommission = round2(current.settledCommission + line.commission);
       }
-      current.baseRates.sort((a, b) => a - b);
-      current.promotionRates.sort((a, b) => a - b);
       byAgent.set(line.agentId, current);
     }
+  }
+
+  // เรตที่ใช้จริงเก็บจากแต่ละฝั่งก่อนรวม ไม่ใช่เรตเฉลี่ยของงวดหวยลาว
+  for (const line of physicalDrawRows.flatMap((draw) => draw.agents)) {
+    const summary = byAgent.get(line.agentId);
+    if (!summary) continue;
+    const rates = line.promotionApplied ? summary.promotionRates : summary.baseRates;
+    if (!rates.includes(line.commissionRate)) rates.push(line.commissionRate);
+    rates.sort((a, b) => a - b);
   }
 
   const sumDraws = (pick: (row: AccountingDrawRow) => number) => round2(drawRows.reduce((total, row) => total + pick(row), 0));

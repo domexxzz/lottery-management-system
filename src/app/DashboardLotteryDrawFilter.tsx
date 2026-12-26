@@ -17,7 +17,7 @@ export type DashboardDrawOption = {
 const ROWS: { category: DashboardLotteryCategory; label: string; flag?: string }[] = [
   { category: "ALL", label: "ทุกประเภท" },
   { category: "THAI_GOVERNMENT", label: "หวยรัฐบาล", flag: "THAI_GOVERNMENT" },
-  { category: "LAO_COMBINED", label: "หวยลาวและหวยลาวชุด", flag: "LAO" },
+  { category: "LAO_COMBINED", label: "หวยลาว", flag: "LAO" },
 ];
 
 const statusBadge = (status?: string) => status === "OPEN" ? "เปิดรับ" : status === "LOCKED" || status === "RESULT_PENDING" ? "รอผล" : undefined;

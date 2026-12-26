@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
-  addEntries, duplicateEntryIndexes,
+  addEntries,
+  duplicateEntryIndexes,
   betStatusOf,
   buildEntries,
   compactRate,
@@ -10,6 +11,12 @@ import {
   permutations,
   readBetTab,
   type BetPrizeType,
+  drawDisplayName,
+  drawNameWithoutLottery,
+  entryLotteryLabel,
+  groupLotteryParts,
+  lotteryGroupCount,
+  lotteryLabel,
 } from "./betting";
 
 const top3: BetPrizeType = { id: "p1", code: 1, name: "3 ตัวบน", digits: 3, matchRule: "EXACT", payoutRate: "900" };
@@ -177,5 +184,37 @@ describe("การแสดงผล", () => {
   test("อัตราจ่ายแบบกระชับ", () => {
     expect(compactRate("900.0000")).toBe("900");
     expect(compactRate("3.2000")).toBe("3.2");
+  });
+});
+
+describe("หวยลาวกับหวยลาวชุดแสดงเป็นหวยเดียวกัน", () => {
+  const part = (lotteryType: string, name: string, day: string | null) => ({ draw: { lotteryType, name, drawDate: day ? new Date(`${day}T00:00:00Z`) : null } });
+
+  test("หน้าแสดงข้อมูลใช้ชื่อหวยลาว หน้ากรอกยังแยกหวยลาวชุด", () => {
+    expect(lotteryLabel("LAO_SET")).toBe("หวยลาว");
+    expect(entryLotteryLabel("LAO_SET")).toBe("หวยลาวชุด");
+    expect(entryLotteryLabel("LAO")).toBe("หวยลาว");
+    expect(entryLotteryLabel("THAI_GOVERNMENT")).toBe("หวยรัฐบาล");
+  });
+
+  test("ชื่องวดที่เก็บเป็นหวยลาวชุดแสดงเป็นหวยลาว", () => {
+    expect(drawDisplayName("หวยลาวชุด 28 ธันวาคม 2569")).toBe("หวยลาว 28 ธันวาคม 2569");
+    expect(drawDisplayName("งวดวันที่ 1 มกราคม 2570")).toBe("งวดวันที่ 1 มกราคม 2570");
+    expect(drawNameWithoutLottery({ name: "หวยลาวชุด 28 ธันวาคม 2569", lotteryType: "LAO_SET" })).toBe("28 ธันวาคม 2569");
+  });
+
+  test("ส่วนของบิลวันเดียวกันเป็นกลุ่มเดียว คนละวันแยกเป็นคนละงวด", () => {
+    const groups = groupLotteryParts([
+      part("THAI_GOVERNMENT", "งวดวันที่ 1 มกราคม 2570", "2027-01-01"),
+      part("LAO", "หวยลาว 28 ธันวาคม 2569", "2026-12-28"),
+      part("LAO_SET", "หวยลาวชุด 28 ธันวาคม 2569", "2026-12-28"),
+    ]);
+    expect(groups.map((group) => [group.label, group.parts.length])).toEqual([["หวยรัฐบาล", 1], ["หวยลาว", 2]]);
+    expect(lotteryGroupCount(groups)).toBe("2 ประเภทหวย");
+
+    const twoDays = groupLotteryParts([part("LAO", "หวยลาว 28", "2026-12-28"), part("LAO_SET", "หวยลาวชุด 29", "2026-12-29")]);
+    expect(lotteryGroupCount(twoDays)).toBe("2 งวด");
+    // งวดเก่าที่ไม่มีวันที่จับคู่ด้วยชื่อที่ผู้ใช้เห็น
+    expect(groupLotteryParts([part("LAO", "หวยลาว ก", null), part("LAO_SET", "หวยลาวชุด ก", null)])).toHaveLength(1);
   });
 });

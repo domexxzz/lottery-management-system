@@ -1,20 +1,15 @@
 import { NextResponse } from "next/server";
 import { getActor } from "@/lib/auth/context";
 import { listDraws } from "@/lib/draws/service";
+import { mergeLaoDraws } from "@/lib/draws/family";
 import { DRAW_DISPLAY_STATUS_LABEL, getDrawDisplayStatus } from "@/lib/draws/display-status";
 import { createReportDownload, type ReportExportInput } from "@/lib/export/report";
 import { apiError } from "@/lib/http";
 import { dashboardDrawLabel, resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
 import { drawDay, inRange, parseDay, thaiDayLabel } from "@/lib/draws/range";
-import { reportCategoryLabel } from "@/lib/reports/draw-groups";
+import { reportCategoryLabel, reportCategoryOf } from "@/lib/reports/draw-groups";
 
 export const dynamic = "force-dynamic";
-
-const LOTTERY_LABEL: Record<string, string> = {
-  THAI_GOVERNMENT: "หวยรัฐบาล",
-  LAO: "หวยลาว",
-  LAO_SET: "หวยลาวชุด",
-};
 
 export async function GET(request: Request) {
   const actor = await getActor();
@@ -29,10 +24,11 @@ export async function GET(request: Request) {
     const drawScope = resolveDashboardDrawScope(allDraws, params.get("lottery"), params.get("drawId"));
     const dateFrom = parseDay(params.get("dateFrom"));
     const dateTo = parseDay(params.get("dateTo"));
-    const draws = allDraws.filter((draw) => (
-      (!query || draw.name.toLocaleLowerCase("th-TH").includes(query))
-      && (drawScope.drawIds === undefined || drawScope.drawIds.includes(draw.id))
+    const draws = mergeLaoDraws(allDraws.filter((draw) => (
+      (drawScope.drawIds === undefined || drawScope.drawIds.includes(draw.id))
       && inRange(drawDay(draw), dateFrom, dateTo)
+    ))).filter((draw) => (
+      (!query || draw.name.toLocaleLowerCase("th-TH").includes(query))
       && (!status || getDrawDisplayStatus(draw) === status)
     ));
     const countStatus = (value: "OPEN" | "CLOSED" | "CHECKED") => draws.filter((draw) => getDrawDisplayStatus(draw) === value).length;
@@ -64,13 +60,13 @@ export async function GET(request: Request) {
       ],
       rows: draws.map((draw) => [
         draw.drawDate ?? draw.cutoffAt,
-        LOTTERY_LABEL[draw.lotteryType] ?? draw.lotteryType,
+        reportCategoryLabel(reportCategoryOf(draw.lotteryType)),
         draw.name,
         DRAW_DISPLAY_STATUS_LABEL[getDrawDisplayStatus(draw)],
         draw.opensAt,
         draw.cutoffAt,
         draw.lockedAt,
-        draw._count.bills,
+        draw.billCount,
         draw._count.results,
         draw.createdAt,
       ]),

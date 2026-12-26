@@ -2,8 +2,11 @@ import { Prisma, type LotteryType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { agentPromotionOf, commissionDecision } from "@/lib/agents/commission";
+import { thresholdGrossOf } from "@/lib/agents/commission-basis";
 import { drawDay } from "@/lib/draws/range";
 import { commissionOf, moneyDecimal, moneyDecimalOrNull, rateDecimal } from "@/lib/money";
+import { groupLotteryParts } from "@/lib/bills/betting";
+import { byLotteryType } from "@/lib/bills/slips";
 import type { WinningBillsQuery } from "./winning-bills-query";
 
 export const WINNER_REPORT_PAGE_SIZE = 50;
@@ -14,6 +17,8 @@ function lotteryTypes(query: WinningBillsQuery): LotteryType[] | undefined {
   return undefined;
 }
 
+/** ปัดเป็นสตางค์ กันทศนิยมลอยจากการบวก */
+const round2 = (value: number) => Math.round(value * 100) / 100;
 const number = (value: Prisma.Decimal | number | null | undefined) => Number(value ?? 0);
 
 /** รายงานบิลที่ถูกรางวัลสำหรับ Owner/Admin ใช้ตัวกรองเดียวกับการ์ดหน้าภาพรวม */
@@ -30,25 +35,32 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
     ...(query.dateFrom || query.dateTo ? { createdAt: { ...(query.dateFrom ? { gte: query.dateFrom } : {}), ...(query.dateTo ? { lte: query.dateTo } : {}) } } : {}),
   };
 
-  const [groups, totalBills] = await Promise.all([
+  // หนึ่งใบต่อหนึ่งบิล บิลที่ถูกหลายประเภทหวยอยู่ในการ์ดเดียว เรียงและแบ่งหน้าจากบิลทั้งใบ
+  const [groups, matched] = await Promise.all([
     prisma.bill.groupBy({
       by: ["agentId", "drawId"],
       where,
-      _count: { _all: true },
       _sum: { totalStake: true, totalPayout: true },
     }),
-    prisma.bill.count({ where }),
+    prisma.bill.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, slipId: true, agentId: true } }),
   ]);
 
+  const slipAgent = new Map<string, string>();
+  const partsBySlip = new Map<string, string[]>();
+  for (const row of matched) {
+    const slip = row.slipId ?? row.id;
+    slipAgent.set(slip, row.agentId);
+    partsBySlip.set(slip, [...(partsBySlip.get(slip) ?? []), row.id]);
+  }
+  const totalBills = partsBySlip.size;
   const pageCount = Math.max(1, Math.ceil(totalBills / WINNER_REPORT_PAGE_SIZE));
   const page = Math.min(query.page, pageCount);
+  const pageSlips = [...partsBySlip].slice((page - 1) * WINNER_REPORT_PAGE_SIZE, page * WINNER_REPORT_PAGE_SIZE);
   const bills = totalBills === 0 ? [] : await prisma.bill.findMany({
-    where,
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    skip: (page - 1) * WINNER_REPORT_PAGE_SIZE,
-    take: WINNER_REPORT_PAGE_SIZE,
+    where: { ...orgScope(actor), id: { in: pageSlips.flatMap(([, ids]) => ids) } },
     select: {
       id: true,
+      slipId: true,
       drawSequence: true,
       title: true,
       totalStake: true,
@@ -96,7 +108,7 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
     }),
     prisma.draw.findMany({
       where: { ...orgScope(actor), id: { in: drawIds } },
-      select: { id: true, lotteryType: true, drawDate: true, cutoffAt: true },
+      select: { id: true, lotteryType: true, drawDate: true, cutoffAt: true, laoFamilyId: true },
     }),
     prisma.settlement.findMany({
       where: { ...orgScope(actor), agentId: { in: agentIds }, drawId: { in: drawIds } },
@@ -117,7 +129,24 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
   const drawById = new Map(draws.map((draw) => [draw.id, draw]));
   const rateByKey = new Map(settlements.map((row) => [`${row.agentId}:${row.drawId}`, row.commissionRateSnapshot]));
-  const drawGrossByKey = new Map(drawTotals.map((row) => [`${row.agentId}:${row.drawId}`, moneyDecimal(row._sum.totalStake)]));
+  /*
+   * หวยลาวเทียบเกณฑ์จากยอดรวมสองฝั่ง แต่ฝั่งที่ไม่มีบิลถูกรางวัลไม่อยู่ใน drawIds ต้องดึงยอดมาเพิ่ม
+   * ถามเฉพาะเมื่อมีคู่ที่ยังไม่มี Settlement เพราะคู่ที่คำนวณแล้วใช้อัตราที่บันทึกไว้
+   */
+  const estimatedFamilies = [...new Set(groups.flatMap((row) => {
+    const family = drawById.get(row.drawId)?.laoFamilyId;
+    return family && !rateByKey.has(`${row.agentId}:${row.drawId}`) ? [family] : [];
+  }))];
+  const siblings = estimatedFamilies.length === 0 ? [] : await prisma.draw.findMany({
+    where: { ...orgScope(actor), laoFamilyId: { in: estimatedFamilies }, id: { notIn: drawIds } },
+    select: { id: true, laoFamilyId: true },
+  });
+  const siblingTotals = siblings.length === 0 ? [] : await prisma.bill.groupBy({
+    by: ["agentId", "drawId"],
+    where: { ...orgScope(actor), agentId: { in: agentIds }, drawId: { in: siblings.map((draw) => draw.id) }, status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } },
+    _sum: { totalStake: true },
+  });
+  const thresholdGross = thresholdGrossOf([...draws, ...siblings], [...drawTotals, ...siblingTotals].map((row) => ({ agentId: row.agentId, drawId: row.drawId, gross: moneyDecimal(row._sum.totalStake) })));
   const rateFor = (agentId: string, drawId: string) => {
     const settled = rateByKey.get(`${agentId}:${drawId}`);
     if (settled) return settled;
@@ -128,7 +157,7 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
       agent: agentPromotionOf(agent),
       lotteryType: draw.lotteryType,
       drawDay: drawDay(draw),
-      gross: moneyDecimal(drawGrossByKey.get(`${agentId}:${drawId}`) ?? new Prisma.Decimal(0)),
+      gross: thresholdGross(agentId, drawId),
     }).rate;
   };
 
@@ -140,15 +169,18 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
     const payout = number(moneyDecimal(row._sum.totalPayout));
     const commission = number(commissionOf({ gross: new Prisma.Decimal(gross), payout: new Prisma.Decimal(payout), commissionRatePercent: rateDecimal(rateFor(row.agentId, row.drawId)) }));
     const current = summaryByAgent.get(row.agentId) ?? { agentId: row.agentId, code: agent.code, name: agent.name, billCount: 0, gross: 0, payout: 0, commission: 0 };
-    current.billCount += row._count._all;
     current.gross += gross;
     current.payout += payout;
     current.commission += commission;
     summaryByAgent.set(row.agentId, current);
   }
+  for (const agentId of slipAgent.values()) {
+    const summary = summaryByAgent.get(agentId);
+    if (summary) summary.billCount += 1;
+  }
   const agentSummaries = [...summaryByAgent.values()].sort((a, b) => b.payout - a.payout || a.code.localeCompare(b.code));
 
-  const detail = bills.map((bill) => {
+  const partDetail = bills.map((bill) => {
     const rate = rateFor(bill.agentId, bill.drawId);
     const commission = number(commissionOf({ gross: moneyDecimal(bill.totalStake), payout: moneyDecimal(bill.totalPayout), commissionRatePercent: rateDecimal(rate) }));
     return {
@@ -163,6 +195,22 @@ export async function loadWinningBillsReport(actor: Actor, query: WinningBillsQu
         ? item.winningPrizes.map((prize) => ({ itemId: item.id, number: item.number, label: prize.prizeLabelSnapshot, payout: number(moneyDecimal(prize.payout)), stake: number(moneyDecimal(item.stake)), packagePrice: item.packagePrice ? number(moneyDecimalOrNull(item.packagePrice)) : null, quantity: item.quantity }))
         : [{ itemId: item.id, number: item.number, label: item.prizeType.name, payout: number(moneyDecimal(item.payout)), stake: number(moneyDecimal(item.stake)), packagePrice: item.packagePrice ? number(moneyDecimalOrNull(item.packagePrice)) : null, quantity: item.quantity }]),
     };
+  });
+  const partById = new Map(partDetail.map((part) => [part.id, part]));
+  const detail = pageSlips.flatMap(([slip, ids]) => {
+    const parts = ids.flatMap((id) => partById.get(id) ?? []).sort(byLotteryType);
+    const primary = parts[0];
+    if (!primary) return [];
+    return [{
+      ...primary,
+      id: slip,
+      totalStake: round2(parts.reduce((sum, part) => sum + part.totalStake, 0)),
+      totalPayout: round2(parts.reduce((sum, part) => sum + part.totalPayout, 0)),
+      commission: round2(parts.reduce((sum, part) => sum + part.commission, 0)),
+      commissionRates: [...new Set(parts.map((part) => part.commissionRate))],
+      lotteries: groupLotteryParts(parts),
+      prizes: parts.flatMap((part) => part.prizes),
+    }];
   });
   const detailsByAgent = new Map<string, typeof detail>();
   for (const bill of detail) {

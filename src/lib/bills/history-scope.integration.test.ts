@@ -62,28 +62,33 @@ describe("หน้าประวัติแยกตามประเภท�
     const { parseHistoryFilter } = await import("./history-filter");
     await prisma.draw.deleteMany({ where: { organizationId: f.org.id, bills: { none: {} } } });
     const now = at("2026-11-18T05:00:00Z");
-    const make = (name: string, lotteryType: "THAI_GOVERNMENT" | "LAO" | "LAO_SET", cutoffAt: string, drawDate: string) =>
-      prisma.draw.create({ data: { organizationId: f.org.id, name, lotteryType, status: "OPEN", opensAt: at("2026-11-18T03:00:00Z"), cutoffAt: at(cutoffAt), drawDate: at(drawDate) } });
+    const make = (name: string, lotteryType: "THAI_GOVERNMENT" | "LAO" | "LAO_SET", cutoffAt: string, drawDate: string, laoFamilyId?: string) =>
+      prisma.draw.create({ data: { organizationId: f.org.id, name, lotteryType, status: "OPEN", opensAt: at("2026-11-18T03:00:00Z"), cutoffAt: at(cutoffAt), drawDate: at(drawDate), laoFamilyId } });
     await make("ไทย 1 ธ.ค.", "THAI_GOVERNMENT", "2026-12-01T07:00:00Z", "2026-12-01T00:00:00Z");
-    const lao = await make("หวยลาว 18", "LAO", "2026-11-18T13:00:00Z", "2026-11-18T00:00:00Z");
-    const laoSet = await make("หวยลาวชุด 18", "LAO_SET", "2026-11-18T13:00:00Z", "2026-11-18T00:00:00Z");
+    const lao = await make("หวยลาว 18", "LAO", "2026-11-18T13:00:00Z", "2026-11-18T00:00:00Z", "family-18");
+    const laoSet = await make("หวยลาวชุด 18", "LAO_SET", "2026-11-18T13:00:00Z", "2026-11-18T00:00:00Z", "family-18");
 
     const all = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({}), now);
     expect(all.focusDraw).toBeNull();
     expect(all.drawId).toBe("");
     expect(all.noCurrentDraw).toBe(false);
-    expect(all.drawOptions.map((option) => option.label).sort()).toEqual(["หวยรัฐบาล · งวด 01/12/2026", "หวยลาว · งวด 18/11/2026", "หวยลาวชุด · งวด 18/11/2026"].sort());
+    expect(all.drawOptions.map((option) => option.label).sort()).toEqual(["หวยรัฐบาล · งวด 01/12/2026", "หวยลาว · งวด 18/11/2026"].sort());
 
     const onlyLao = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({ lottery: "LAO" }), now);
     expect(onlyLao.focusDraw?.id).toBe(lao.id);
     expect(onlyLao.drawOptions.map((option) => option.label)).toEqual(["งวด 18/11/2026"]);
 
     const combined = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({ lottery: "LAO_COMBINED", scope: "all" }), now);
-    expect(combined.drawOptions.map((option) => option.value).sort()).toEqual([lao.id, laoSet.id].sort());
+    expect(combined.drawOptions.map((option) => option.value)).toEqual([lao.id]);
 
     const paired = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({ draws: `${lao.id},${laoSet.id}`, scope: "all" }), now);
-    expect(paired.drawWhere).toEqual({ id: { in: expect.arrayContaining([lao.id, laoSet.id]) } });
-    expect(paired.focusDraw).toBeNull();
+    expect([...paired.drawIds!].sort()).toEqual([lao.id, laoSet.id].sort());
+    expect(paired.focusDraw?.id).toBe(lao.id);
+
+    // ลิงก์ที่ชี้ฝั่งแบบชุดฝั่งเดียวเปิดงวดหวยลาวทั้งงวด
+    const fromSet = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({ draw: laoSet.id }), now);
+    expect(fromSet.drawId).toBe(lao.id);
+    expect([...fromSet.drawIds!].sort()).toEqual([lao.id, laoSet.id].sort());
 
     const none = await resolveHistoryScope(f.actors.OWNER, parseHistoryFilter({ lottery: "LAO_SET", scope: "past" }), now);
     expect(none.drawOptions).toEqual([]);

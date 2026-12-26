@@ -27,6 +27,16 @@ describe("หมวดงวดของรายงาน", () => {
     });
   });
 
+  test("งวดที่รวมแล้วใช้ชื่อหวยลาว และยังไม่เสร็จจนกว่าทั้งสองฝั่งจะเสร็จ", () => {
+    const [row] = groupReportDraws([
+      { ...draw("a", "LAO_SET", "family-1"), name: "หวยลาวชุด 20 พฤศจิกายน 2569", status: "RESULT_PENDING" as const },
+      { ...draw("b", "LAO", "family-1"), name: "หวยลาว 20 พฤศจิกายน 2569", status: "SETTLED" as const },
+    ]);
+    expect(row).toMatchObject({ id: "b", name: "หวยลาว 20 พฤศจิกายน 2569", status: "RESULT_PENDING", allSettled: false });
+    const [alone] = groupReportDraws([{ ...draw("c", "LAO_SET", null), name: "หวยลาวชุด 21 พฤศจิกายน 2569" }]);
+    expect(alone).toMatchObject({ id: "c", name: "หวยลาว 21 พฤศจิกายน 2569", category: "LAO_COMBINED" });
+  });
+
   test("ลิงก์เดิมที่เลือกลาวหรือลาวชุดเพียงอย่างเดียวถูกขยายเป็นคู่", () => {
     expect(normalizeReportLotteries(["LAO"])).toEqual(["LAO", "LAO_SET"]);
     expect(normalizeReportLotteries(["LAO_SET"])).toEqual(["LAO", "LAO_SET"]);

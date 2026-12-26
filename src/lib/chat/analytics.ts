@@ -3,6 +3,10 @@ import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
+import { inListSql } from "@/lib/batch";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { drawFamilySql, slipKeySql } from "@/lib/bills/slip-sql";
+import { recentVisibleDraws } from "@/lib/draws/family";
 import { sanitizeLabel } from "./sanitize";
 
 /**
@@ -134,14 +138,9 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
    * ต้องมีเงื่อนไข "มีบิล" ด้วย เพราะรอบที่เพิ่งเปิดยังไม่มีใครซื้อ
    * ถ้าเลือกรอบนั้นมาจะได้ผลว่างทั้งที่รอบก่อนหน้ายังมีภาระค้างอยู่จริง
    */
-  const draw = await prisma.draw.findFirst({
-    where: {
-      organizationId: actor.organizationId,
-      status: { notIn: ["CLOSED"] },
-      bills: { some: { status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } } },
-    },
-    orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-    select: { id: true, name: true, status: true },
+  const [draw] = await recentVisibleDraws(actor.organizationId, 1, {
+    status: { notIn: ["CLOSED"] },
+    bills: { some: { status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] } } },
   });
 
   if (!draw) {
@@ -168,7 +167,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     FROM ${table("bill_items")} bi
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     WHERE bi."organizationId" = ${actor.organizationId}
-      AND b."drawId" = ${draw.id}
+      AND ${inListSql(Prisma.sql`b."drawId"`, draw.memberIds)}
       AND b."status" IN (${COUNTED})
   `, { stake: "bigint", max_payout: "bigint" });
 
@@ -192,7 +191,7 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
     JOIN ${table("bills")} b ON b."id" = bi."billId"
     JOIN ${table("prize_types")} pt ON pt."id" = bi."prizeTypeId"
     WHERE bi."organizationId" = ${actor.organizationId}
-      AND b."drawId" = ${draw.id}
+      AND ${inListSql(Prisma.sql`b."drawId"`, draw.memberIds)}
       AND b."status" IN (${COUNTED})
     GROUP BY bi."number", pt."name"
     ORDER BY payout_if_wins DESC, item_count DESC, bi."number" ASC
@@ -232,13 +231,8 @@ async function buildRiskExposure(actor: Actor): Promise<RiskExposure> {
  * ระบบไม่มีตารางลูกค้าแยก จึงนับจากรหัสนี้เป็นหลัก และถือว่ารหัสเดียวกันคือคนเดียวกัน
  */
 async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
-  const recentDraws = await prisma.draw.findMany({
-    where: { organizationId: actor.organizationId },
-    orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-    take: CHURN_DRAW_WINDOW,
-    select: { id: true },
-  });
-  const recentDrawIds = recentDraws.map((draw) => draw.id);
+  const recentDraws = await recentVisibleDraws(actor.organizationId, CHURN_DRAW_WINDOW);
+  const recentDrawIds = recentDraws.flatMap((draw) => draw.memberIds);
 
   const summary = await rawRows<{
       total_customers: unknown;
@@ -254,7 +248,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
            CAST(ROUND(COALESCE(AVG(per_customer.spend), 0)) AS BIGINT) AS avg_spend
     FROM (
       SELECT b."title" AS title,
-             COUNT(*) AS bills,
+             COUNT(DISTINCT ${slipKeySql}) AS bills,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend
       FROM ${table("bills")} b
       WHERE b."organizationId" = ${actor.organizationId}
@@ -291,12 +285,12 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
       last_seen_draw: string | null;
     }>(Prisma.sql`
     SELECT b."title" AS customer_reference,
-           COUNT(DISTINCT b."id") AS bills,
-           COUNT(DISTINCT b."drawId") AS draws_played,
+           COUNT(DISTINCT ${slipKeySql}) AS bills,
+           COUNT(DISTINCT ${drawFamilySql}) AS draws_played,
            CAST(SUM(b."totalStake") AS BIGINT) AS total_spend,
            -- AVG ของสตางค์ได้ทศนิยม ปัดเป็นจำนวนเต็มใน SQL เพื่อให้ Postgres
              -- กับ SQLite ได้ค่าเท่ากัน และฝั่ง TS รับเป็นสตางค์เหมือนคอลัมน์อื่น
-           CAST(ROUND(AVG(b."totalStake")) AS BIGINT) AS average_bill,
+           CAST(ROUND(1.0 * SUM(b."totalStake") / COUNT(DISTINCT ${slipKeySql})) AS BIGINT) AS average_bill,
            CAST(SUM(b."totalPayout") AS BIGINT) AS total_won,
            (
              SELECT d2."name"
@@ -309,6 +303,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
              LIMIT 1
            ) AS last_seen_draw
     FROM ${table("bills")} b
+    JOIN ${table("draws")} d ON d."id" = b."drawId"
     WHERE b."organizationId" = ${actor.organizationId}
       AND b."status" IN (${COUNTED})
     GROUP BY b."organizationId", b."title"
@@ -322,7 +317,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
     averageBillsPerCustomer: Number(summary[0]?.avg_bills ?? 0).toFixed(2),
     averageSpendPerCustomer: money(summary[0]?.avg_spend),
     churnedCustomers: count(churned[0]?.churned),
-    churnWindowDraws: recentDrawIds.length,
+    churnWindowDraws: recentDraws.length,
     detailsTruncated: top.length > TOP_LIMIT,
     topCustomers: top.slice(0, TOP_LIMIT).map((row, index) => ({
       rank: index + 1,
@@ -332,7 +327,7 @@ async function buildCustomerBehavior(actor: Actor): Promise<CustomerBehavior> {
       totalSpend: money(row.total_spend),
       averageBill: money(row.average_bill),
       totalWon: money(row.total_won),
-      lastSeenDraw: row.last_seen_draw ? sanitizeLabel(row.last_seen_draw) : null,
+      lastSeenDraw: row.last_seen_draw ? sanitizeLabel(drawDisplayName(row.last_seen_draw)) : null,
     })),
   };
 }
@@ -341,20 +336,20 @@ const TREND_LIMIT = 12;
 
 /** แนวโน้มยอดขายรายรอบ พร้อมเปอร์เซ็นต์เปลี่ยนแปลงที่คำนวณในฐานข้อมูล */
 async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
-  const rows = await rawRows<{ draw_name: string; cutoff_at: Date; bills: unknown; sales: unknown }>(Prisma.sql`
-    SELECT d."name" AS draw_name,
-           d."cutoffAt" AS cutoff_at,
-           COUNT(b."id") AS bills,
+  const rows = await rawRows<{ draw_name: string; cutoff_at: Date; bills: unknown; sales: bigint | null }>(Prisma.sql`
+    SELECT MIN(d."name") AS draw_name,
+           MAX(d."cutoffAt") AS cutoff_at,
+           COUNT(DISTINCT ${slipKeySql}) AS bills,
            COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
     FROM ${table("draws")} d
     LEFT JOIN ${table("bills")} b
       ON b."drawId" = d."id"
      AND b."status" IN (${COUNTED})
     WHERE d."organizationId" = ${actor.organizationId}
-    GROUP BY d."id", d."name", d."cutoffAt"
-    ORDER BY d."cutoffAt" DESC
+    GROUP BY ${drawFamilySql}
+    ORDER BY MAX(d."cutoffAt") DESC
     LIMIT ${TREND_LIMIT + 1}
-  `, { cutoff_at: "date" });
+  `, { cutoff_at: "date", sales: "bigint" });
 
   const truncated = rows.length > TREND_LIMIT;
   // เรียงจากเก่าไปใหม่เพื่อให้เทียบกับรอบก่อนหน้าได้
@@ -368,10 +363,10 @@ async function buildSalesTrend(actor: Actor): Promise<SalesTrend> {
         ? null
         : (((current - previous) / previous) * 100).toFixed(2);
     return {
-      drawName: sanitizeLabel(row.draw_name),
+      drawName: sanitizeLabel(drawDisplayName(row.draw_name)),
       cutoffAt: row.cutoff_at.toISOString(),
       bills: count(row.bills),
-      sales: current.toFixed(2),
+      sales: money(row.sales),
       changeFromPreviousPercent: changePercent,
     };
   });

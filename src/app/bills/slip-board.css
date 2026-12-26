@@ -305,12 +305,13 @@
 .slip-table-group th { padding: .65rem .8rem; border-top: 2px solid #c9ddf3; background: #eef6ff; text-align: left; }
 .slip-table-group th, .slip-item-group { --lottery-group: #0b6cf0; }
 .slip-table-group.is-lao th, .slip-item-group.is-lao { --lottery-group: #c2185b; }
-.slip-table-group.is-lao_set th, .slip-item-group.is-lao_set { --lottery-group: #7b3fc4; }
 .slip-table-group th { box-shadow: inset 4px 0 0 var(--lottery-group); }
 .slip-table-group th > span:last-child { margin-left: .65rem; color: #385574; font-size: .8rem; font-weight: 800; }
-.slip-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin: 0; padding: 1rem 1.15rem; list-style: none; }
+.slip-table-subgroup th { padding: .45rem .8rem; border-top: 1px solid #f0d3e0; color: #8a1546; background: #fdf4f8; font-size: .8rem; font-weight: 800; text-align: left; }
+.slip-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: .8rem; margin: 0; padding: 1rem 1.15rem; list-style: none; }
 .slip-item-group { display: flex; grid-column: 1 / -1; min-height: 48px; align-items: center; justify-content: space-between; gap: .75rem; padding: .65rem .8rem; border: 1px solid #c9ddf3; border-left: 4px solid var(--lottery-group); border-radius: 12px; background: #eef6ff; }
 .slip-item-group > span:last-child { color: #294968; font-size: .86rem; font-weight: 800; text-align: right; }
+.slip-item-subgroup { grid-column: 1 / -1; padding: .4rem .8rem; border-radius: 9px; color: #8a1546; background: #fdf4f8; font-size: .82rem; font-weight: 800; }
 .slip-item { --item-accent: #a9bdd3; overflow: hidden; border: 1px solid var(--sb-border); border-radius: 13px; background: #fff; box-shadow: 0 6px 16px rgb(26 77 132 / 7%); }
 .slip-item.is-won { --item-accent: var(--sb-green); }
 .slip-item.is-lost { --item-accent: var(--sb-red); }
@@ -337,7 +338,6 @@
 .slip-item-number span { color: #536c86; font-size: .78rem; font-weight: 700; }
 .slip-lottery-badge { --lottery: #0b6cf0; --lottery-soft: #e7f1ff; display: inline-flex; min-height: 27px; align-items: center; gap: .38rem; padding: .22rem .55rem; border: 1px solid color-mix(in srgb, var(--lottery) 24%, white); border-radius: 999px; color: var(--lottery); background: var(--lottery-soft); font-size: .75rem; font-weight: 800; white-space: nowrap; }
 .slip-lottery-badge.is-lao { --lottery: #c2185b; --lottery-soft: #fdeaf2; }
-.slip-lottery-badge.is-lao_set { --lottery: #7b3fc4; --lottery-soft: #f1eafd; }
 .slip-lottery-badge svg { width: 21px; height: 14px; flex: none; border-radius: 2px; box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
 .slip-lottery-badge b { font-size: inherit; }
 .slip-item dl { display: grid; align-content: center; margin: 0; padding-left: .45rem; }
@@ -632,7 +632,6 @@
 .bill-slip-parts > div { display: flex; flex-wrap: wrap; gap: .5rem; }
 .bill-slip-parts a { --lt: #0b6cf0; display: flex; min-height: 52px; flex: 1 1 220px; align-items: center; gap: .6rem; padding: .5rem .8rem; border: 1.5px solid #d4e3f3; border-left: 5px solid var(--lt); border-radius: 12px; color: #0d2847; background: #fff; text-decoration: none; }
 .bill-slip-parts a.is-lao { --lt: #c2185b; }
-.bill-slip-parts a.is-lao_set { --lt: #7b3fc4; }
 .bill-slip-parts a.is-all { --lt: #0f7f91; }
 .bill-slip-parts a[aria-current="page"] { border-color: var(--lt); box-shadow: 0 6px 16px rgb(20 70 130 / 12%); }
 .bill-slip-parts a.is-cancelled { opacity: .6; }
@@ -652,7 +651,6 @@
 .slip-all-draws { display: flex; flex-wrap: wrap; gap: .45rem; padding: .75rem 1rem; border-top: 1px solid #e1ebf5; background: #f7fbff; }
 .slip-all-draws > span { --lt: #0b6cf0; display: grid; grid-template-columns: auto auto; align-items: center; gap: .05rem .45rem; padding: .45rem .65rem; border-left: 4px solid var(--lt); border-radius: 9px; background: #fff; }
 .slip-all-draws > span.is-lao { --lt: #c2185b; }
-.slip-all-draws > span.is-lao_set { --lt: #7b3fc4; }
 .slip-all-draws svg { grid-row: 1 / 3; width: 25px; height: 17px; border-radius: 3px; }
 .slip-all-draws b { color: #0d2847; font-size: .82rem; }
 .slip-all-draws small { color: #5d7391; font-size: .72rem; }

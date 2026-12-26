@@ -2,7 +2,9 @@ import { moneyDecimal } from "@/lib/money";
 import type { Actor } from "@/lib/auth/context";
 import { writeAudit } from "@/lib/audit";
 import { buildOwnerAnalytics } from "@/lib/chat/analytics";
+import { countSlips } from "@/lib/bills/slip-sql";
 import { prisma } from "@/lib/db";
+import { recentVisibleDraws } from "@/lib/draws/family";
 import { logger } from "@/lib/logger";
 import { drawSummary } from "@/lib/reports/service";
 import { sendToChannel } from "./channels";
@@ -185,11 +187,7 @@ export async function runDailySummary(now: Date = new Date()): Promise<DailySumm
   const actor = await ownerActorOf(organization.id);
   if (!actor) return { sent: false, date, skippedReason: "NO_OWNER" };
 
-  const latestDraw = await prisma.draw.findFirst({
-    where: { organizationId: organization.id },
-    orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-    select: { id: true },
-  });
+  const [latestDraw] = await recentVisibleDraws(organization.id, 1);
 
   const [draw, analytics, evidenceReviews, cancellationRequests, activePrizeTypes] =
     await Promise.all([
@@ -198,25 +196,26 @@ export async function runDailySummary(now: Date = new Date()): Promise<DailySumm
       prisma.billAttachment.count({
         where: { organizationId: organization.id, status: "PENDING", replacedBy: null },
       }),
-      prisma.bill.count({
+      prisma.bill.findMany({
         where: {
           organizationId: organization.id,
           cancelRequestedAt: { not: null },
           cancelledAt: null,
         },
-      }),
+        select: { id: true, slipId: true },
+      }).then(countSlips),
       prisma.prizeType.count({ where: { organizationId: organization.id, isActive: true } }),
     ]);
 
   const [settlementReviews, resultCorrections, approvedResults] = latestDraw
     ? await Promise.all([
         prisma.settlement.count({
-          where: { organizationId: organization.id, drawId: latestDraw.id, status: "DRAFT" },
+          where: { organizationId: organization.id, drawId: { in: latestDraw.memberIds }, status: "DRAFT" },
         }),
         prisma.result.count({
           where: {
             organizationId: organization.id,
-            drawId: latestDraw.id,
+            drawId: { in: latestDraw.memberIds },
             status: "DRAFT",
             version: { gt: 1 },
           },
@@ -225,7 +224,7 @@ export async function runDailySummary(now: Date = new Date()): Promise<DailySumm
           .findMany({
             where: {
               organizationId: organization.id,
-              drawId: latestDraw.id,
+              drawId: { in: latestDraw.memberIds },
               status: "APPROVED",
             },
             select: { prizeTypeId: true },

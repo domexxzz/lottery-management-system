@@ -2,6 +2,8 @@ import { moneyDecimal } from "@/lib/money";
 import { rawRows } from "@/lib/raw-rows";
 import { inListSql, bangkokHourSql } from "@/lib/batch";
 import { Prisma } from "@prisma/client";
+import { drawDisplayName, lotteryLabel } from "@/lib/bills/betting";
+import { drawFamilySql, slipKeySql } from "@/lib/bills/slip-sql";
 import type { BillStatus } from "@prisma/client";
 import { databaseSchema, prisma } from "@/lib/db";
 
@@ -63,10 +65,9 @@ type TitleGroupRow = {
 type PrizeRow = { id: string; name: string; lotteryType: string; count: number; stake: MoneyValue };
 type PrizeNumberRow = { prizeTypeId: string; prizeName: string; lotteryType: string; number: string; count: number; stake: MoneyValue };
 
-const LOTTERY_LABEL: Record<string, string> = { THAI_GOVERNMENT: "หวยรัฐบาล", LAO: "หวยลาว", LAO_SET: "หวยลาวชุด" };
 /** ชื่อประเภทรางวัลซ้ำกันข้ามประเภทหวย (เช่น 2 ตัวบน) ต้องบอกประเภทหวยกำกับเสมอ */
 export function prizeLabel(lotteryType: string, name: string): string {
-  return `${LOTTERY_LABEL[lotteryType] ?? lotteryType} · ${name}`;
+  return `${lotteryLabel(lotteryType)} · ${name}`;
 }
 
 /**
@@ -154,7 +155,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
   const where = billWhere(filter);
   const [summaryRows, customerRows, prizeRows, prizeNumberRows, timeRows, drawRows] = await Promise.all([
     rawRows<SummaryRow>(Prisma.sql`
-      SELECT CAST(COUNT(*) AS INTEGER) AS "billCount",
+      SELECT CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS "billCount",
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS "totalSales"
       FROM ${table("bills")} b
       WHERE ${where}
@@ -174,7 +175,7 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
         GROUP BY i."billId"
       )
       SELECT b."agentId", a.code AS "agentCode", TRIM(b.title) AS label,
-             CAST(COUNT(*) AS INTEGER) AS bills,
+             CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS spend,
              CAST(COALESCE(SUM(ic.items), 0) AS INTEGER) AS items
       FROM ${table("bills")} b
@@ -221,21 +222,21 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
                WHEN ${bangkokHourSql(Prisma.sql`b."createdAt"`)} < 17 THEN 'บ่าย'
                ELSE 'เย็น/ค่ำ'
              END AS label,
-             CAST(COUNT(*) AS INTEGER) AS bills,
+             CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
       FROM ${table("bills")} b
       WHERE ${where}
       GROUP BY label
     `, { sales: "bigint" }),
     rawRows<DrawRow>(Prisma.sql`
-      SELECT d.id, d.name, d."cutoffAt",
-             CAST(COUNT(*) AS INTEGER) AS bills,
+      SELECT MIN(d.id) AS id, MIN(d.name) AS name, MAX(d."cutoffAt") AS "cutoffAt",
+             CAST(COUNT(DISTINCT ${slipKeySql}) AS INTEGER) AS bills,
              COALESCE(CAST(SUM(b."totalStake") AS BIGINT), 0) AS sales
       FROM ${table("bills")} b
       JOIN ${table("draws")} d ON d.id = b."drawId"
       WHERE ${where}
-      GROUP BY d.id, d.name, d."cutoffAt"
-      ORDER BY d."cutoffAt" ASC
+      GROUP BY ${drawFamilySql}
+      ORDER BY MAX(d."cutoffAt") ASC
     `, { cutoffAt: "date", sales: "bigint" }),
   ]);
 
@@ -261,6 +262,6 @@ export async function getAnalyticsData(filter: AnalyticsFilter) {
     /** เลขยอดนิยม ≤ 5 อันดับต่อประเภทรางวัล เรียงจากยอดรับมากสุดของทั้งหมด แถวแรก ๆ จึงเป็นเลขที่รับยอดสูงสุด */
     prizeNumbers: prizeNumberRows.map((row) => ({ prizeTypeId: row.prizeTypeId, prizeLabel: prizeLabel(row.lotteryType, row.prizeName), number: row.number, count: row.count, stake: number(row.stake) })),
     times: timeRows.map((row) => ({ label: row.label, bills: row.bills, sales: number(row.sales) })),
-    draws: drawRows.map((row) => ({ id: row.id, name: row.name, cutoffAt: row.cutoffAt.toISOString(), bills: row.bills, sales: number(row.sales) })),
+    draws: drawRows.map((row) => ({ id: row.id, name: drawDisplayName(row.name), cutoffAt: row.cutoffAt.toISOString(), bills: row.bills, sales: number(row.sales) })),
   };
 }

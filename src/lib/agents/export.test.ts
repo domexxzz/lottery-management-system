@@ -18,7 +18,7 @@ describe("Excel ภาพรวม Agent", () => {
 
     const files = unzipSync(bytes);
     const detail = strFromU8(files["xl/worksheets/sheet2.xml"]!);
-    expect(detail).toContain("อัตราค่าคอมหวยลาวและหวยลาวชุด");
-    expect(detail).toContain("ค่าคอมหวยลาวและหวยลาวชุด");
+    expect(detail).toContain("อัตราค่าคอมหวยลาว");
+    expect(detail).toContain("ค่าคอมหวยลาว");
   });
 });

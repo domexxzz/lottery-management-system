@@ -12,8 +12,8 @@ import {
   deleteBillItemBeforeCutoff,
   placeSlip,
   replaceDraftItems,
-  softDeleteBillBeforeCutoff,
-  updateBillBeforeCutoff,
+  softDeleteBillPartsBeforeCutoff,
+  updateBillPartsBeforeCutoff,
   updateBillItemBeforeCutoff,
 } from "@/lib/bills/service";
 import { AppError, BillItemsRejectedError, type RejectedBillItem } from "@/lib/errors";
@@ -187,10 +187,10 @@ export async function deleteBillAction(
   formData: FormData,
 ): Promise<ActionState> {
   const actor = await requireActor();
-  const billId = String(formData.get("billId") ?? "");
 
   try {
-    await softDeleteBillBeforeCutoff(actor, billId);
+    // บิลหนึ่งใบอาจมีหลายส่วน ฟอร์มส่งมาทุกส่วนที่ผู้ใช้เห็นว่ากำลังลบ
+    await softDeleteBillPartsBeforeCutoff(actor, formData.getAll("billId").map(String).filter(Boolean));
   } catch (error) {
     if (error instanceof AppError) return { error: error.message };
     throw error;
@@ -215,7 +215,15 @@ export async function updateBillAction(
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "ข้อมูลไม่ถูกต้อง" };
 
   try {
-    await updateBillBeforeCutoff(actor, billId, parsed.data);
+    // แต่ละแถวบอกว่าอยู่ส่วนไหนของบิล ฟอร์มที่ไม่ส่งมาคือบิลส่วนเดียว
+    const itemBillIds = formData.getAll("itemBillId").map(String);
+    if (itemBillIds.length > 0 && itemBillIds.length !== parsed.data.items.length) return { error: "ข้อมูลไม่ถูกต้อง กรุณาโหลดหน้าใหม่" };
+    const parts = new Map<string, typeof parsed.data.items>();
+    parsed.data.items.forEach((item, index) => {
+      const partId = itemBillIds[index] || billId;
+      parts.set(partId, [...(parts.get(partId) ?? []), item]);
+    });
+    await updateBillPartsBeforeCutoff(actor, { title: parsed.data.title, parts: [...parts].map(([id, items]) => ({ billId: id, items })) });
   } catch (error) {
     if (error instanceof AppError) return { error: error.message };
     throw error;

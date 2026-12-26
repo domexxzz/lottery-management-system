@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState } from "react";
+import { lotteryLabel } from "@/lib/bills/betting";
 import { LotteryFlag } from "../ThaiFlag";
 import { DeleteBillItemButton, InlineEditBillItemForm } from "./BillActions";
 
@@ -33,6 +34,10 @@ export type SlipItemRow = {
 
 const PAGE = 50;
 const LOTTERY_ORDER: Record<string, number> = { THAI_GOVERNMENT: 0, LAO: 1, LAO_SET: 2 };
+
+/** หวยลาวชุดเป็นหวยลาวเดียวกัน แยกให้เห็นแค่ราคาชุด */
+const displayLottery = (lotteryType: string) => lotteryType === "LAO_SET" ? "LAO" : lotteryType;
+const subgroupKey = (row: SlipItemRow) => row.lotteryType === "LAO_SET" ? `${row.lotteryType}:${row.unitStake}` : row.lotteryType;
 
 function baht(value: number): string {
   return value.toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -75,33 +80,40 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
   const filteredGroupMetrics = useMemo(() => {
     const metrics = new Map<string, { itemCount: number; setCount: number; stake: number }>();
     for (const row of filtered) {
-      const key = row.lotteryType === "LAO_SET" ? `${row.lotteryType}:${row.unitStake}` : row.lotteryType;
-      const current = metrics.get(key) ?? { itemCount: 0, setCount: 0, stake: 0 };
-      current.itemCount += 1;
-      current.setCount += row.quantity;
-      current.stake += row.stake;
-      metrics.set(key, current);
+      for (const key of [displayLottery(row.lotteryType), `sub:${subgroupKey(row)}`]) {
+        const current = metrics.get(key) ?? { itemCount: 0, setCount: 0, stake: 0 };
+        current.itemCount += 1;
+        current.setCount += row.quantity;
+        current.stake += row.stake;
+        metrics.set(key, current);
+      }
     }
     return metrics;
   }, [filtered]);
+  // หนึ่งกลุ่มต่อหนึ่งหวย ข้างในแยกย่อยตามราคาชุดของหวยลาว
   const visibleGroups = useMemo(() => {
-    const groups = new Map<string, { key: string; lotteryType: string; label: string; packagePrice: number | null; rows: SlipItemRow[] }>();
+    const metricsOf = (key: string) => filteredGroupMetrics.get(key) ?? { itemCount: 0, setCount: 0, stake: 0 };
+    const groups = new Map<string, { key: string; label: string; subgroups: Map<string, { key: string; packagePrice: number | null; rows: SlipItemRow[] }> }>();
     for (const row of visible) {
-      const packagePrice = row.lotteryType === "LAO_SET" ? row.unitStake : null;
-      const key = packagePrice === null ? row.lotteryType : `${row.lotteryType}:${packagePrice}`;
-      const label = row.lotteryType === "THAI_GOVERNMENT" ? "หวยรัฐบาล" : row.lotteryType === "LAO" ? "หวยลาว" : "หวยลาวชุด";
-      const group = groups.get(key) ?? { key, lotteryType: row.lotteryType, label, packagePrice, rows: [] };
-      group.rows.push(row);
+      const key = displayLottery(row.lotteryType);
+      const group = groups.get(key) ?? { key, label: lotteryLabel(row.lotteryType), subgroups: new Map() };
+      const subKey = subgroupKey(row);
+      const subgroup = group.subgroups.get(subKey) ?? { key: subKey, packagePrice: row.lotteryType === "LAO_SET" ? row.unitStake : null, rows: [] };
+      subgroup.rows.push(row);
+      group.subgroups.set(subKey, subgroup);
       groups.set(key, group);
     }
-    return [...groups.values()].map((group) => ({ ...group, ...(filteredGroupMetrics.get(group.key) ?? { itemCount: 0, setCount: 0, stake: 0 }) }));
+    return [...groups.values()].map((group) => ({
+      ...group,
+      ...metricsOf(group.key),
+      subgroups: [...group.subgroups.values()].map((subgroup) => ({ ...subgroup, ...metricsOf(`sub:${subgroup.key}`) })),
+    }));
   }, [visible, filteredGroupMetrics]);
 
-  function groupSummary(group: (typeof visibleGroups)[number]) {
-    return group.packagePrice === null
-      ? `${group.itemCount.toLocaleString("th-TH")} รายการ · ${baht(group.stake)} บาท`
-      : `ชุดละ ${group.packagePrice.toLocaleString("th-TH")} บาท · ${group.setCount.toLocaleString("th-TH")} ชุด · ${group.packagePrice.toLocaleString("th-TH")} × ${group.setCount.toLocaleString("th-TH")} = ${baht(group.stake)} บาท`;
-  }
+  type VisibleGroup = (typeof visibleGroups)[number];
+  const groupSummary = (group: VisibleGroup) => `${group.itemCount.toLocaleString("th-TH")} รายการ · ${baht(group.stake)} บาท`;
+  const packageSummary = (subgroup: VisibleGroup["subgroups"][number], price: number) =>
+    `ชุดละ ${price.toLocaleString("th-TH")} บาท · ${subgroup.setCount.toLocaleString("th-TH")} ชุด · ${price.toLocaleString("th-TH")} × ${subgroup.setCount.toLocaleString("th-TH")} = ${baht(subgroup.stake)} บาท`;
 
   return (
     <section className="slip-panel slip-items-panel" aria-labelledby="slip-items-heading">
@@ -141,14 +153,17 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
             <tbody>
               {visibleGroups.map((group) => (
                 <Fragment key={group.key}>
-                  <tr className={`slip-table-group is-${group.lotteryType.toLowerCase()}`}>
-                    <th colSpan={8}><LotteryBadge type={group.lotteryType} label={group.label} /><span>{groupSummary(group)}</span></th>
+                  <tr className={`slip-table-group is-${group.key.toLowerCase()}`}>
+                    <th colSpan={8}><LotteryBadge type={group.key} label={group.label} /><span>{groupSummary(group)}</span></th>
                   </tr>
-                  {group.rows.map((row) => (
+                  {group.subgroups.map((subgroup) => (
+                <Fragment key={subgroup.key}>
+                  {subgroup.packagePrice !== null && <tr className="slip-table-subgroup"><th colSpan={8}>{packageSummary(subgroup, subgroup.packagePrice)}</th></tr>}
+                  {subgroup.rows.map((row) => (
                 <tr key={row.id}>
                   <td>{row.order}</td>
                   <td><strong className="slip-table-number">{row.number}</strong></td>
-                  <td><LotteryBadge type={row.lotteryType} label={row.lotteryLabel} /></td>
+                  <td><LotteryBadge type={displayLottery(row.lotteryType)} label={row.lotteryLabel} /></td>
                   <td><span className="slip-prize-type">{row.prizeTypeName}{row.packageLabel && <small>{row.packageLabel} × {row.quantity} ชุด</small>}</span></td>
                   <td className="num">{baht(row.stake)}</td>
                   <td className="num">{row.rateText}</td>
@@ -160,6 +175,8 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
                   </td>
                   <td className={`num ${row.prize !== null && row.prize > 0 ? "is-plus" : ""}`}>{row.prize === null ? "รอผล" : baht(row.prize)}</td>
                 </tr>
+                  ))}
+                </Fragment>
                   ))}
                 </Fragment>
               ))}
@@ -180,16 +197,19 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
         <ol className="slip-items">
           {visibleGroups.map((group) => (
             <Fragment key={group.key}>
-              <li className={`slip-item-group is-${group.lotteryType.toLowerCase()}`}>
-                <LotteryBadge type={group.lotteryType} label={group.label} />
+              <li className={`slip-item-group is-${group.key.toLowerCase()}`}>
+                <LotteryBadge type={group.key} label={group.label} />
                 <span>{groupSummary(group)}</span>
               </li>
-          {group.rows.map((row) => (
+          {group.subgroups.map((subgroup) => (
+            <Fragment key={subgroup.key}>
+              {subgroup.packagePrice !== null && <li className="slip-item-subgroup">{packageSummary(subgroup, subgroup.packagePrice)}</li>}
+          {subgroup.rows.map((row) => (
             <li key={row.id} className={`slip-item is-${row.status.toLowerCase()}`}>
               <header className="slip-item-head">
                 <span className="slip-item-head-left">
                   <strong>ลำดับ {row.order}</strong>
-                  <LotteryBadge type={row.lotteryType} label={row.lotteryLabel} />
+                  <LotteryBadge type={displayLottery(row.lotteryType)} label={row.lotteryLabel} />
                 </span>
                 <span className="slip-item-head-side">
                   <span className={`slip-status slip-status-${row.status.toLowerCase()}`}>{row.statusLabel}</span>
@@ -226,6 +246,8 @@ export function SlipItems({ rows, totalStake, prizeTotal, heading = "ราย�
                 />
               )}
             </li>
+          ))}
+            </Fragment>
           ))}
             </Fragment>
           ))}

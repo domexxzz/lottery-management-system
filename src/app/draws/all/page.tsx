@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { listDraws } from "@/lib/draws/service";
+import { mergeLaoDraws } from "@/lib/draws/family";
 import { DrawTable, getDrawDisplayStatus } from "../DrawTable";
 import { ReportExportButtons } from "@/components/ReportExportButtons";
 import { DashboardFilters } from "../../DashboardFilters";
@@ -30,11 +31,10 @@ export default async function AllDrawsPage({ searchParams }: { searchParams: Pro
   const drawScope = resolveDashboardDrawScope(allDraws, first(params.lottery), first(params.drawId));
   const dateFrom = parseDay(first(params.dateFrom));
   const dateTo = parseDay(first(params.dateTo));
-  const draws = allDraws.filter((draw) => (
+  const draws = mergeLaoDraws(allDraws.filter((draw) => (
     (drawScope.drawIds === undefined || drawScope.drawIds.includes(draw.id))
     && inRange(drawDay(draw), dateFrom, dateTo)
-    && (!status || getDrawDisplayStatus(draw) === status)
-  ));
+  ))).filter((draw) => !status || getDrawDisplayStatus(draw) === status);
   const canManage = can(actor.role, "draw.manage");
   const canDelete = can(actor.role, "draw.delete");
   const canEnterResults = can(actor.role, "result.enter");
@@ -49,7 +49,7 @@ export default async function AllDrawsPage({ searchParams }: { searchParams: Pro
   return <main className="workspace-page">
     <section className="card workspace-card" aria-labelledby="all-draws-heading">
       <p><Link href="/draws">← กลับหน้าจัดการงวด</Link></p>
-      <header className="page-hero"><div className="page-hero-copy"><p className="page-eyebrow">All Draws</p><h1 id="all-draws-heading">งวดทั้งหมด</h1><p>ดูประวัติและดำเนินการกับทุกงวด เรียงตามวันที่เปิดรับจากใหม่ไปเก่า</p></div><div className="draw-hero-actions"><span className="draw-total-badge">{draws.length} / {allDraws.length} งวด</span><ReportExportButtons excelHref={`/api/draws/export?${exportParams}`} /></div></header>
+      <header className="page-hero"><div className="page-hero-copy"><p className="page-eyebrow">All Draws</p><h1 id="all-draws-heading">งวดทั้งหมด</h1><p>ดูประวัติและดำเนินการกับทุกงวด เรียงตามวันที่เปิดรับจากใหม่ไปเก่า</p></div><div className="draw-hero-actions"><span className="draw-total-badge">{draws.length} / {drawScope.logicalDraws.length} งวด</span><ReportExportButtons excelHref={`/api/draws/export?${exportParams}`} /></div></header>
       <DashboardFilters
         draws={drawScope.logicalDraws.map((draw) => ({
           id: draw.id,

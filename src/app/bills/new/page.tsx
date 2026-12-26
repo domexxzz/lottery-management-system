@@ -5,7 +5,7 @@ import { can } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db";
 import { BetSlip, type SlipLottery, type SlipRepresentative, type SlipRestriction } from "./BetSlip";
 import { fullNumbersByDraw } from "@/lib/draws/number-cap";
-import { drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
+import { drawDateLabel, entryLotteryLabel } from "@/lib/bills/betting";
 import { billSequencePeriod } from "@/lib/bills/numbering";
 import { LAO_SET_ACTIVE_CODES } from "@/lib/lao/rules";
 import { buildLaoSetPayoutRows, LAO_SET_PAYOUT_COLUMNS } from "@/lib/lao/set-package-rates";
@@ -231,12 +231,12 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
         <BetSlip
           lotteries={slipTypes.map((type): SlipLottery => ({
             type,
-            label: lotteryLabel(type),
+            label: entryLotteryLabel(type),
             flag: type === "THAI_GOVERNMENT" ? "TH" : "LA",
             draws: (drawsByType.get(type) ?? []).map((draw) => ({
               id: draw.id,
               lotteryType: draw.lotteryType,
-              lotteryLabel: lotteryLabel(draw.lotteryType),
+              lotteryLabel: entryLotteryLabel(draw.lotteryType),
               flag: draw.lotteryType === "THAI_GOVERNMENT" ? "TH" : "LA",
               dateLabel: drawDateLabel(draw),
               cutoffAt: draw.cutoffAt.toISOString(),
@@ -271,7 +271,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
               quantity: item.quantity,
             }))),
             closedParts: appendParts.filter((part) => !canEditBillItems(actor, part)).map((part) => ({
-              label: `${lotteryLabel(part.draw.lotteryType)} งวด ${drawDateLabel(part.draw)}`,
+              label: `${entryLotteryLabel(part.draw.lotteryType)} งวด ${drawDateLabel(part.draw)}`,
               itemCount: part.items.length,
               total: moneyDecimal(part.totalStake).toNumber(),
             })),

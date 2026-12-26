@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { assertWritable, isReadOnlyMaintenance } from "@/lib/maintenance";
 import { rawRows } from "@/lib/raw-rows";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { drawFamilySql } from "@/lib/bills/slip-sql";
 import { prisma } from "@/lib/db";
 import { auditStatement, BatchGuardError, chunked, execute, guard, runBatch, table } from "@/lib/batch";
 import { requirePermission, type Actor } from "@/lib/auth/context";
@@ -37,7 +39,7 @@ async function deleteRows(
   const ids = rows.map((row) => row.id);
   const byDraw = new Map<string, { drawName: string; count: number }>();
   for (const row of rows) {
-    const entry = byDraw.get(row.drawId) ?? { drawName: row.drawName, count: 0 };
+    const entry = byDraw.get(row.drawId) ?? { drawName: drawDisplayName(row.drawName), count: 0 };
     entry.count += 1;
     byDraw.set(row.drawId, entry);
   }
@@ -123,15 +125,15 @@ export type EvidenceDrawSummary = { drawId: string; drawName: string; drawDate: 
 export async function evidenceSummaryByDraw(actor: Actor): Promise<{ total: number; draws: EvidenceDrawSummary[] }> {
   requirePermission(actor, "evidence.deleteAll");
   const rows = await rawRows<{ drawId: string; drawName: string; drawDate: Date | null; count: number }>(Prisma.sql`
-    SELECT d.id AS "drawId", d.name AS "drawName", d."drawDate", CAST(COUNT(a.id) AS INTEGER) AS count
+    SELECT MIN(d.id) AS "drawId", MIN(d.name) AS "drawName", MIN(d."drawDate") AS "drawDate", CAST(COUNT(a.id) AS INTEGER) AS count
     FROM ${table("bill_attachments")} a
     JOIN ${table("bills")} b ON b.id = a."billId"
     JOIN ${table("draws")} d ON d.id = b."drawId"
     WHERE a."organizationId" = ${actor.organizationId}
-    GROUP BY d.id, d.name, d."drawDate", d."cutoffAt"
-    ORDER BY d."cutoffAt" DESC
+    GROUP BY ${drawFamilySql}
+    ORDER BY MAX(d."cutoffAt") DESC
   `, { drawDate: "date" });
-  return { total: rows.reduce((sum, row) => sum + row.count, 0), draws: rows };
+  return { total: rows.reduce((sum, row) => sum + row.count, 0), draws: rows.map((row) => ({ ...row, drawName: drawDisplayName(row.drawName) })) };
 }
 
 /**

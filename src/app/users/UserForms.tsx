@@ -51,7 +51,7 @@ export function CreateUserForm({ nextAgentLogin }: { nextAgentLogin: string }) {
     )}
     <label>ชื่อที่แสดง<input name="displayName" required maxLength={120} placeholder={isAgent ? "เช่น ตัวแทน โคราช, พี่เบส" : "เช่น แอดมินบัญชี"} /><small className="user-field-hint">ชื่อนี้จะแสดงในบิล รายงาน และรายชื่อ Agent</small></label>
     <label>รหัสผ่าน<input name="password" type="text" required maxLength={256} autoComplete="off" spellCheck={false} placeholder="ตั้งได้ตามต้องการ" /><small className="user-field-hint">ไม่มีข้อกำหนด ตั้งอะไรก็ได้ เจ้าของบัญชีใช้รหัสนี้เข้าได้เลย</small></label>
-    {isAgent && <fieldset className="agent-account-fields"><legend>ข้อมูล Agent</legend><label>ค่าคอมหวยรัฐบาล (%)<input name="commissionRate" inputMode="decimal" value="30" readOnly aria-describedby="agent-thai-commission-help" /><small id="agent-thai-commission-help">ค่าเริ่มต้น 30% ของยอดเดิมพันหวยรัฐบาล</small></label><label>ค่าคอมหวยลาวและหวยลาวชุด (%)<input name="laoCommissionRate" inputMode="decimal" value="28" readOnly aria-describedby="agent-lao-commission-help" /><small id="agent-lao-commission-help">ค่าเริ่มต้น 28% ใช้ร่วมกันทั้งหวยลาวและหวยลาวชุด</small></label><label>วงเงินรวมต่องวด<input name="creditLimit" inputMode="decimal" placeholder="เว้นว่าง = ไม่จำกัด" /></label><label>วงเงินต่อเลข<input name="perNumberLimit" inputMode="decimal" placeholder="เว้นว่าง = ไม่จำกัด" /></label></fieldset>}
+    {isAgent && <fieldset className="agent-account-fields"><legend>ข้อมูล Agent</legend><label>ค่าคอมหวยรัฐบาล (%)<input name="commissionRate" inputMode="decimal" value="30" readOnly aria-describedby="agent-thai-commission-help" /><small id="agent-thai-commission-help">ค่าเริ่มต้น 30% ของยอดเดิมพันหวยรัฐบาล</small></label><label>ค่าคอมหวยลาว (%)<input name="laoCommissionRate" inputMode="decimal" value="28" readOnly aria-describedby="agent-lao-commission-help" /><small id="agent-lao-commission-help">ค่าเริ่มต้น 28% ใช้กับหวยลาวทุกแบบ รวมแบบชุด</small></label><label>วงเงินรวมต่องวด<input name="creditLimit" inputMode="decimal" placeholder="เว้นว่าง = ไม่จำกัด" /></label><label>วงเงินต่อเลข<input name="perNumberLimit" inputMode="decimal" placeholder="เว้นว่าง = ไม่จำกัด" /></label></fieldset>}
     {state.error && <p className="error" role="alert">{state.error}</p>}
     {state.ok && state.message && <p className="success" role="status">{state.message}</p>}
     {state.ok && state.credentials && <CredentialsCard login={state.credentials.login} password={state.credentials.password} />}
@@ -105,25 +105,25 @@ export function EditUserForm({ user }: { user: EditableUser }) {
         <label>รหัส Agent<input name="agentCode" defaultValue={user.agent?.code ?? ""} maxLength={32} placeholder="เว้นว่างให้ระบบสร้างอัตโนมัติ" /><small>ใช้ A-Z, 0-9, จุด ขีดกลาง หรือขีดล่าง</small></label>
         <label>ชื่อ Agent<input name="agentName" defaultValue={user.agent?.name ?? user.displayName} maxLength={120} required /></label>
         <label>ค่าคอมหวยรัฐบาล (%)<input name="commissionRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.commissionRate ?? "30"} required /><small>ใช้เฉพาะยอดขายหวยรัฐบาล</small></label>
-        <label>ค่าคอมหวยลาวและหวยลาวชุด (%)<input name="laoCommissionRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.laoCommissionRate ?? "28"} required /><small>ใช้ร่วมกันทั้งหวยลาวปกติและหวยลาวชุด</small></label>
+        <label>ค่าคอมหวยลาว (%)<input name="laoCommissionRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.laoCommissionRate ?? "28"} required /><small>ใช้กับหวยลาวทุกแบบ รวมแบบชุด</small></label>
         <label>วงเงินรวมต่องวด<input name="creditLimit" type="number" min="0.01" step="0.01" defaultValue={user.agent?.creditLimit ?? ""} placeholder="ไม่จำกัด" /><small>เว้นว่าง = ไม่จำกัด</small></label>
         <label>วงเงินต่อเลข<input name="perNumberLimit" type="number" min="0.01" step="0.01" defaultValue={user.agent?.perNumberLimit ?? ""} placeholder="ไม่จำกัด" /><small>เว้นว่าง = ไม่จำกัด</small></label>
       </div>
     </section>}
 
     {isAgent && <section className="user-edit-section user-promotion-section">
-      <header><span>3</span><div><h2>โปรโมชั่นค่าคอม</h2><p>ตั้งช่วงเวลาและยอดขายขั้นต่ำสะสมแยกหวยรัฐบาลกับหวยลาว หากยอดรวมในช่วงนั้นไม่ถึงเกณฑ์ ระบบใช้ค่าคอมปกติด้านบน</p></div></header>
+      <header><span>3</span><div><h2>โปรโมชั่นค่าคอม</h2><p>ตั้งช่วงเวลาและยอดขายขั้นต่ำสะสม แยกหวยรัฐบาลกับหวยลาว หากยอดรวมในช่วงนั้นไม่ถึงเกณฑ์ ระบบใช้ค่าคอมปกติด้านบน</p></div></header>
       <div className="user-promotion-note">
         <strong>วิธีคิด</strong>
-        <span>รวมยอดขายของ Agent ตลอดช่วงโปรโมชั่น โดยไม่รวมยอดไทยกับลาวเข้าด้วยกัน · หวยลาวและหวยลาวชุดรวมเป็น Lao Family เดียวกัน · เมื่อยอดสะสมถึงเกณฑ์ ระบบปรับค่าคอมของทุกงวดในช่วงนั้นให้ทันที</span>
+        <span>รวมยอดขายของ Agent ตลอดช่วงโปรโมชั่น ไม่รวมยอดไทยกับลาวเข้าด้วยกัน · หวยลาวรวมยอดเลข 2-3 ตัวกับแบบชุด · เมื่อยอดสะสมถึงเกณฑ์ ระบบปรับค่าคอมของทุกงวดในช่วงนั้นให้ทันที</span>
       </div>
       <div className="user-edit-grid user-promotion-grid">
         <div className="user-calendar-field"><label htmlFor="commission-promotion-start">วันเริ่มโปรโมชั่น</label><DatePicker id="commission-promotion-start" name="commissionPromotionStartsOn" defaultValue={user.agent?.commissionPromotionStartsOn ?? ""} placeholder="เลือกวันเริ่มโปรโมชั่น" ariaLabel="เลือกวันเริ่มโปรโมชั่น" /><small>นับรวมวันเริ่มต้น โดยดูจากวันออกรางวัลของงวด</small></div>
         <div className="user-calendar-field"><label htmlFor="commission-promotion-end">วันสิ้นสุดโปรโมชั่น</label><DatePicker id="commission-promotion-end" name="commissionPromotionEndsOn" defaultValue={user.agent?.commissionPromotionEndsOn ?? ""} placeholder="เลือกวันสิ้นสุดโปรโมชั่น" ariaLabel="เลือกวันสิ้นสุดโปรโมชั่น" /><small>นับรวมวันสิ้นสุด</small></div>
-        <label>ยอดขายขั้นต่ำหวยรัฐบาลในช่วงโปรฯ (บาท)<input name="commissionPromotionThaiMinGross" type="number" min="0.01" step="0.01" defaultValue={user.agent?.commissionPromotionThaiMinGross ?? ""} placeholder="เช่น 20000" /><small>รวมยอดหวยรัฐบาลทุกงวดภายในช่วงโปรโมชั่น</small></label>
+        <label>ยอดขายขั้นต่ำหวยรัฐบาลในช่วงโปรฯ (บาท)<input name="commissionPromotionThaiMinGross" type="number" min="0.01" step="0.01" defaultValue={user.agent?.commissionPromotionThaiMinGross ?? ""} placeholder="เช่น 20000" /><small>รวมยอดหวยรัฐบาลทุกงวดในช่วงโปรโมชั่น</small></label>
         <label>ค่าคอมโปรโมชั่นหวยรัฐบาล (%)<input name="commissionPromotionThaiRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.commissionPromotionThaiRate ?? ""} placeholder="เช่น 32" /><small>ใช้เมื่อยอดหวยรัฐบาลถึงเกณฑ์</small></label>
-        <label>ยอดขายขั้นต่ำหวยลาว Family ในช่วงโปรฯ (บาท)<input name="commissionPromotionLaoMinGross" type="number" min="0.01" step="0.01" defaultValue={user.agent?.commissionPromotionLaoMinGross ?? ""} placeholder="เช่น 15000" /><small>รวมยอดหวยลาวและหวยลาวชุดทุกงวดในช่วงโปรโมชั่น</small></label>
-        <label>ค่าคอมโปรโมชั่นหวยลาว Family (%)<input name="commissionPromotionLaoRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.commissionPromotionLaoRate ?? ""} placeholder="เช่น 30" /><small>ใช้อัตราเดียวกันกับหวยลาวและหวยลาวชุด</small></label>
+        <label>ยอดขายขั้นต่ำหวยลาวในช่วงโปรฯ (บาท)<input name="commissionPromotionLaoMinGross" type="number" min="0.01" step="0.01" defaultValue={user.agent?.commissionPromotionLaoMinGross ?? ""} placeholder="เช่น 15000" /><small>รวมเลข 2-3 ตัวกับแบบชุดทุกงวดในช่วงโปรโมชั่น</small></label>
+        <label>ค่าคอมโปรโมชั่นหวยลาว (%)<input name="commissionPromotionLaoRate" type="number" min="0" max="100" step="0.0001" defaultValue={user.agent?.commissionPromotionLaoRate ?? ""} placeholder="เช่น 30" /><small>ใช้กับหวยลาวทุกแบบ รวมแบบชุด</small></label>
       </div>
       <p className="user-promotion-clear">ตั้งเฉพาะประเภทที่ต้องการได้ โดยกรอกยอดขั้นต่ำและค่าคอมเป็นคู่ · ต้องการปิดโปรโมชั่นทั้งหมด ให้ล้างทั้ง 6 ช่องแล้วบันทึก</p>
       {(user.agent?.commissionPromotionStartsOn || user.agent?.commissionPromotionEndsOn) && (

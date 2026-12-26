@@ -105,7 +105,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   // ส่งออกตามสิ่งที่แสดงอยู่ (เลือกเองแล้วเป็นช่วง A)
   const exportHref = accountingHref("/api/reports/accounting", viewQuery, {});
   const excelHref = `${exportHref}${exportHref.includes("?") ? "&" : "?"}format=xlsx`;
-  const compareCategoryLabel = (category: AccountingCompareCategory) => category === "THAI_GOVERNMENT" ? "หวยรัฐบาล" : "หวยลาวและหวยลาวชุด";
+  const compareCategoryLabel = (category: AccountingCompareCategory) => category === "THAI_GOVERNMENT" ? "หวยรัฐบาล" : "หวยลาว";
   const lotterySelection = query.compare === "custom"
     ? `${compareCategoryLabel(query.compareLotteryA)} เทียบ ${compareCategoryLabel(query.compareLotteryB)}`
     : accountingLotterySelectionLabel(query.lotteries);

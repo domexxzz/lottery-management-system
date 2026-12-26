@@ -28,7 +28,8 @@ export function visibleSlipParts<T extends { status: BillStatus }>(parts: readon
   return active.length > 0 ? active : [...parts];
 }
 
-function byLotteryType(left: { draw: { lotteryType: LotteryType }; createdAt: Date }, right: { draw: { lotteryType: LotteryType }; createdAt: Date }): number {
+/** เรียงส่วนของบิล: หวยรัฐบาล หวยลาว แล้วแบบชุดของหวยลาว */
+export function byLotteryType(left: { draw: { lotteryType: LotteryType }; createdAt: Date }, right: { draw: { lotteryType: LotteryType }; createdAt: Date }): number {
   return TYPE_ORDER[left.draw.lotteryType] - TYPE_ORDER[right.draw.lotteryType] || left.createdAt.getTime() - right.createdAt.getTime();
 }
 

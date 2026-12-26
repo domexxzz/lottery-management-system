@@ -6,7 +6,9 @@ import { can } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db";
 import { listRestrictions } from "@/lib/draws/restrictions";
 import { capLabel, fullNumbersByDraw } from "@/lib/draws/number-cap";
-import { compactRate, lotteryLabel, drawDateLabel } from "@/lib/bills/betting";
+import { compactRate, drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
+import { laoSideLabel } from "@/lib/draws/family";
+import { groupReportDraws } from "@/lib/reports/draw-groups";
 import { listPrizeTypes } from "@/lib/prizeTypes/service";
 import { RestrictionManager } from "../draws/[id]/RestrictionManager";
 import { PrizeTypeRow } from "./PrizeTypeRow";
@@ -38,21 +40,25 @@ export default async function PrizeTypesPage({
     prisma.draw.findMany({
       where: { ...orgScope(actor), status: "OPEN" },
       orderBy: [{ cutoffAt: "asc" }, { createdAt: "desc" }],
-      select: { id: true, name: true, drawDate: true, cutoffAt: true, numberCap: true, lotteryType: true },
+      select: { id: true, name: true, drawDate: true, cutoffAt: true, status: true, numberCap: true, lotteryType: true, laoFamilyId: true },
     }),
   ]);
   const visiblePrizeTypes = prizeTypes.filter((prizeType) => ![10, 11].includes(prizeType.code));
   const canEdit = can(actor.role, "draw.manage");
   const confirmedItems = visiblePrizeTypes.reduce((sum, p) => sum + p._count.billItems, 0);
-  const selectedDraw = openDraws.find((draw) => draw.id === query.drawId) ?? openDraws[0];
-  const restrictionRows = selectedDraw ? await listRestrictions(actor, selectedDraw.id) : [];
-  const restrictionPrizeTypes = visiblePrizeTypes.filter((prizeType) => prizeType.isActive && prizeType.lotteryType === (selectedDraw?.lotteryType ?? "THAI_GOVERNMENT"));
-  const lotteryGroups = ([["THAI_GOVERNMENT", "หวยรัฐบาล"], ["LAO", "หวยลาว"], ["LAO_SET", "หวยลาวชุด"]] as const)
+  // งวดหวยลาวเป็นตัวเลือกเดียว เลขอั้นและเพดานของเลข 2-3 ตัวกับแบบชุดตั้งจากที่เดียวกัน
+  const drawChoices = groupReportDraws(openDraws).reverse();
+  const selectedDraw = drawChoices.find((draw) => draw.memberIds.includes(query.drawId ?? "")) ?? drawChoices[0];
+  const sides = openDraws.filter((draw) => selectedDraw?.memberIds.includes(draw.id)).sort((a, b) => Number(a.lotteryType === "LAO_SET") - Number(b.lotteryType === "LAO_SET"));
+  const restrictionRows = (await Promise.all(sides.map((side) => listRestrictions(actor, side.id)))).flat();
+  const restrictionPrizeTypes = sides.flatMap((side) => visiblePrizeTypes.filter((prizeType) => prizeType.isActive && prizeType.lotteryType === side.lotteryType).map((prizeType) => ({ ...prizeType, drawId: side.id })));
+  const capTexts = sides.map((side) => `เลขละ ${capLabel(moneyDecimalOrNull(side.numberCap))}${side.numberCap ? " บาท" : ""}`);
+  const capText = new Set(capTexts).size <= 1 ? capTexts[0] ?? "" : sides.map((side, index) => `${laoSideLabel(side.lotteryType)} ${capTexts[index]}`).join(" · ");
+  const lotteryGroups = ([["THAI_GOVERNMENT", "หวยรัฐบาล"], ["LAO", "หวยลาว · เลข 2-3 ตัว"], ["LAO_SET", "หวยลาว · แบบชุด"]] as const)
     .map(([lotteryType, label]) => ({ lotteryType, label, items: visiblePrizeTypes.filter((prizeType) => prizeType.lotteryType === lotteryType) }))
     .filter((group) => group.items.length > 0);
-  const fullNumberRows = selectedDraw
-    ? (await fullNumbersByDraw(prisma, actor.organizationId, [selectedDraw])).get(selectedDraw.id) ?? []
-    : [];
+  const fullByDraw = await fullNumbersByDraw(prisma, actor.organizationId, sides);
+  const fullNumberRows = sides.flatMap((side) => fullByDraw.get(side.id) ?? []);
   const prizeNameById = new Map(prizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
   const laoSetRateByCode = new Map(visiblePrizeTypes.filter((prizeType) => prizeType.lotteryType === "LAO_SET").map((prizeType) => [prizeType.code, prizeType.payoutRate]));
   const laoSetPayoutRows = buildLaoSetPayoutRows((code) => Number(rateDecimal(laoSetRateByCode.get(code) ?? null)));
@@ -151,7 +157,7 @@ export default async function PrizeTypesPage({
           <>
             <RulebookDrawPicker
               value={selectedDraw.id}
-              draws={openDraws.map((draw) => ({
+              draws={drawChoices.map((draw) => ({
                 id: draw.id,
                 name: draw.name,
                 lotteryType: draw.lotteryType,
@@ -165,12 +171,13 @@ export default async function PrizeTypesPage({
                 }).format(draw.cutoffAt),
               }))}
             />
-            <p className="rulebook-draw-note">กำลังตั้งค่าสำหรับ <strong>งวด {drawDateLabel(selectedDraw)}</strong> · ปิดรับ {selectedDraw.cutoffAt.toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}</p>
+            <p className="rulebook-draw-note">กำลังตั้งค่าสำหรับ <strong>งวด {drawDateLabel(selectedDraw)}{selectedDraw.category === "LAO_COMBINED" ? " · หวยลาว" : ""}</strong> · ปิดรับ {selectedDraw.cutoffAt.toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}</p>
             <RestrictionManager
-              drawId={selectedDraw.id}
+              key={selectedDraw.id}
               editable={canEdit}
               prizeTypes={restrictionPrizeTypes.map((prizeType) => ({
                 id: prizeType.id,
+                drawId: prizeType.drawId,
                 code: prizeType.code,
                 name: prizeType.name,
                 digits: prizeType.digits,
@@ -184,8 +191,8 @@ export default async function PrizeTypesPage({
                 prizeTypeName: row.prizeType.name,
                 normalRate: compactRate(rateDecimal(row.prizeType.payoutRate)),
               }))}
-              numberCap={selectedDraw.numberCap ? String(moneyDecimal(selectedDraw.numberCap).toNumber()) : ""}
-              capLabel={capLabel(moneyDecimalOrNull(selectedDraw.numberCap))}
+              numberCaps={sides.map((side) => ({ drawId: side.id, label: sides.length > 1 ? laoSideLabel(side.lotteryType) : null, numberCap: side.numberCap ? String(moneyDecimal(side.numberCap).toNumber()) : "" }))}
+              capLabel={capText}
               fullNumbers={fullNumberRows.map((row) => ({
                 key: `${row.prizeTypeId}:${row.number}`,
                 prizeTypeName: prizeNameById.get(row.prizeTypeId) ?? "-",

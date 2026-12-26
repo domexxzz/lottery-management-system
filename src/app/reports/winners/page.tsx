@@ -1,9 +1,10 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
 import { visibleBillNumber } from "@/lib/bills/numbering";
-import { drawDateLabel, lotteryLabel } from "@/lib/bills/betting";
+import { drawDateLabel } from "@/lib/bills/betting";
 import { loadWinningBillsReport } from "@/lib/reports/winning-bills";
 import { parseWinningBillsQuery } from "@/lib/reports/winning-bills-query";
 import { LotteryFlag } from "@/app/bills/ThaiFlag";
@@ -39,9 +40,9 @@ export default async function WinningBillsPage({ searchParams }: { searchParams:
   const firstRow = report.totalBills === 0 ? 0 : (report.page - 1) * report.pageSize + 1;
   const lastRow = Math.min(report.page * report.pageSize, report.totalBills);
   const scopeLabel = query.drawIds.length > 0
-    ? `งวดที่เลือก ${query.drawIds.length > 1 ? `${query.drawIds.length} ประเภทหวย` : ""}`.trim()
+    ? "งวดที่เลือก"
     : query.lottery === "THAI_GOVERNMENT" ? "หวยรัฐบาลทุกงวด"
-      : query.lottery === "LAO_COMBINED" ? "หวยลาวและหวยลาวชุดทุกงวด" : "ทุกประเภทและทุกงวด";
+      : query.lottery === "LAO_COMBINED" ? "หวยลาวทุกงวด" : "ทุกประเภทและทุกงวด";
 
   return <main className="winner-report-page">
     <header className="winner-report-hero">
@@ -82,13 +83,13 @@ export default async function WinningBillsPage({ searchParams }: { searchParams:
             {agent.bills.map((bill) => <article key={bill.id} className="winner-bill-card">
               <header>
                 <div><small>เลขบิล</small><strong>{visibleBillNumber(bill.drawSequence)}</strong><span>ลูกค้า: {bill.title || "ไม่ระบุชื่อ"}</span></div>
-                <span className="winner-lottery-badge"><LotteryFlag lotteryType={bill.draw.lotteryType} />{lotteryLabel(bill.draw.lotteryType)}</span>
+                <span className="winner-lottery-badge">{bill.lotteries.map((lottery) => <Fragment key={lottery.key}><LotteryFlag lotteryType={lottery.lotteryType} />{lottery.label}</Fragment>)}</span>
               </header>
-              <div className="winner-draw-line"><span>{bill.draw.name} · งวด {drawDateLabel(bill.draw)}</span><time>{DATE_TIME.format(bill.createdAt)}</time></div>
+              <div className="winner-draw-line"><span>{bill.lotteries.map((lottery) => `${lottery.label} งวด ${drawDateLabel(lottery.parts[0]!.draw)}`).join(" / ")}</span><time>{DATE_TIME.format(bill.createdAt)}</time></div>
               <div className="winner-finance-row">
                 <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(bill.totalStake)}</strong></div>
                 <div><small>จ่ายรางวัล</small><strong className="is-payout">{MONEY.format(bill.totalPayout)}</strong></div>
-                <div><small>ค่าคอม ({bill.commissionRate.toLocaleString("th-TH", { maximumFractionDigits: 4 })}%)</small><strong>{MONEY.format(bill.commission)}</strong></div>
+                <div><small>ค่าคอม ({bill.commissionRates.map((rate) => `${rate.toLocaleString("th-TH", { maximumFractionDigits: 4 })}%`).join(" / ")})</small><strong>{MONEY.format(bill.commission)}</strong></div>
               </div>
               <section className="winner-prize-list" aria-label="เลขและประเภทรางวัลที่ถูก">
                 <h3>เลขที่ถูกรางวัล</h3>

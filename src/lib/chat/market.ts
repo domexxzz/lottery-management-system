@@ -3,6 +3,7 @@ import { rawRows } from "@/lib/raw-rows";
 import { Prisma } from "@prisma/client";
 import type { Actor } from "@/lib/auth/context";
 import { databaseSchema, prisma } from "@/lib/db";
+import { drawFamilySql } from "@/lib/bills/slip-sql";
 import { sanitizeLabel } from "./sanitize";
 import { groupByUtcMonth, utcMonthOf, type RawInstant } from "@/lib/utc-month";
 
@@ -141,8 +142,9 @@ async function buildConcentration(
     WITH per_customer AS (
       SELECT b."title" AS title,
              CAST(SUM(b."totalStake") AS BIGINT) AS spend,
-             COUNT(DISTINCT b."drawId") AS draws
+             COUNT(DISTINCT ${drawFamilySql}) AS draws
       FROM ${table("bills")} b
+      JOIN ${table("draws")} d ON d."id" = b."drawId"
       WHERE b."organizationId" = ${actor.organizationId}
         AND b."status" IN (${COUNTED})
       GROUP BY b."title"

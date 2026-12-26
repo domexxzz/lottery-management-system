@@ -1,7 +1,8 @@
-import { Prisma } from "@prisma/client";
+import { BillStatus, Prisma } from "@prisma/client";
 import {
   auditStatement,
   BatchGuardError,
+  enumLiteral,
   execute,
   guard,
   guardClaimed,
@@ -19,6 +20,7 @@ import { orgScope, requirePermission, type Actor } from "@/lib/auth/context";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { getStorageProvider } from "@/lib/storage/provider";
 import type { PrivateObjectStorage } from "@/lib/storage/types";
+import { drawFamilyIds, familyDrawName } from "./family";
 import { drawDateFromInput, drawNameForDate, parseBangkokDateTimeLocal } from "./schedule";
 
 export type DrawInput = {
@@ -34,7 +36,7 @@ export async function listDraws(
 ) {
   requirePermission(actor, "bill.viewOwn");
 
-  return prisma.draw.findMany({
+  const draws = await prisma.draw.findMany({
     where: orgScope(actor),
     orderBy: order === "opensAt"
       ? [{ opensAt: "desc" }, { createdAt: "desc" }, { id: "desc" }]
@@ -55,6 +57,29 @@ export async function listDraws(
       _count: { select: { bills: true, results: true } },
     },
   });
+  // บิลหวยลาวใบเดียวอาจอยู่ทั้งสองฝั่งของงวด (เลข 2-3 ตัว และแบบชุด) จึงนับตามใบ ไม่ใช่ตามแถว
+  const families = draws.some((draw) => draw.laoFamilyId !== null)
+    ? await prisma.$queryRaw<{ laoFamilyId: string; slips: bigint | number }[]>(Prisma.sql`
+        SELECT d."laoFamilyId" AS "laoFamilyId", COUNT(DISTINCT COALESCE(b."slipId", b."id")) AS "slips"
+          FROM ${table("draws")} d JOIN ${table("bills")} b ON b."drawId" = d."id"
+         WHERE d."organizationId" = ${actor.organizationId} AND d."laoFamilyId" IS NOT NULL
+         GROUP BY d."laoFamilyId"`)
+    : [];
+  const slipsByFamily = new Map(families.map((row) => [row.laoFamilyId, Number(row.slips)]));
+  return draws.map((draw) => ({
+    ...draw,
+    /** จำนวนบิลของทั้งงวด หวยลาวสองฝั่งได้เลขเดียวกัน */
+    slipCount: draw.laoFamilyId === null ? draw._count.bills : slipsByFamily.get(draw.laoFamilyId) ?? 0,
+  }));
+}
+
+/** จำนวนใบของบิลในงวด (ทั้งคู่ของหวยลาว) ตามสถานะ ใช้บอกผลหลังปิดหรือเปิดรับ */
+export async function countDrawSlips(actor: Actor, drawId: string, status: BillStatus): Promise<number> {
+  const drawIds = await drawFamilyIds(actor, drawId);
+  const [row] = await prisma.$queryRaw<{ slips: bigint | number }[]>(Prisma.sql`
+    SELECT COUNT(DISTINCT COALESCE("slipId", "id")) AS "slips" FROM ${table("bills")}
+     WHERE "drawId" IN (${Prisma.join(drawIds)}) AND "status" = ${enumLiteral(BillStatus, status)}`);
+  return Number(row?.slips ?? 0);
 }
 
 /**
@@ -366,7 +391,7 @@ async function lockDrawFamily(drawId: string, options: LockOptions): Promise<Loc
     : Promise.resolve([selected]);
   const combine = (outcomes: LockOutcome[]): LockOutcome => ({
     drawId: selected.id,
-    drawName: outcomes.map((outcome) => outcome.drawName).join(" + "),
+    drawName: familyDrawName(outcomes.map((outcome) => outcome.drawName)),
     billsLocked: outcomes.reduce((sum, outcome) => sum + outcome.billsLocked, 0),
     draftsCancelled: outcomes.reduce((sum, outcome) => sum + outcome.draftsCancelled, 0),
   });
@@ -450,7 +475,7 @@ export async function reopenDrawManually(
     || draw._count.settlements > 0
   ));
   const blockedError = (name: string) => new ConflictError(`งวด "${name}" เปิดรับอีกครั้งไม่ได้ เพราะมีผลรางวัล/ยอดคำนวณแล้ว หรือไม่ได้อยู่ในสถานะปิดรับ`);
-  if (blocked) throw blockedError(blocked.name);
+  if (blocked) throw blockedError(familyDrawName([blocked.name]));
 
   /*
    * batch เดียว (Phase 3): จองทุกงวดในคู่ด้วยเงื่อนไขเดียวกับที่ตรวจด้านบน ตรวจใน SQL ณ ตอนเขียน
@@ -496,12 +521,12 @@ export async function reopenDrawManually(
   try {
     results = await runBatch(statements);
   } catch (error) {
-    if (error instanceof BatchGuardError) throw blockedError(members.map((draw) => draw.name).join(" + "));
+    if (error instanceof BatchGuardError) throw blockedError(familyDrawName(members.map((draw) => draw.name)));
     throw error;
   }
   return {
     drawId: selected.id,
-    drawName: members.map((draw) => draw.name).join(" + "),
+    drawName: familyDrawName(members.map((draw) => draw.name)),
     drawsReopened: members.length,
     billsUnlocked: unlockIndexes.reduce((sum, index) => sum + Number(results[index] ?? 0), 0),
     cutoffAt,
@@ -511,6 +536,8 @@ export async function reopenDrawManually(
 export type DeleteDrawOutcome = {
   drawId: string;
   drawName: string;
+  /** จำนวนบิลตามที่ผู้ใช้เห็น บิลที่มีทั้งสองฝั่งของหวยลาวนับใบเดียว */
+  slipsDeleted: number;
   billsDeleted: number;
   billItemsDeleted: number;
   attachmentsDeleted: number;
@@ -534,35 +561,37 @@ export type DeleteDrawOutcome = {
  * เพราะคืนจำนวนที่ลบผิดแย่กว่าคืน error
  */
 async function previousDrawDeletion(actor: Actor, drawId: string): Promise<DeleteDrawOutcome | null> {
-  const event = await prisma.auditEvent.findFirst({
-    where: { ...orgScope(actor), action: "DELETE", entityType: "Draw", entityId: drawId },
-    orderBy: { createdAt: "asc" },
-    select: { before: true },
-  });
-  if (!event || event.before === null || typeof event.before !== "object" || Array.isArray(event.before)) return null;
-
-  const before = event.before as Record<string, unknown>;
-  const count = (key: string) => (typeof before[key] === "number" ? (before[key] as number) : null);
-  const name = typeof before.name === "string" ? before.name : null;
-  const counts = {
-    billsDeleted: count("bills"),
-    billItemsDeleted: count("billItems"),
-    attachmentsDeleted: count("attachments"),
-    paymentsDeleted: count("payments"),
-    resultsDeleted: count("results"),
-    settlementsDeleted: count("settlements"),
+  const read = async (entityId: string) => {
+    const event = await prisma.auditEvent.findFirst({
+      where: { ...orgScope(actor), action: "DELETE", entityType: "Draw", entityId },
+      orderBy: { createdAt: "asc" },
+      select: { before: true },
+    });
+    if (!event || event.before === null || typeof event.before !== "object" || Array.isArray(event.before)) return null;
+    return event.before as Record<string, unknown>;
   };
-  if (name === null || Object.values(counts).some((value) => value === null)) return null;
-
+  const own = await read(drawId);
+  if (!own) return null;
+  // หวยลาวลบพร้อมกันทั้งคู่ บันทึกแยกคนละแถว ผลที่คืนต้องรวมทุกแถวที่ลบในครั้งเดียวกัน
+  const deletedWith = Array.isArray(own.deletedWith) ? own.deletedWith.filter((id): id is string => typeof id === "string" && id !== drawId) : [];
+  const events = [own, ...await Promise.all(deletedWith.map(read))];
+  const names: string[] = [];
+  const total = { billsDeleted: 0, billItemsDeleted: 0, attachmentsDeleted: 0, paymentsDeleted: 0, resultsDeleted: 0, settlementsDeleted: 0 };
+  const keys = { billsDeleted: "bills", billItemsDeleted: "billItems", attachmentsDeleted: "attachments", paymentsDeleted: "payments", resultsDeleted: "results", settlementsDeleted: "settlements" } as const;
+  for (const before of events) {
+    if (!before || typeof before.name !== "string") return null;
+    names.push(before.name);
+    for (const field of Object.keys(keys) as (keyof typeof keys)[]) {
+      const value = before[keys[field]];
+      if (typeof value !== "number") return null;
+      total[field] += value;
+    }
+  }
   return {
     drawId,
-    drawName: name,
-    billsDeleted: counts.billsDeleted!,
-    billItemsDeleted: counts.billItemsDeleted!,
-    attachmentsDeleted: counts.attachmentsDeleted!,
-    paymentsDeleted: counts.paymentsDeleted!,
-    resultsDeleted: counts.resultsDeleted!,
-    settlementsDeleted: counts.settlementsDeleted!,
+    drawName: familyDrawName(names),
+    ...total,
+    slipsDeleted: typeof own.slips === "number" ? own.slips : total.billsDeleted,
   };
 }
 
@@ -610,13 +639,17 @@ export async function deleteDrawPermanently(
 /**
  * ลบงวดและข้อมูลลูกทั้งหมดใน batch เดียว (Phase 3)
  *
+ * งวดหวยลาวเก็บเป็นสองแถว (เลข 2-3 ตัว กับแบบชุด) แต่ผู้ใช้เห็นงวดเดียว จึงลบทั้งคู่ใน batch เดียวกัน
+ * ลบไม่ได้ฝั่งไหนก็ไม่ลบเลย ไม่เหลือครึ่งงวดที่มีบิลครึ่งใบ
+ *
  * audit อยู่เป็นคำสั่งแรกหลังจองงวด และนับจำนวนที่จะลบใน SQL ณ ตอนนั้น จำนวนจึงตรงกับที่ลบจริงใน batch
  * เดียวกัน (เดิมนับจากการอ่านก่อนลบ บิลที่สร้างระหว่างนั้นจะไม่ถูกนับ) ลูกทุกตารางลบด้วย drawId ไม่ใช่
  * รายการ id ที่อ่านมา จึงไม่มีแถวที่เพิ่มขึ้นระหว่างนั้นค้างจนลบงวดไม่ได้
  */
 async function deleteDrawInTransaction(actor: Actor, drawId: string) {
-  const draw = await prisma.draw.findFirst({
-    where: { id: drawId, ...orgScope(actor) },
+  const familyIds = await drawFamilyIds(actor, drawId);
+  const found = await prisma.draw.findMany({
+    where: { id: { in: familyIds }, ...orgScope(actor) },
     select: {
       id: true,
       name: true,
@@ -628,24 +661,31 @@ async function deleteDrawInTransaction(actor: Actor, drawId: string) {
       bills: { select: { attachments: { select: { storageKey: true } } } },
     },
   });
-  if (!draw) throw new NotFoundError("ไม่พบงวด");
+  if (!found.some((draw) => draw.id === drawId)) throw new NotFoundError("ไม่พบงวด");
+  const draws = familyIds.flatMap((id) => found.filter((draw) => draw.id === id));
+  const ids = draws.map((draw) => draw.id);
 
-  const storageKeys = draw.bills.flatMap((bill) => bill.attachments.map((item) => item.storageKey));
+  const storageKeys = draws.flatMap((draw) => draw.bills.flatMap((bill) => bill.attachments.map((item) => item.storageKey)));
   const now = new Date();
-  const billsOfDraw = Prisma.sql`SELECT b."id" FROM ${table("bills")} b WHERE b."drawId" = ${draw.id}`;
   const count = (sql: Prisma.Sql) => Prisma.sql`CAST((${sql}) AS TEXT)`;
   /*
    * จองแถวงวดด้วย UPDATE (ไม่ใช่แค่ตรวจว่ามีอยู่) เพราะ UPDATE ล็อกแถว คำขอลบพร้อมกันคำขอถัดไปจะรอ
    * แล้วพบว่างวดถูกลบไปแล้ว การจองไม่สำเร็จและ batch ย้อน guard ที่อ่านอย่างเดียวไม่ล็อก คำขอพร้อมกัน
-   * จึงผ่านได้ทุกคำขอและเขียน audit การลบซ้ำ
+   * จึงผ่านได้ทุกคำขอและเขียน audit การลบซ้ำ จองทุกแถวของงวดก่อนตามลำดับเดียวกันเสมอ
    */
-  const token = newToken();
-  const statements: BatchStatement[] = [
-    execute(Prisma.sql`
-      UPDATE ${table("draws")} SET "writeToken" = ${token}
-       WHERE "id" = ${draw.id} AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}`),
-    guardClaimed("draws", draw.id, token),
-    auditStatement({
+  const claims = draws.flatMap((draw) => {
+    const token = newToken();
+    return [
+      execute(Prisma.sql`
+        UPDATE ${table("draws")} SET "writeToken" = ${token}
+         WHERE "id" = ${draw.id} AND COALESCE("writeToken", '') = ${draw.writeToken ?? ""}`),
+      guardClaimed("draws", draw.id, token),
+    ];
+  });
+  // audit ของทุกแถวเขียนก่อนลบแถวใด จำนวนบิลตามใบ (slips) จึงนับจากทั้งงวด
+  const audits = draws.map((draw) => {
+    const billsOfDraw = Prisma.sql`SELECT b."id" FROM ${table("bills")} b WHERE b."drawId" = ${draw.id}`;
+    return auditStatement({
       organizationId: actor.organizationId,
       actorId: actor.userId,
       requestId: actor.requestId,
@@ -655,7 +695,10 @@ async function deleteDrawInTransaction(actor: Actor, drawId: string) {
       entityId: draw.id,
       before: jsonTextSql([
         `{"name":${JSON.stringify(draw.name)},"status":${JSON.stringify(draw.status)},"laoFamilyId":${JSON.stringify(draw.laoFamilyId)},`
-          + `"opensAt":${JSON.stringify(draw.opensAt.toISOString())},"cutoffAt":${JSON.stringify(draw.cutoffAt.toISOString())},"bills":`,
+          + `"opensAt":${JSON.stringify(draw.opensAt.toISOString())},"cutoffAt":${JSON.stringify(draw.cutoffAt.toISOString())},`
+          + `"deletedWith":${JSON.stringify(ids.filter((id) => id !== draw.id))},"slips":`,
+        count(Prisma.sql`SELECT COUNT(DISTINCT COALESCE("slipId", "id")) FROM ${table("bills")} WHERE "drawId" IN (${Prisma.join(ids)})`),
+        `,"bills":`,
         count(Prisma.sql`SELECT COUNT(*) FROM ${table("bills")} WHERE "drawId" = ${draw.id}`),
         `,"billItems":`,
         count(Prisma.sql`SELECT COUNT(*) FROM ${table("bill_items")} WHERE "billId" IN (${billsOfDraw})`),
@@ -674,36 +717,27 @@ async function deleteDrawInTransaction(actor: Actor, drawId: string) {
         "}",
       ]),
       reason: "Owner ลบงวดและข้อมูลที่ผูกกับงวดถาวร",
-    }, now),
-    execute(Prisma.sql`DELETE FROM ${table("settlements")} WHERE "drawId" = ${draw.id}`),
-    execute(Prisma.sql`DELETE FROM ${table("results")} WHERE "drawId" = ${draw.id}`),
-    execute(Prisma.sql`DELETE FROM ${table("restricted_numbers")} WHERE "drawId" = ${draw.id}`),
-    execute(Prisma.sql`DELETE FROM ${table("number_cap_overrides")} WHERE "drawId" = ${draw.id}`),
-    execute(Prisma.sql`DELETE FROM ${table("bill_attachments")} WHERE "billId" IN (${billsOfDraw})`),
-    execute(Prisma.sql`DELETE FROM ${table("bill_payments")} WHERE "billId" IN (${billsOfDraw})`),
-    execute(Prisma.sql`DELETE FROM ${table("bill_items")} WHERE "billId" IN (${billsOfDraw})`),
-    execute(Prisma.sql`DELETE FROM ${table("bills")} WHERE "drawId" = ${draw.id}`),
-    execute(Prisma.sql`DELETE FROM ${table("draws")} WHERE "id" = ${draw.id}`),
-    // ถ้าลบเพียงฝั่งเดียว อีกฝั่งต้องกลับเป็นงวดเดี่ยว ไม่แสดงหรือทำงานเหมือนยังมีคู่
-    ...(draw.laoFamilyId ? [execute(Prisma.sql`
-      UPDATE ${table("draws")} SET "laoFamilyId" = NULL, "updatedAt" = ${now}
-       WHERE "organizationId" = ${actor.organizationId} AND "laoFamilyId" = ${draw.laoFamilyId}`)] : []),
-  ];
-  const results = await runBatch(statements);
-  const deleted = (index: number) => Number(results[index] ?? 0);
-  return {
-    storageKeys,
-    result: {
-      drawId: draw.id,
-      drawName: draw.name,
-      billsDeleted: deleted(10),
-      billItemsDeleted: deleted(9),
-      attachmentsDeleted: deleted(7),
-      paymentsDeleted: deleted(8),
-      resultsDeleted: deleted(4),
-      settlementsDeleted: deleted(3),
-    },
-  };
+    }, now);
+  });
+  const deletions = draws.flatMap((draw) => {
+    const billsOfDraw = Prisma.sql`SELECT b."id" FROM ${table("bills")} b WHERE b."drawId" = ${draw.id}`;
+    return [
+      execute(Prisma.sql`DELETE FROM ${table("settlements")} WHERE "drawId" = ${draw.id}`),
+      execute(Prisma.sql`DELETE FROM ${table("results")} WHERE "drawId" = ${draw.id}`),
+      execute(Prisma.sql`DELETE FROM ${table("restricted_numbers")} WHERE "drawId" = ${draw.id}`),
+      execute(Prisma.sql`DELETE FROM ${table("number_cap_overrides")} WHERE "drawId" = ${draw.id}`),
+      execute(Prisma.sql`DELETE FROM ${table("bill_attachments")} WHERE "billId" IN (${billsOfDraw})`),
+      execute(Prisma.sql`DELETE FROM ${table("bill_payments")} WHERE "billId" IN (${billsOfDraw})`),
+      execute(Prisma.sql`DELETE FROM ${table("bill_items")} WHERE "billId" IN (${billsOfDraw})`),
+      execute(Prisma.sql`DELETE FROM ${table("bills")} WHERE "drawId" = ${draw.id}`),
+      execute(Prisma.sql`DELETE FROM ${table("draws")} WHERE "id" = ${draw.id}`),
+    ];
+  });
+  await runBatch([...claims, ...audits, ...deletions]);
+  // จำนวนที่ลบอ่านจาก audit ซึ่งนับใน batch เดียวกัน คำตอบครั้งแรกกับการเรียกซ้ำจึงเป็นเลขเดียวกันเสมอ
+  const result = await previousDrawDeletion(actor, drawId);
+  if (!result) throw new Error("ลบงวดแล้วแต่อ่านบันทึกการลบไม่ได้");
+  return { storageKeys, result };
 }
 
 /**

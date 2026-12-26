@@ -1,3 +1,4 @@
+import { parseDashboardLotteryCategory } from "@/lib/dashboard/lottery-draw-filter";
 import { readBetTab, type BetTab } from "./betting";
 
 /** ค่าตัวกรองของหน้าประวัติรายการ ใช้ร่วมกันทั้งหน้าเว็บและไฟล์ CSV */
@@ -8,7 +9,7 @@ export type HistoryParams = {
   from?: string;
   to?: string;
   draw?: string;
-  /** หลายงวดที่ต้องดูพร้อมกัน เช่น หวยลาว + หวยลาวชุด family เดียวกัน */
+  /** หลายงวดที่ต้องดูพร้อมกัน เช่น งวดหวยลาวซึ่งเก็บเป็นสองงวดคู่กัน */
   draws?: string;
   agent?: string;
   scope?: string;
@@ -34,7 +35,8 @@ export function readDrawScope(value: string | undefined): DrawScope {
 
 export type ParsedHistoryFilter = {
   tab: BetTab;
-  lotteryType: "THAI_GOVERNMENT" | "LAO" | "LAO_SET" | "LAO_COMBINED" | undefined;
+  /** หวยลาวกับหวยลาวชุดเป็นตัวเลือกเดียว ลิงก์เก่าที่เลือก LAO หรือ LAO_SET จึงเห็นทั้งคู่ */
+  lotteryType: "THAI_GOVERNMENT" | "LAO_COMBINED" | undefined;
   query: string;
   from: string;
   to: string;
@@ -64,9 +66,10 @@ export function parseHistoryFilter(params: HistoryParams): ParsedHistoryFilter {
   const sort = params.sort === "oldest" || params.sort === "stake_desc" || params.sort === "payout_desc" ? params.sort : "newest";
   const from = bangkokBoundary(params.from) ? params.from ?? "" : "";
   const to = bangkokBoundary(params.to) ? params.to ?? "" : "";
+  const category = parseDashboardLotteryCategory(params.lottery);
   return {
     tab: readBetTab(params.tab),
-    lotteryType: params.lottery === "THAI_GOVERNMENT" || params.lottery === "LAO" || params.lottery === "LAO_SET" || params.lottery === "LAO_COMBINED" ? params.lottery : undefined,
+    lotteryType: category === "ALL" ? undefined : category,
     query: (params.q ?? "").trim().slice(0, 80),
     from,
     to,

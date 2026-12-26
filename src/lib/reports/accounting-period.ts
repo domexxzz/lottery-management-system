@@ -488,5 +488,5 @@ export function previousPeriodLabel(query: AccountingQuery, now = new Date()): s
 export function accountingLotterySelectionLabel(lotteries: readonly AccountingLottery[]): string {
   if (lotteries.length === ACCOUNTING_LOTTERIES.length) return "ทุกประเภท";
   if (lotteries.length === 0) return "ยังไม่ได้เลือกประเภทหวย";
-  return lotteries.includes("THAI_GOVERNMENT") ? "หวยรัฐบาล" : "หวยลาวและหวยลาวชุด";
+  return lotteries.includes("THAI_GOVERNMENT") ? "หวยรัฐบาล" : "หวยลาว";
 }

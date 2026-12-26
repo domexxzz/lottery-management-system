@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { orgScope, requireActor } from "@/lib/auth/context";
-import { createDraw, deleteDrawPermanently, lockDrawManually, reopenDrawManually, updateThaiDrawSchedule } from "@/lib/draws/service";
+import { countDrawSlips, createDraw, deleteDrawPermanently, lockDrawManually, reopenDrawManually, updateThaiDrawSchedule } from "@/lib/draws/service";
 import { createLaoDraws } from "@/lib/lao/service";
 import { AppError, ValidationError } from "@/lib/errors";
 import { addRestriction } from "@/lib/draws/restrictions";
@@ -103,11 +103,12 @@ export async function lockDrawAction(
 
   try {
     const outcome = await lockDrawManually(actor, drawId);
+    const slips = await countDrawSlips(actor, drawId, "LOCKED");
     revalidatePath("/draws");
     revalidatePath("/draws/all");
     return {
       error: null,
-      message: `ปิดงวด "${outcome.drawName}" แล้ว · ล็อกบิล ${outcome.billsLocked} ใบ · ยกเลิกร่างค้าง ${outcome.draftsCancelled} ใบ`,
+      message: `ปิดงวด "${outcome.drawName}" แล้ว · ล็อกบิล ${slips} ใบ · ยกเลิกร่างค้าง ${outcome.draftsCancelled} ใบ`,
     };
   } catch (error) {
     if (error instanceof AppError) return { error: error.message, message: null };
@@ -160,6 +161,7 @@ export async function reopenDrawAction(
 
   try {
     const outcome = await reopenDrawManually(actor, parsed.data.drawId, parsed.data.cutoffAt);
+    const slips = await countDrawSlips(actor, parsed.data.drawId, "CONFIRMED");
     revalidatePath("/draws");
     revalidatePath("/draws/all");
     revalidatePath(`/draws/${parsed.data.drawId}`);
@@ -167,7 +169,7 @@ export async function reopenDrawAction(
     revalidatePath("/bills/new");
     return {
       error: null,
-      message: `เปิดรับ "${outcome.drawName}" อีกครั้งแล้ว · คืนสถานะบิล ${outcome.billsUnlocked} ใบ`,
+      message: `เปิดรับ "${outcome.drawName}" อีกครั้งแล้ว · คืนสถานะบิล ${slips} ใบ`,
     };
   } catch (error) {
     if (error instanceof AppError) return { error: error.message, message: null };
@@ -190,7 +192,7 @@ export async function deleteDrawAction(
     revalidatePath("/reports");
     return {
       error: null,
-      message: `ลบงวด “${outcome.drawName}” และบิล ${outcome.billsDeleted} ใบแล้ว`,
+      message: `ลบงวด “${outcome.drawName}” และบิล ${outcome.slipsDeleted} ใบแล้ว`,
     };
   } catch (error) {
     if (error instanceof AppError) return { error: error.message, message: null };
@@ -198,7 +200,7 @@ export async function deleteDrawAction(
   }
 }
 
-/** สร้างงวดหวยลาวและ/หรือหวยลาวชุดของวันที่เลือก */
+/** สร้างงวดหวยลาวของวันที่เลือก ปกติเปิดรับทั้งเลข 2-3 ตัวและแบบชุด */
 export async function createLaoDrawAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const actor = await requireActor();
   const lotteryTypes = formData.getAll("lotteryType").map(String).filter((value): value is "LAO" | "LAO_SET" => value === "LAO" || value === "LAO_SET");
@@ -226,8 +228,8 @@ export async function createLaoDrawAction(_prev: ActionState, formData: FormData
     return {
       error: null,
       message: duplicates.length > 0
-        ? `สร้างงวดซ้ำแล้ว (${duplicates.join(" และ ")} ของวันนี้มีอยู่แล้ว ระบบเก็บเป็นคนละงวด)`
-        : `สร้างงวดหวยลาวแล้ว ${drawIds.length} งวด`,
+        ? "สร้างงวดซ้ำแล้ว (หวยลาวของวันนี้มีอยู่แล้ว ระบบเก็บเป็นคนละงวด)"
+        : "สร้างงวดหวยลาวแล้ว",
     };
   } catch (error) {
     if (error instanceof AppError) return { error: error.message, message: null };

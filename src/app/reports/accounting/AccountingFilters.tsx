@@ -21,7 +21,7 @@ type Category = "ALL" | AccountingCompareCategory;
 
 const CATEGORY_LABEL: Record<AccountingCompareCategory, string> = {
   THAI_GOVERNMENT: "หวยรัฐบาล",
-  LAO_COMBINED: "หวยลาวและหวยลาวชุด",
+  LAO_COMBINED: "หวยลาว",
 };
 
 const PAIRS: { a: AccountingCompareCategory; b: AccountingCompareCategory; label: string }[] = [
@@ -98,7 +98,7 @@ export function AccountingFilters({ query, range, agents, months, draws, drawA, 
   const reportRows: { category: Category; label: string; flag?: string }[] = [
     { category: "ALL", label: "ทุกประเภท" },
     { category: "THAI_GOVERNMENT", label: "หวยรัฐบาล", flag: "THAI_GOVERNMENT" },
-    { category: "LAO_COMBINED", label: "หวยลาวและหวยลาวชุด", flag: "LAO" },
+    { category: "LAO_COMBINED", label: "หวยลาว", flag: "LAO" },
   ];
 
   return <section className={`acc-filters ${pending ? "is-loading" : ""}`} aria-label="เลือกช่วงเวลาและตัวกรอง" aria-busy={pending}>

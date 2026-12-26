@@ -2,7 +2,10 @@ import type { Actor } from "@/lib/auth/context";
 import type { BillStatus, Prisma } from "@prisma/client";
 import { orgScope } from "@/lib/auth/context";
 import { prisma } from "@/lib/db";
+import { drawDisplayName } from "@/lib/bills/betting";
 import { visibleBillNumber } from "@/lib/bills/numbering";
+import { countSlips, drawFamilyKey, slipCountsByDraw, slipKeyOf, slipTallies } from "@/lib/bills/slip-sql";
+import { countVisibleDraws, recentVisibleDraws } from "@/lib/draws/family";
 import { drawSummary } from "@/lib/reports/service";
 import { sanitizeLabel } from "./sanitize";
 import { moneyDecimal, moneyText } from "@/lib/money";
@@ -245,7 +248,7 @@ export async function buildOwnerSnapshot(
     overallBillTotals,
     overallItemCount,
     overallNumberDemand,
-    overallCustomerGroups,
+    customerBills,
     overallWinningCustomers,
     overallPrizeDemand,
     allPrizeTypes,
@@ -253,7 +256,9 @@ export async function buildOwnerSnapshot(
     overallDrawGroups,
     overallAgentGroups,
     allAgents,
-    billStatusGroups,
+    allTallies,
+    countedTallies,
+    slipsByDraw,
     settlementByDraw,
   ] =
     await Promise.all([
@@ -261,16 +266,17 @@ export async function buildOwnerSnapshot(
         where: { id: actor.organizationId },
         select: { name: true, timezone: true },
       }),
-      prisma.draw.findFirst({
-        where: scope,
-        orderBy: { cutoffAt: "desc" },
-        select: { id: true, name: true, opensAt: true, cutoffAt: true },
+      recentVisibleDraws(actor.organizationId, 1).then(async ([draw]) => {
+        if (!draw) return null;
+        const { _min } = await prisma.draw.aggregate({ where: { ...scope, id: { in: draw.memberIds } }, _min: { opensAt: true } });
+        return { ...draw, opensAt: _min.opensAt ?? draw.cutoffAt };
       }),
       prisma.agent.count({ where: { ...scope, status: "ACTIVE" } }),
       prisma.billAttachment.count({ where: { ...scope, status: "PENDING" } }),
-      prisma.bill.count({
+      prisma.bill.findMany({
         where: { ...scope, cancelRequestedAt: { not: null }, cancelledAt: null },
-      }),
+        select: { id: true, slipId: true },
+      }).then(countSlips),
       prisma.billItem.count({
         where: {
           ...scope,
@@ -300,7 +306,7 @@ export async function buildOwnerSnapshot(
           },
         },
       }),
-      prisma.draw.count({ where: scope }),
+      countVisibleDraws(scope),
       prisma.bill.aggregate({
         where: countedBillWhere,
         _count: { _all: true },
@@ -313,11 +319,8 @@ export async function buildOwnerSnapshot(
         _count: { _all: true },
         _sum: { stake: true },
       }),
-      prisma.bill.groupBy({
-        by: ["title"],
-        where: countedBillWhere,
-        _count: { _all: true },
-      }),
+      // ชื่อลูกค้ากับบิลที่ซื้อ ใช้นับว่าใครซื้อซ้ำ บิลหลายประเภทหวยเป็นหนึ่งใบ
+      prisma.bill.findMany({ where: countedBillWhere, select: { id: true, slipId: true, title: true } }),
       prisma.bill.findMany({
         where: { ...countedBillWhere, items: { some: { isWinner: true } } },
         select: { title: true },
@@ -333,12 +336,7 @@ export async function buildOwnerSnapshot(
         where: scope,
         select: { id: true, name: true },
       }),
-      prisma.draw.findMany({
-        where: scope,
-        orderBy: [{ cutoffAt: "desc" }, { id: "desc" }],
-        take: DRAW_HISTORY_LIMIT,
-        select: { id: true, name: true, status: true, cutoffAt: true },
-      }),
+      recentVisibleDraws(actor.organizationId, DRAW_HISTORY_LIMIT),
       prisma.bill.groupBy({
         by: ["drawId"],
         where: countedBillWhere,
@@ -355,11 +353,9 @@ export async function buildOwnerSnapshot(
         where: scope,
         select: { id: true, code: true, name: true },
       }),
-      prisma.bill.groupBy({
-        by: ["status"],
-        where: scope,
-        _count: { _all: true },
-      }),
+      slipTallies({ organizationId: actor.organizationId }),
+      slipTallies({ organizationId: actor.organizationId, statuses: COUNTED_BILL_STATUSES }),
+      slipCountsByDraw({ organizationId: actor.organizationId }),
       // กำไรขาดทุนต่อรอบอ่านจาก Settlement ซึ่งเป็นแถวเดียวกับที่หน้ารายงานใช้
       // ไม่คำนวณเองจาก sales ลบ payout เพราะจะไม่หักคอมมิชชันและไม่ตรงกับระบบ
       prisma.settlement.groupBy({
@@ -371,7 +367,10 @@ export async function buildOwnerSnapshot(
 
   const overallSales = moneyDecimal(overallBillTotals._sum.totalStake).toNumber();
   const prizeTypeById = new Map(allPrizeTypes.map((prizeType) => [prizeType.id, prizeType.name]));
-  const repeatCustomers = overallCustomerGroups.filter((row) => row._count._all > 1).length;
+  const slipsByCustomer = new Map<string, Set<string>>();
+  for (const bill of customerBills) slipsByCustomer.set(bill.title, (slipsByCustomer.get(bill.title) ?? new Set()).add(slipKeyOf(bill)));
+  const repeatCustomers = [...slipsByCustomer.values()].filter((slips) => slips.size > 1).length;
+  const overallBillCount = countedTallies.reduce((sum, row) => sum + row.count, 0);
   const overallHighDemandNumbers = overallNumberDemand
     .map((row) => ({
       number: row.number,
@@ -406,18 +405,21 @@ export async function buildOwnerSnapshot(
    * ไม่งั้นรอบที่ยังไม่คำนวณจะถูกนับเป็นกำไร 0 แล้วชนะรอบที่ขาดทุนจริง
    */
   const drawHistoryDetails = recentDraws.map((draw) => {
-    const totals = drawTotalsById.get(draw.id);
-    const settled = settlementByDrawId.get(draw.id);
+    // หวยลาวหนึ่งงวดมีสองแถว รวมยอดของทั้งคู่ คำนวณครบทุกฝั่งที่มีบิลแล้วจึงถือว่ารู้กำไร
+    const totals = draw.memberIds.flatMap((id) => drawTotalsById.get(id) ?? []);
+    const settlements = draw.memberIds.flatMap((id) => settlementByDrawId.get(id) ?? []);
+    const settled = settlements.length > 0 && totals.every((row) => settlementByDrawId.has(row.drawId));
+    const sum = (values: (bigint | null | undefined)[]) => moneyText(values.reduce<bigint>((total, value) => total + (value ?? 0n), 0n));
     return {
       name: sanitizeLabel(draw.name),
       status: draw.status,
       cutoffAt: draw.cutoffAt.toISOString(),
-      bills: totals?._count._all ?? 0,
-      sales: moneyText(totals?._sum.totalStake),
-      prizeExpense: moneyText(totals?._sum.totalPayout),
-      commission: settled ? moneyText(settled._sum.commission) : null,
-      net: settled ? moneyText(settled._sum.net) : null,
-      settlementCalculated: settled !== undefined,
+      bills: slipsByDraw.get(drawFamilyKey(draw)) ?? 0,
+      sales: sum(totals.map((row) => row._sum.totalStake)),
+      prizeExpense: sum(totals.map((row) => row._sum.totalPayout)),
+      commission: settled ? sum(settlements.map((row) => row._sum.commission)) : null,
+      net: settled ? sum(settlements.map((row) => row._sum.net)) : null,
+      settlementCalculated: settled,
     };
   });
 
@@ -438,7 +440,7 @@ export async function buildOwnerSnapshot(
   const agentPerformanceDetails = overallAgentGroups
     .map((row) => ({
       agent: agentById.get(row.agentId),
-      bills: row._count._all,
+      bills: countedTallies.reduce((sum, tally) => sum + (tally.agentId === row.agentId ? tally.count : 0), 0),
       sales: moneyDecimal(row._sum.totalStake).toNumber(),
       prizeExpense: moneyDecimal(row._sum.totalPayout).toNumber(),
     }))
@@ -473,21 +475,21 @@ export async function buildOwnerSnapshot(
           // เพราะการแก้ผลทำให้รางวัลเดียวมีแถว APPROVED มากกว่าหนึ่ง
           prisma.result
             .findMany({
-              where: { drawId: latestDraw.id, ...scope, status: "APPROVED" },
+              where: { drawId: { in: latestDraw.memberIds }, ...scope, status: "APPROVED" },
               select: { prizeTypeId: true },
               distinct: ["prizeTypeId"],
             })
             .then((rows) => rows.length),
           prisma.result.count({
-            where: { drawId: latestDraw.id, ...scope, status: "DRAFT", version: { gt: 1 } },
+            where: { drawId: { in: latestDraw.memberIds }, ...scope, status: "DRAFT", version: { gt: 1 } },
           }),
-          prisma.settlement.count({ where: { drawId: latestDraw.id, ...scope, status: "DRAFT" } }),
+          prisma.settlement.count({ where: { drawId: { in: latestDraw.memberIds }, ...scope, status: "DRAFT" } }),
           prisma.billItem.findMany({
             where: {
               ...scope,
               bill: {
                 ...scope,
-                drawId: latestDraw.id,
+                drawId: { in: latestDraw.memberIds },
                 status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
               },
             },
@@ -503,7 +505,7 @@ export async function buildOwnerSnapshot(
               isWinner: true,
               bill: {
                 ...scope,
-                drawId: latestDraw.id,
+                drawId: { in: latestDraw.memberIds },
                 status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
               },
             },
@@ -514,7 +516,7 @@ export async function buildOwnerSnapshot(
               isWinner: true,
               bill: {
                 ...scope,
-                drawId: latestDraw.id,
+                drawId: { in: latestDraw.memberIds },
                 status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
               },
             },
@@ -531,7 +533,7 @@ export async function buildOwnerSnapshot(
           prisma.bill.findMany({
             where: {
               ...scope,
-              drawId: latestDraw.id,
+              drawId: { in: latestDraw.memberIds },
               status: { in: ["CONFIRMED", "LOCKED", "SETTLED"] },
               items: { some: { isWinner: true } },
             },
@@ -563,28 +565,28 @@ export async function buildOwnerSnapshot(
     overall: {
       scopeLabel: "ทุกงวด เฉพาะบิลที่ยืนยันแล้ว ล็อกแล้ว หรือคำนวณแล้ว",
       draws: overallDrawCount,
-      bills: overallBillTotals._count._all,
+      bills: overallBillCount,
       items: overallItemCount,
       sales: overallSales.toFixed(2),
       prizeExpense: moneyText(overallBillTotals._sum.totalPayout),
-      uniqueCustomers: overallCustomerGroups.length,
+      uniqueCustomers: slipsByCustomer.size,
       repeatCustomers,
       repeatRatePercent: (
-        overallCustomerGroups.length > 0
-          ? repeatCustomers / overallCustomerGroups.length * 100
+        slipsByCustomer.size > 0
+          ? repeatCustomers / slipsByCustomer.size * 100
           : 0
       ).toFixed(2),
       averageBill: (
-        overallBillTotals._count._all > 0
-          ? overallSales / overallBillTotals._count._all
+        overallBillCount > 0
+          ? overallSales / overallBillCount
           : 0
       ).toFixed(2),
       winningCustomers: overallWinningCustomers.length,
       highDemandNumbers: overallHighDemandNumbers,
       prizeTypeDemand: overallPrizeTypeDemand,
-      billStatusCounts: billStatusGroups.map((row) => ({
-        status: row.status,
-        count: row._count._all,
+      billStatusCounts: [...new Set(allTallies.map((row) => row.status))].map((status) => ({
+        status,
+        count: allTallies.reduce((sum, row) => sum + (row.status === status ? row.count : 0), 0),
       })),
     },
     profitability,
@@ -636,7 +638,7 @@ export async function buildOwnerSnapshot(
       details: winnerHistoryItems.map((item) => ({
         customerReference: sanitizeLabel(item.bill.title),
         billNumber: visibleBillNumber(item.bill.drawSequence),
-        drawName: sanitizeLabel(item.bill.draw.name),
+        drawName: sanitizeLabel(drawDisplayName(item.bill.draw.name)),
         drawCutoffAt: item.bill.draw.cutoffAt.toISOString(),
         prizeType: sanitizeLabel(item.prizeType.name),
         number: item.number,

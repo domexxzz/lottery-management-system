@@ -17,7 +17,10 @@ export type RestrictionRow = {
 
 export type FullNumberRow = { key: string; prizeTypeName: string; number: string; used: string };
 
-export type RestrictionPrizeOption = { id: string; code: number; name: string; digits: number; payoutRate: string };
+/** เพดานต่อเลขของงวด หวยลาวมีสองค่า: เลข 2-3 ตัว และแบบชุด */
+export type NumberCapOption = { drawId: string; label: string | null; numberCap: string };
+
+export type RestrictionPrizeOption = { id: string; drawId: string; code: number; name: string; digits: number; payoutRate: string };
 
 type RestrictionScope =
   | "THREE_TOP"
@@ -39,17 +42,17 @@ function RemoveButton({ id }: { id: string }) {
   );
 }
 
-function NumberCapForm({ drawId, numberCap, editable }: { drawId: string; numberCap: string; editable: boolean }) {
+function NumberCapForm({ drawId, label, numberCap, editable }: NumberCapOption & { editable: boolean }) {
   const [state, action, pending] = useActionState(updateNumberCapAction, INITIAL);
   return (
     <form action={action} className="number-cap-form">
       <input type="hidden" name="drawId" value={drawId} />
       <label>
-        เพดานรับต่อเลข (บาท)
-        <input name="numberCap" inputMode="decimal" defaultValue={numberCap} placeholder="ไม่จำกัด" disabled={!editable} aria-describedby="number-cap-help" />
+        {label ? `เพดานรับต่อเลข · ${label} (บาท)` : "เพดานรับต่อเลข (บาท)"}
+        <input name="numberCap" inputMode="decimal" defaultValue={numberCap} placeholder="ไม่จำกัด" disabled={!editable} aria-describedby={`number-cap-help-${drawId}`} />
       </label>
       {editable && <button type="submit" disabled={pending}>{pending ? "กำลังบันทึก…" : "บันทึกเพดาน"}</button>}
-      <small id="number-cap-help">
+      <small id={`number-cap-help-${drawId}`}>
         ยอดแทงของเลขเดียวกันในประเภทเดียวกัน รวมทุก Agent ทั้งงวด ครบเพดานแล้วเป็นเลขเต็ม ระบบปิดรับเอง · ค่าเริ่มต้น 2,000 · เว้นว่าง = ไม่จำกัด
       </small>
       {state.error && <p className="error" role="alert">{state.error}</p>}
@@ -60,19 +63,18 @@ function NumberCapForm({ drawId, numberCap, editable }: { drawId: string; number
 
 /** ตั้งเลขอั้น (จ่ายลด) และเพดานต่อเลขของงวดที่ยังเปิดรับ */
 export function RestrictionManager({
-  drawId,
   editable,
   prizeTypes,
   rows,
-  numberCap,
+  numberCaps,
   capLabel,
   fullNumbers,
 }: {
-  drawId: string;
   editable: boolean;
   prizeTypes: RestrictionPrizeOption[];
   rows: RestrictionRow[];
-  numberCap: string;
+  numberCaps: NumberCapOption[];
+  /** เช่น "เลขละ 2,000 บาท" */
   capLabel: string;
   fullNumbers: FullNumberRow[];
 }) {
@@ -115,10 +117,10 @@ export function RestrictionManager({
 
   return (
     <section className="restriction-manager" aria-label="กำหนดเลขอั้นและเลขเต็ม">
-      <NumberCapForm drawId={drawId} numberCap={numberCap} editable={editable} />
+      {numberCaps.map((cap) => <NumberCapForm key={cap.drawId} {...cap} editable={editable} />)}
       {editable ? (
         <form action={action} className="restriction-form">
-          <input type="hidden" name="drawId" value={drawId} />
+          <input type="hidden" name="drawId" value={selected?.drawId ?? ""} />
           <input type="hidden" name="restrictionScope" value={scope} />
           <input type="hidden" name="kind" value="REDUCED_RATE" />
           <label>
@@ -190,7 +192,7 @@ export function RestrictionManager({
         <section className="restriction-board is-full" aria-labelledby="restriction-full-heading">
           <header>
             <h3 id="restriction-full-heading">เลขเต็ม</h3>
-            <span>{fullNumbers.length + closedRows.length} เลข · ปิดรับ · เพดานเลขละ {capLabel}{capLabel === "ไม่จำกัด" ? "" : " บาท"}</span>
+            <span>{fullNumbers.length + closedRows.length} เลข · ปิดรับ · เพดาน{capLabel}</span>
           </header>
           {fullNumbers.length + closedRows.length === 0 ? (
             <p className="restriction-board-empty">ยังไม่มีเลขเต็ม</p>

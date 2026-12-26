@@ -48,7 +48,7 @@ export async function GET(request: Request) {
         title: `${report.selectedView === "winners" ? "บิลถูกรางวัล" : "รายการบิล"} ${report.agent.code} · ${report.agent.name}`,
         sheetName: report.selectedView === "winners" ? "บิลถูกรางวัล" : "รายการบิล",
         columns: [{ header: "เลขบิล", type: "text" }, { header: "ชื่อลูกค้า", type: "text", width: 25 }, { header: "งวด", type: "text", width: 28 }, { header: "จำนวนรายการเลข (รายการ)", type: "integer", width: 23 }, { header: "ยอดขาย (บาท)", type: "money" }, { header: "จ่ายรางวัล (บาท)", type: "money" }, { header: "วันที่สร้างบิล", type: "datetime", width: 20 }, { header: "สถานะ", type: "text", width: 16 }],
-        rows: report.bills.map((bill) => [visibleBillNumber(bill.drawSequence), bill.title, bill.draw.name, bill._count.items, moneyDecimal(bill.totalStake).toNumber(), moneyDecimal(bill.totalPayout).toNumber(), bill.createdAt, BILL_STATUS[bill.status] ?? bill.status]),
+        rows: report.bills.map((bill) => [visibleBillNumber(bill.drawSequence), bill.title, bill.drawName, bill._count.items, moneyDecimal(bill.totalStake).toNumber(), moneyDecimal(bill.totalPayout).toNumber(), bill.createdAt, BILL_STATUS[bill.status] ?? bill.status]),
       };
     } else if (report.selectedView === "settlements") {
       name = `agent-settlements_${report.agent.code}`;
@@ -74,7 +74,7 @@ export async function GET(request: Request) {
       subtitle: "ข้อมูลทั้งหมดที่ผ่านตัวกรองของรายงาน Agent",
       metadata: [
         { label: "รหัส Agent", value: report.agent.code }, { label: "ชื่อ Agent", value: report.agent.name },
-        { label: "งวด", value: report.selectedDrawId || "ทุกงวด" },
+        { label: "งวด", value: report.selectedDrawName || report.selectedDrawId || "ทุกงวด" },
         { label: "วันที่เริ่มต้น", value: report.dateFrom || "ทั้งหมด" }, { label: "วันที่สิ้นสุด", value: report.dateTo || "ทั้งหมด" },
         { label: "สถานะ Settlement", value: report.selectedSettlement },
       ],

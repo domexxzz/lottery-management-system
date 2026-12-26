@@ -3,13 +3,18 @@ import { inListSql } from "@/lib/batch";
 import type { Actor } from "@/lib/auth/context";
 import { orgScope, requirePermission } from "@/lib/auth/context";
 import { withItemCounts } from "@/lib/bills/item-counts";
+import { drawDisplayName } from "@/lib/bills/betting";
+import { drawFamilyKey, slipCountsByDraw, slipKeyOf } from "@/lib/bills/slip-sql";
+import { byLotteryType, slipStatus } from "@/lib/bills/slips";
 import { databaseSchema, prisma } from "@/lib/db";
+import { drawFilterIds, laoSideLabel, VISIBLE_DRAW_SELECT } from "@/lib/draws/family";
 import { ForbiddenError } from "@/lib/errors";
 import { ZERO, moneyDecimal, rateDecimal, sumMoney } from "@/lib/money";
 import { agentPromotionOf, promotionGroupOf, promotionStatus, promotionTargetFor } from "@/lib/agents/commission";
-import { drawCommission, settlementFactsOf, summarizeCommissionRates } from "@/lib/agents/commission-basis";
+import { drawCommission, settlementFactsOf, summarizeCommissionRates, thresholdGrossOf } from "@/lib/agents/commission-basis";
 import { listBetBills } from "@/lib/bills/service";
 import { resolveDashboardDrawScope } from "@/lib/dashboard/lottery-draw-filter";
+import { groupReportDraws, isLaoLottery } from "./draw-groups";
 import { drawDay, inRange, parseDay, todayInBangkok } from "@/lib/draws/range";
 
 const COUNTED_STATUSES: BillStatus[] = ["CONFIRMED", "LOCKED", "SETTLED"];
@@ -28,6 +33,8 @@ export type AgentReportFilter = {
 
 export type AgentRoundReportRow = {
   drawId: string;
+  /** ทุกแถวใน draws ที่เป็นงวดนี้ หวยลาวมีสองแถว */
+  drawIds: string[];
   drawName: string;
   cutoffAt: Date;
   drawStatus: string;
@@ -142,17 +149,16 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
     const draws = await prisma.draw.findMany({
       where,
       orderBy: { cutoffAt: "desc" },
-      take: 50,
-      select: { id: true, name: true, cutoffAt: true, status: true },
+      take: 100,
+      select: VISIBLE_DRAW_SELECT,
     });
     const drawIds = draws.map((draw) => draw.id);
     if (drawIds.length === 0) return [] as AgentRoundReportRow[];
 
-    const [billTotals, itemTotals, settlements] = await Promise.all([
+    const [billTotals, itemTotals, settlements, slipsByFamily] = await Promise.all([
       prisma.bill.groupBy({
         by: ["drawId"],
         where: { ...scope, agentId, drawId: { in: drawIds }, status: { in: COUNTED_STATUSES } },
-        _count: { _all: true },
         _sum: { totalStake: true, totalPayout: true },
       }),
       prisma.$queryRaw<Array<{ drawId: string; items: number; winners: number }>>(Prisma.sql`
@@ -169,36 +175,41 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
         where: { ...scope, agentId, drawId: { in: drawIds } },
         select: { drawId: true, commission: true, net: true, status: true },
       }),
+      slipCountsByDraw({ organizationId: actor.organizationId, agentId, drawIds }),
     ]);
 
     const billByDraw = new Map(billTotals.map((row) => [row.drawId, row]));
     const itemsByDraw = new Map(itemTotals.map((row) => [row.drawId, row]));
     const settlementByDraw = new Map(settlements.map((settlement) => [settlement.drawId, settlement]));
 
-    return draws.map((draw): AgentRoundReportRow => {
-      const billRow = billByDraw.get(draw.id);
-      const itemRow = itemsByDraw.get(draw.id);
-      const settlement = settlementByDraw.get(draw.id);
+    // หวยลาวหนึ่งงวดมีสองฝั่ง รวมเป็นแถวเดียว ฝั่งที่มีบิลแต่ยังไม่คำนวณทำให้ทั้งงวดยังรอผล
+    return groupReportDraws(draws).slice(0, 50).map((draw): AgentRoundReportRow => {
+      const bills = draw.memberIds.flatMap((id) => billByDraw.get(id) ?? []);
+      const items = draw.memberIds.flatMap((id) => itemsByDraw.get(id) ?? []);
+      const settled = draw.memberIds.flatMap((id) => settlementByDraw.get(id) ?? []);
+      const waiting = bills.some((row) => !settlementByDraw.has(row.drawId));
       return {
         drawId: draw.id,
+        drawIds: draw.memberIds,
         drawName: draw.name,
         cutoffAt: draw.cutoffAt,
         drawStatus: draw.status,
-        billCount: billRow?._count._all ?? 0,
-        itemCount: itemRow?.items ?? 0,
-        winnerCount: itemRow?.winners ?? 0,
-        gross: moneyDecimal(moneyDecimal(billRow?._sum.totalStake)),
-        payout: moneyDecimal(moneyDecimal(billRow?._sum.totalPayout)),
-        commission: settlement?.commission === undefined || settlement?.commission === null ? null : moneyDecimal(settlement.commission),
-        net: settlement?.net === undefined || settlement?.net === null ? null : moneyDecimal(settlement.net),
-        settlementStatus: settlement?.status ?? "PENDING",
+        billCount: slipsByFamily.get(drawFamilyKey(draw)) ?? 0,
+        itemCount: items.reduce((sum, row) => sum + row.items, 0),
+        winnerCount: items.reduce((sum, row) => sum + row.winners, 0),
+        gross: sumMoney(bills.map((row) => moneyDecimal(row._sum.totalStake))),
+        payout: sumMoney(bills.map((row) => moneyDecimal(row._sum.totalPayout))),
+        commission: settled.length ? sumMoney(settled.map((row) => moneyDecimal(row.commission))) : null,
+        net: settled.length ? sumMoney(settled.map((row) => moneyDecimal(row.net))) : null,
+        settlementStatus: waiting ? "PENDING" : SETTLEMENT_STATUSES.find((status) => settled.some((row) => row.status === status)) ?? "PENDING",
       };
     });
   }
 
+  const selectedIds = filter.drawId ? await drawFilterIds(actor, filter.drawId) : null;
   const drawWhere: Prisma.DrawWhereInput = {
     ...scope,
-    ...(filter.drawId ? { id: filter.drawId } : {}),
+    ...(selectedIds ? { id: { in: selectedIds } } : {}),
     ...((dateFrom || dateTo) ? { cutoffAt: { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } } : {}),
   };
   const hasPrevious = Boolean(dateFrom && dateTo && dateTo >= dateFrom && !filter.drawId);
@@ -223,10 +234,10 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
   const totals = totalRows(rows);
   const previousTotals = previousRows ? totalRows(applySettlementFilter(previousRows, selectedSettlement)) : null;
 
-  const includedDrawIds = rows.map((row) => row.drawId);
+  const includedDrawIds = rows.flatMap((row) => row.drawIds);
   const countedBillFilter = { ...scope, agentId, drawId: { in: includedDrawIds }, status: { in: COUNTED_STATUSES } };
   const wantsPrizes = selectedView === "prizes" && includedDrawIds.length > 0;
-  const [prizeTotals, prizeWinners, prizeTypes, bills] = await Promise.all([
+  const [prizeTotals, prizeWinners, prizeTypes, billParts] = await Promise.all([
     wantsPrizes
       ? prisma.billItem.groupBy({ by: ["prizeTypeId"], where: { bill: countedBillFilter }, _count: { _all: true }, _sum: { stake: true, payout: true } })
       : Promise.resolve([]),
@@ -242,7 +253,7 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
           },
           orderBy: { createdAt: "desc" },
           take: 200,
-          select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } } },
+          select: { id: true, slipId: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true, lotteryType: true } } },
         }))
       : Promise.resolve([]),
   ]);
@@ -263,6 +274,21 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
     })
     .sort((a, b) => a.code - b.code);
 
+  // บิลหลายประเภทหวยเป็นหนึ่งแถว ชื่องวดของหวยลาวสองฝั่งซ้ำกันจึงเหลือชื่อเดียว
+  const partsBySlip = new Map<string, typeof billParts>();
+  for (const part of billParts) partsBySlip.set(slipKeyOf(part), [...(partsBySlip.get(slipKeyOf(part)) ?? []), part]);
+  const bills = [...partsBySlip].map(([id, found]) => {
+    const parts = [...found].sort(byLotteryType);
+    return {
+      ...parts[0]!,
+      id,
+      status: slipStatus(parts),
+      drawName: [...new Set(parts.map((part) => drawDisplayName(part.draw.name)))].join(" / "),
+      totalStake: parts.reduce((sum, part) => sum + part.totalStake, 0n),
+      totalPayout: parts.reduce((sum, part) => sum + part.totalPayout, 0n),
+      _count: { items: parts.reduce((sum, part) => sum + part._count.items, 0) },
+    };
+  });
 
   return {
     agent,
@@ -273,6 +299,7 @@ export async function getAgentReport(actor: Actor, filter: AgentReportFilter) {
     bills,
     settlements: rows.filter((row) => row.settlementStatus !== "PENDING"),
     draws: allDraws,
+    selectedDrawName: rows[0] && filter.drawId ? rows[0].drawName : "",
     selectedSettlement,
     selectedView,
     dateFrom: filter.dateFrom ?? "",
@@ -336,7 +363,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
   const billsTable = Prisma.raw(`"${schema}"."bills"`);
   const itemsTable = Prisma.raw(`"${schema}"."bill_items"`);
 
-  const [billTotals, winnerTotals, settlements, winners] = await Promise.all([
+  const [billTotals, winnerTotals, settlements, winners, slipsByFamily] = await Promise.all([
     prisma.bill.groupBy({
       by: ["drawId"],
       where: billFilter,
@@ -377,6 +404,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
         draw: { select: { id: true, name: true } },
       },
     }),
+    slipCountsByDraw({ organizationId: actor.organizationId, agentId: actor.agentId, drawIds }),
   ]);
 
   const billsByDraw = new Map(billTotals.map((row) => [row.drawId, row]));
@@ -388,15 +416,17 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
    * ของเดิมใช้เรตปกติเสมอ Agent ที่ยอดถึงเกณฑ์ไปแล้วจึงเห็นตัวเลขต่ำกว่าที่จะได้จริง
    * จนกว่า Settlement จะรัน แล้วตัวเลขก็กระโดดขึ้นโดยไม่มีคำอธิบาย
    */
-  const rounds = draws.map((draw): SimpleAgentRound => {
+  const ownAgentId = actor.agentId;
+  const thresholdGross = thresholdGrossOf(draws, billTotals.map((row) => ({ agentId: ownAgentId, drawId: row.drawId, gross: moneyDecimal(row._sum.totalStake) })));
+  const sides = draws.map((draw): SimpleAgentRound => {
     const bill = billsByDraw.get(draw.id);
     const gross = moneyDecimal(bill?._sum.totalStake);
     const settlement = settlementByDraw.get(draw.id);
     const payout = moneyDecimal(bill?._sum.totalPayout);
-    const basis = drawCommission({ agent: agentPromotionOf(agent), lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross: moneyDecimal(gross), payout: moneyDecimal(payout), settlement: settlementFactsOf(settlement) });
+    const basis = drawCommission({ agent: agentPromotionOf(agent), lotteryType: draw.lotteryType, drawDay: drawDay(draw), gross: moneyDecimal(gross), promotionGross: thresholdGross(ownAgentId, draw.id), payout: moneyDecimal(payout), settlement: settlementFactsOf(settlement) });
     return {
       drawId: draw.id,
-      drawName: draw.name,
+      drawName: drawDisplayName(draw.name),
       cutoffAt: draw.cutoffAt,
       billCount: bill?._count._all ?? 0,
       winnerCount: winnersByDraw.get(draw.id) ?? 0,
@@ -410,6 +440,25 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
     };
   });
 
+  /* หวยลาวหนึ่งงวดมีสองฝั่ง ค่าคอมคิดแยกทีละฝั่งเหมือน Settlement แล้วบวกเป็นงวดเดียวที่ Agent เห็น */
+  const sideById = new Map(sides.map((side) => [side.drawId, side]));
+  const rounds = groupReportDraws(draws).map((logical): SimpleAgentRound => {
+    const members = logical.memberIds.map((id) => sideById.get(id)!);
+    const lead = members.find((side) => side.promotionApplied) ?? members[0]!;
+    return {
+      ...lead,
+      drawId: logical.id,
+      drawName: logical.name,
+      cutoffAt: logical.cutoffAt,
+      billCount: slipsByFamily.get(drawFamilyKey(logical)) ?? 0,
+      winnerCount: members.reduce((sum, side) => sum + side.winnerCount, 0),
+      gross: sumMoney(members.map((side) => side.gross)),
+      payout: sumMoney(members.map((side) => side.payout)),
+      commission: sumMoney(members.map((side) => side.commission)),
+      commissionFinal: members.every((side) => side.commissionFinal || side.billCount === 0),
+    };
+  });
+
   const today = todayInBangkok();
   const promotion = promotionStatus(agentPromotionOf(agent), today);
   /*
@@ -418,24 +467,28 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
    * งวดที่ปิดรับไปแล้วเพิ่มยอดไม่ได้ การบอกว่า "ขาดอีก 1,600" จึงไม่มีประโยชน์
    * และทำให้คนเข้าใจผิดว่ายังทำได้
    */
+  const drawById = new Map(draws.map((draw) => [draw.id, draw]));
   const promotionProgress: AgentPromotionProgress[] = promotion.state === "ACTIVE" || promotion.state === "ENDING_SOON"
-    ? draws.flatMap((draw) => {
-        if (draw.status !== "OPEN") return [];
+    ? groupReportDraws(draws).flatMap((logical) => {
+        const open = logical.memberIds.map((id) => drawById.get(id)!).filter((draw) => draw.status === "OPEN");
+        const draw = open[0];
+        if (!draw) return [];
         const day = drawDay(draw);
         if (promotion.startsOn && day < promotion.startsOn) return [];
         if (promotion.endsOn && day > promotion.endsOn) return [];
         const target = promotionTargetFor(agentPromotionOf(agent), promotionGroupOf(draw.lotteryType));
         if (!target) return [];
-        const gross = moneyDecimal(billsByDraw.get(draw.id)?._sum.totalStake);
-        const remaining = target.minGross.minus(moneyDecimal(gross));
+        // หวยลาวหนึ่งงวดมีเป้าเดียว นับยอดเลข 2-3 ตัวกับแบบชุดรวมกัน
+        const gross = thresholdGross(ownAgentId, draw.id);
+        const remaining = target.minGross.minus(gross);
         return [{
-          drawId: draw.id,
-          drawName: draw.name,
-          cutoffAt: draw.cutoffAt,
+          drawId: logical.id,
+          drawName: logical.name,
+          cutoffAt: new Date(Math.max(...open.map((side) => side.cutoffAt.getTime()))),
           gross,
           minGross: target.minGross,
           remaining: remaining.isNegative() ? ZERO : remaining,
-          reached: !moneyDecimal(gross).lessThan(target.minGross),
+          reached: !gross.lessThan(target.minGross),
           promotionRate: rateDecimal(target.rate),
           baseRate: rateDecimal(draw.lotteryType === "THAI_GOVERNMENT" ? agent.commissionRate : agent.laoCommissionRate),
         }];
@@ -449,7 +502,7 @@ export async function getSimpleAgentReport(actor: Actor, selectedDrawId?: string
     commissionFinal: rounds.every((round) => round.commissionFinal || round.billCount === 0),
   };
   /* สรุปอัตราที่ใช้จริง นับเฉพาะงวดที่มีบิล งวดเปล่าไม่ได้บอกอะไรเกี่ยวกับอัตรา */
-  const commissionRates = summarizeCommissionRates(rounds
+  const commissionRates = summarizeCommissionRates(sides
     .filter((round) => round.billCount > 0)
     .map((round) => ({
       commission: round.commission,

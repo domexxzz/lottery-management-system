@@ -87,6 +87,15 @@ export function CustomChartBuilder({ cells, initialXMetric = "gross", initialYMe
     } catch { /* ใช้ค่าเริ่มต้นเมื่อข้อมูลที่บันทึกไว้ไม่สมบูรณ์ */ }
   }, []);
 
+  // ตัวกรองที่บันทึกไว้อาจชี้งวดที่ไม่มีให้เลือกแล้ว (ลบไป หรือเป็นฝั่งแบบชุดก่อนรวมเป็นหวยลาวงวดเดียว) ตัดทิ้งไม่งั้นกราฟว่าง
+  useEffect(() => {
+    if (!drawOptions?.length) return;
+    const known = new Set(drawOptions.map((choice) => choice.id));
+    setSettings((current) => current.filters.drawIds.every((id) => known.has(id))
+      ? current
+      : { ...current, filters: { ...current.filters, drawIds: current.filters.drawIds.filter((id) => known.has(id)) } });
+  }, [drawOptions]);
+
   useEffect(() => {
     onQueryFiltersChange?.({
       drawIds: settings.filters.drawIds,
