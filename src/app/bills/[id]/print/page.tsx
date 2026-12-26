@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { getActor } from "@/lib/auth/context";
-import { getBill } from "@/lib/bills/service";
-import { prisma } from "@/lib/db";
+import { drawNameWithoutLottery, lotteryLabel } from "@/lib/bills/betting";
+import { getSlipBills, slipStatus, visibleSlipParts } from "@/lib/bills/slips";
 import { publicSlipCode } from "@/lib/bills/numbering";
 import { statusLabel } from "@/lib/bills/lifecycle";
 import { NotFoundError } from "@/lib/errors";
@@ -18,7 +18,7 @@ const BANGKOK = new Intl.DateTimeFormat("th-TH", {
 });
 
 /**
- * หน้าพิมพ์บิล
+ * หน้าพิมพ์บิล บิลหลายประเภทหวยพิมพ์รวมในใบเดียว แยกตารางต่อประเภทและมียอดรวมทั้งบิล
  *
  * ?format=slip ให้กระดาษแคบสำหรับเครื่องพิมพ์สลิป ค่าเริ่มต้นเป็น A4
  * ขนาดกระดาษคุมด้วย @page ใน print.css ไม่ได้คุมด้วย JavaScript
@@ -36,19 +36,22 @@ export default async function PrintBillPage({
   const [{ id }, { format }] = await Promise.all([params, searchParams]);
   const isSlip = format === "slip";
 
-  let bill;
+  let slip;
   try {
-    bill = await getBill(actor, id);
+    slip = await getSlipBills(actor, id);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const primaryId = bill.slipId ?? bill.id;
-  const parts = await prisma.bill.findMany({
-    where: { organizationId: actor.organizationId, agentId: bill.agentId, OR: [{ id: primaryId }, { slipId: primaryId }] },
-    select: { draw: { select: { lotteryType: true, drawDate: true, cutoffAt: true } } },
-  });
-  const billCode = publicSlipCode(bill.drawSequence, parts);
+  const bill = slip.parts.find((part) => part.id === slip.primaryId) ?? slip.parts[0]!;
+  const parts = visibleSlipParts(slip.parts);
+  const cancelledParts = slip.parts.filter((part) => !parts.includes(part));
+  const isMulti = parts.length > 1;
+  const status = slipStatus(slip.parts);
+  const grandTotal = parts.reduce((sum, part) => sum + part.totalStake, 0n);
+  const itemCount = parts.reduce((sum, part) => sum + part.items.length, 0);
+  // ใช้ทุกส่วนเหมือนหน้ารายละเอียด รหัสบนกระดาษจึงตรงกับบนจอเสมอ
+  const billCode = publicSlipCode(bill.drawSequence, slip.parts);
 
   return (
     <div className={isSlip ? "sheet sheet-slip" : "sheet sheet-a4"}>
@@ -64,8 +67,8 @@ export default async function PrintBillPage({
           <dd>{bill.title}</dd>
         </div>
         <div>
-          <dt>งวด</dt>
-          <dd>{bill.draw.name}</dd>
+          <dt>{isMulti ? "ประเภทหวย" : "งวด"}</dt>
+          <dd>{isMulti ? parts.map((part) => lotteryLabel(part.draw.lotteryType)).join(" + ") : parts[0]!.draw.name}</dd>
         </div>
         <div>
           <dt>Agent</dt>
@@ -75,59 +78,65 @@ export default async function PrintBillPage({
         </div>
         <div>
           <dt>สถานะ</dt>
-          <dd>{statusLabel(bill.status)}</dd>
+          <dd>{statusLabel(status)}</dd>
         </div>
         <div>
           <dt>เวลายืนยัน</dt>
           <dd>{bill.confirmedAt === null ? "-" : BANGKOK.format(bill.confirmedAt)}</dd>
         </div>
-        <div>
+        {!isMulti && <div>
           <dt>ปิดรับ</dt>
-          <dd>{BANGKOK.format(bill.draw.cutoffAt)}</dd>
-        </div>
+          <dd>{BANGKOK.format(parts[0]!.draw.cutoffAt)}</dd>
+        </div>}
       </dl>
 
-      <table className="sheet-items">
-        <thead>
-          <tr>
-            <th scope="col">รางวัล</th>
-            <th scope="col">เลข</th>
-            <th scope="col" className="num">
-              ยอด
-            </th>
-            {!isSlip && (
+      {parts.map((part) => <section key={part.id} className="sheet-part">
+        {isMulti && <h2 className="sheet-part-title">{lotteryLabel(part.draw.lotteryType)}<small>งวด {drawNameWithoutLottery(part.draw)} · ปิดรับ {BANGKOK.format(part.draw.cutoffAt)}</small></h2>}
+        <table className="sheet-items">
+          <thead>
+            <tr>
+              <th scope="col">รางวัล</th>
+              <th scope="col">เลข</th>
               <th scope="col" className="num">
-                อัตราจ่าย
+                ยอด
               </th>
-            )}
-          </tr>
-        </thead>
-        <tbody>
-          {bill.items.map((item) => {
-            const packageLabel = bill.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null;
-            return <tr key={item.id}>
-              <td>
-                {item.prizeType.code}. {item.prizeType.name}{packageLabel ? ` · ${packageLabel} × ${item.quantity} ชุด` : ""}
-                {item.winningPrizes.map((prize) => <small key={prize.id} className="sheet-winning-label">{prize.isPaid ? "เลือกจ่าย" : "ตรวจพบแต่ไม่จ่าย"} · {prize.prizeLabelSnapshot}: {moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท</small>)}
-              </td>
-              <td className="number-cell">{item.number}</td>
-              <td className="num">{moneyDecimal(item.stake).toFixed(2)}</td>
-              {!isSlip && <td className="num">{bill.draw.lotteryType === "LAO_SET" ? item.winningPrizes.length > 0 ? `ตรวจพบ ${item.winningPrizes.length} · จ่าย 1` : "ตามตาราง 8 รางวัล" : rateDecimal(item.payoutRateSnapshot).toFixed(4)}</td>}
-            </tr>;
-          })}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th scope="row" colSpan={2}>
-              ยอดรวม
-            </th>
-            <td className="num">{moneyDecimal(bill.totalStake).toFixed(2)}</td>
-            {!isSlip && <td />}
-          </tr>
-        </tfoot>
-      </table>
+              {!isSlip && (
+                <th scope="col" className="num">
+                  อัตราจ่าย
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {part.items.map((item) => {
+              const packageLabel = part.draw.lotteryType === "LAO_SET" ? laoSetPackageLabel(moneyDecimal(item.packagePrice ?? item.stake)) : null;
+              return <tr key={item.id}>
+                <td>
+                  {item.prizeType.code}. {item.prizeType.name}{packageLabel ? ` · ${packageLabel} × ${item.quantity} ชุด` : ""}
+                  {item.winningPrizes.map((prize) => <small key={prize.id} className="sheet-winning-label">{prize.isPaid ? "เลือกจ่าย" : "ตรวจพบแต่ไม่จ่าย"} · {prize.prizeLabelSnapshot}: {moneyDecimal(prize.payout).toNumber().toLocaleString("th-TH")} บาท</small>)}
+                </td>
+                <td className="number-cell">{item.number}</td>
+                <td className="num">{moneyDecimal(item.stake).toFixed(2)}</td>
+                {!isSlip && <td className="num">{part.draw.lotteryType === "LAO_SET" ? item.winningPrizes.length > 0 ? `ตรวจพบ ${item.winningPrizes.length} · จ่าย 1` : "ตามตาราง 8 รางวัล" : rateDecimal(item.payoutRateSnapshot).toFixed(4)}</td>}
+              </tr>;
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colSpan={2}>
+                {isMulti ? `รวม${lotteryLabel(part.draw.lotteryType)}` : "ยอดรวม"}
+              </th>
+              <td className="num">{moneyDecimal(part.totalStake).toFixed(2)}</td>
+              {!isSlip && <td />}
+            </tr>
+          </tfoot>
+        </table>
+      </section>)}
 
-      {bill.status === "CANCELLED" && (
+      {isMulti && <p className="sheet-grand-total"><span>ยอดรวมทั้งบิล · {itemCount.toLocaleString("th-TH")} รายการ</span><strong>{moneyDecimal(grandTotal).toFixed(2)} บาท</strong></p>}
+      {cancelledParts.length > 0 && <p className="sheet-part-void">ไม่รวมส่วนที่ลบแล้ว: {cancelledParts.map((part) => lotteryLabel(part.draw.lotteryType)).join(", ")}</p>}
+
+      {status === "CANCELLED" && (
         <p className="sheet-void">ลบแล้ว · {bill.cancelReason}</p>
       )}
 

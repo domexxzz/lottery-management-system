@@ -109,6 +109,34 @@
   padding-top: 2mm;
 }
 
+/* บิลหลายประเภทหวย: ตารางละประเภท ปิดท้ายด้วยยอดรวมทั้งบิล */
+.sheet-part-title {
+  margin: 0 0 1mm;
+  font-size: 1.1em;
+  break-after: avoid;
+}
+
+.sheet-part-title small {
+  display: block;
+  font-size: .8em;
+  font-weight: normal;
+}
+
+.sheet-grand-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 4mm;
+  margin: 0 0 4mm;
+  border-block: 2px solid #000;
+  padding: 2mm;
+  font-size: 1.15em;
+  font-weight: bold;
+  break-inside: avoid;
+}
+
+.sheet-grand-total strong { white-space: nowrap; }
+.sheet-part-void { margin: 0 0 4mm; font-size: .9em; }
+
 .sheet-void {
   border: 2px solid #000;
   padding: 2mm;

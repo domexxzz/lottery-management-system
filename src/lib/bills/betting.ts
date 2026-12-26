@@ -261,6 +261,12 @@ export function lotteryLabel(lotteryType: string): string {
   return LOTTERY_TYPE_LABEL[lotteryType] ?? lotteryType;
 }
 
+/** ชื่องวดที่ตัดชื่อหวยนำหน้าออก เช่น "หวยลาว 28 ธันวาคม 2569" → "28 ธันวาคม 2569" ใช้คู่กับ lotteryLabel */
+export function drawNameWithoutLottery(draw: { name: string; lotteryType: string }): string {
+  const label = lotteryLabel(draw.lotteryType);
+  return draw.name.startsWith(`${label} `) ? draw.name.slice(label.length + 1) : draw.name;
+}
+
 /** วันที่งวดแบบ 01/11/2026 ถ้างวดเก่าไม่มี drawDate ให้ใช้ชื่องวดแทน */
 export function drawDateLabel(draw: { drawDate: Date | null; name: string }): string {
   // ผู้เรียกจะเติมคำว่า "งวด" นำหน้าเอง จึงตัดคำนี้ออกจากชื่อเดิมเพื่อไม่ให้ซ้ำ

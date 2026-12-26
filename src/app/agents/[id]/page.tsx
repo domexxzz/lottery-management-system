@@ -6,9 +6,9 @@ import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { getActor, orgScope } from "@/lib/auth/context";
 import { can } from "@/lib/auth/permissions";
-import { withItemCounts } from "@/lib/bills/item-counts";
+import { listBetBills } from "@/lib/bills/service";
 import { prisma } from "@/lib/db";
-import { BET_STATUS_LABEL, betStatusOf } from "@/lib/bills/betting";
+import { BET_STATUS_LABEL, betStatusOf, drawNameWithoutLottery, lotteryLabel } from "@/lib/bills/betting";
 import { customerProfileKey } from "@/lib/customers/profile-key";
 import { DashboardIcon as Icon } from "@/app/DashboardIcon";
 import { DashboardFilters } from "@/app/DashboardFilters";
@@ -93,11 +93,12 @@ export default async function AgentProfilePage({
     ...(hasDrawFilter ? { drawId: { in: filteredDrawIds } } : {}),
   };
 
-  const [billTotals, itemTotals, winningCustomers, recentBills, billsByDraw, prizeGroups, winningItems, settlements] = await Promise.all([
-    prisma.bill.aggregate({ where: billWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
+  const [billTotals, itemTotals, winningCustomers, slips, billsByDraw, prizeGroups, winningItems, settlements] = await Promise.all([
+    prisma.bill.aggregate({ where: billWhere, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.aggregate({ where: { bill: billWhere }, _count: { _all: true } }),
     prisma.bill.findMany({ where: { ...billWhere, totalPayout: { gt: 0 } }, distinct: ["title"], select: { title: true } }),
-    withItemCounts(prisma.bill.findMany({ where: billWhere, orderBy: { createdAt: "desc" }, skip: (billPage - 1) * billPageSize, take: billPageSize, select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, totalPayout: true, createdAt: true, draw: { select: { name: true } } } })),
+    // บิลหลายประเภทหวยเป็นหนึ่งใบ รวมและแบ่งหน้าแบบเดียวกับหน้ารายการบิล
+    listBetBills(actor, { tab: "ALL", agentId: agent.id, drawIds: hasDrawFilter ? filteredDrawIds : undefined, page: billPage, pageSize: billPageSize }),
     prisma.bill.groupBy({ by: ["drawId"], where: billWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.groupBy({ by: ["prizeTypeId"], where: { bill: billWhere }, _count: { _all: true }, _sum: { stake: true, payout: true } }),
     prisma.billItem.count({ where: { bill: billWhere, isWinner: true } }),
@@ -106,7 +107,8 @@ export default async function AgentProfilePage({
 
   const gross = moneyDecimal(billTotals._sum.totalStake).toNumber();
   const payout = moneyDecimal(billTotals._sum.totalPayout).toNumber();
-  const billCount = billTotals._count._all;
+  const recentBills = slips.bills;
+  const billCount = slips.total;
   const itemCount = itemTotals._count._all;
   const winnerCount = new Set(winningCustomers.map((bill) => bill.title.trim().toLocaleLowerCase("th-TH"))).size;
   const commissionRate = rateDecimal(agent.commissionRate).toNumber();
@@ -252,7 +254,7 @@ export default async function AgentProfilePage({
                 <p><small>ชื่อ Agent</small><strong>{agent.code} · {agent.name}</strong></p>
               </div>
               <div className="agent-bill-numbers">
-                <div><small>🇹🇭 งวด</small><strong>{bill.draw.name}</strong></div>
+                <div><small>{bill.parts.length > 1 ? `${bill.parts.length} ประเภทหวยในบิลนี้` : "งวด"}</small>{bill.parts.map((part) => <strong key={part.id}>{lotteryLabel(part.draw.lotteryType)} · {drawNameWithoutLottery(part.draw)}{part.status === "CANCELLED" ? " (ลบแล้ว)" : ""}</strong>)}</div>
                 <div><small>ยอดเดิมพัน</small><strong>{MONEY.format(moneyDecimal(bill.totalStake).toNumber())} บาท</strong></div>
                 <div><small>จำนวนเลข</small><strong>{bill._count.items.toLocaleString("th-TH")} รายการ</strong></div>
                 <div><small>เงินรางวัล</small><strong className={payout > 0 ? "is-won" : undefined}>{payout > 0 ? `${MONEY.format(payout)} บาท` : "—"}</strong></div>

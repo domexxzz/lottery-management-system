@@ -7,6 +7,8 @@ import { addRestriction } from "@/lib/draws/restrictions";
 import { BillItemsRejectedError } from "@/lib/errors";
 import { LAO_PRIZE_TYPES } from "@/lib/lao/rules";
 import { createLaoDraws } from "@/lib/lao/service";
+import { loadManagementDashboard } from "@/lib/dashboard/management";
+import { getSlipBills, recentSlips } from "./slips";
 import { exportBetBills, listBetBills, placeBill, placeSlip } from "./service";
 import { moneyDecimal, toRateE4, toSatang } from "@/lib/money";
 
@@ -213,5 +215,61 @@ describe("บิลเดียวหลายประเภทหวย", () =
     expect(again.bills.map((row) => row.billId)).toEqual(first.bills.map((row) => row.billId));
     expect(again.slipId).toBe(first.slipId);
     expect(await prisma.bill.count()).toBe(2);
+  });
+});
+
+describe("หน้าที่แสดงบิลนับบิลหลายประเภทหวยเป็นใบเดียว", () => {
+  const threeLotteries = (title: string) => placeSlip(f.actors.AGENT1, {
+    title,
+    parts: [
+      { drawId: lao, items: [bet(pt[101]!, "123", "10")] },
+      { drawId: laoSet, items: [bet(pt[201]!, "1234", "30")] },
+      { drawId: f.draw.id, items: [bet(f.prizeTypes.threeTop.id, "456", "20"), bet(f.prizeTypes.threeTop.id, "456", "20")] },
+    ],
+  });
+  const agentScope = () => ({ organizationId: f.org.id, agentId: f.agents.agent1.id });
+
+  test("บิลล่าสุดได้หนึ่งแถวต่อหนึ่งใบ ยอดและจำนวนรายการรวมทุกประเภท แม้กรองงวดเดียว", async () => {
+    const mixed = await threeLotteries("ไทยลาวรวมกัน");
+    await placeSlip(f.actors.AGENT1, { title: "ลาวอย่างเดียว", parts: [{ drawId: lao, items: [bet(pt[101]!, "999", "5")] }] });
+
+    const slips = await recentSlips(f.org.id, agentScope(), 5);
+    expect(slips.map((slip) => slip.title)).toEqual(["ลาวอย่างเดียว", "ไทยลาวรวมกัน"]);
+    expect(slips[1]).toMatchObject({ id: mixed.slipId, drawSequence: 1, status: "CONFIRMED", totalStake: 8000n, _count: { items: 4 } });
+    expect(slips[1]!.parts.map((part) => part.draw.lotteryType)).toEqual(["THAI_GOVERNMENT", "LAO", "LAO_SET"]);
+
+    // งวดหวยลาวชุดอยู่ในส่วนรองของบิล ต้องได้ทั้งใบและลิงก์ไปใบหลัก
+    const byDraw = await recentSlips(f.org.id, { ...agentScope(), drawId: laoSet }, 5);
+    expect(byDraw.map((slip) => [slip.id, slip.totalStake])).toEqual([[mixed.slipId, 8000n]]);
+  });
+
+  test("ขอกี่ใบได้เท่านั้น แม้ทุกใบมีครบสามประเภท", async () => {
+    for (let index = 0; index < 4; index += 1) await threeLotteries(`ใบที่ ${index}`);
+    expect((await recentSlips(f.org.id, agentScope(), 3)).map((slip) => slip.title)).toEqual(["ใบที่ 3", "ใบที่ 2", "ใบที่ 1"]);
+    const dashboard = await loadManagementDashboard(f.actors.OWNER, {});
+    expect(dashboard.recentBills.map((bill) => bill.parts.length)).toEqual([3, 3, 3, 3]);
+  });
+
+  test("สถานะทั้งใบคือส่วนที่คืบหน้าน้อยสุด ส่วนที่ลบแล้วไม่นับยอด", async () => {
+    const mixed = await threeLotteries("สถานะต่างกัน");
+    const partOf = (drawId: string) => mixed.bills.find((bill) => bill.drawId === drawId)!.billId;
+    await prisma.bill.update({ where: { id: partOf(lao) }, data: { status: "SETTLED" } });
+    await prisma.bill.update({ where: { id: partOf(laoSet) }, data: { status: "CANCELLED" } });
+    const [slip] = await recentSlips(f.org.id, agentScope(), 5);
+    expect(slip).toMatchObject({ status: "CONFIRMED", totalStake: 5000n, _count: { items: 3 } });
+
+    // ลบทั้งใบ: ยังแสดงยอดเดิมไว้ดูย้อนหลัง
+    await prisma.bill.updateMany({ where: { organizationId: f.org.id }, data: { status: "CANCELLED" } });
+    expect((await recentSlips(f.org.id, agentScope(), 5))[0]).toMatchObject({ status: "CANCELLED", totalStake: 8000n });
+  });
+
+  test("ใบพิมพ์ได้ครบทุกประเภทไม่ว่าเปิดจากส่วนไหน และ Agent อื่นเปิดไม่ได้", async () => {
+    const mixed = await threeLotteries("พิมพ์รวม");
+    for (const { billId } of mixed.bills) {
+      const slip = await getSlipBills(f.actors.AGENT1, billId);
+      expect(slip.primaryId).toBe(mixed.slipId);
+      expect(slip.parts.map((part) => [part.draw.lotteryType, part.items.length])).toEqual([["THAI_GOVERNMENT", 2], ["LAO", 1], ["LAO_SET", 1]]);
+      await expect(getSlipBills(f.actors.AGENT2, billId)).rejects.toThrow("ไม่พบบิล");
+    }
   });
 });

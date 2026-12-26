@@ -1,3 +1,4 @@
+import { recentSlips } from "@/lib/bills/slips";
 import { Prisma } from "@prisma/client";
 import type { BillStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -106,12 +107,7 @@ export async function loadManagementDashboard(actor: Actor, filters: DashboardFi
     prisma.bill.aggregate({ where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
     prisma.billItem.count({ where: { bill: moneyWhere } }),
     prisma.bill.groupBy({ by: ["agentId", "drawId"], where: moneyWhere, _count: { _all: true }, _sum: { totalStake: true, totalPayout: true } }),
-    prisma.bill.findMany({
-      where: listWhere,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 5,
-      select: { id: true, drawSequence: true, title: true, status: true, totalStake: true, createdAt: true, agent: { select: { code: true, name: true } } },
-    }),
+    recentSlips(actor.organizationId, listWhere, 5),
     prisma.bill.groupBy({ by: ["title"], where: { ...moneyWhere, totalPayout: { gt: 0 } }, _count: { _all: true } }),
     prisma.draw.count({ where: { ...scope, status: "SETTLED", ...(drawScope.drawIds === undefined ? {} : { id: { in: drawScope.drawIds } }) } }),
     prisma.bill.count({ where: { ...listWhere, cancelRequestedAt: { not: null }, cancelledAt: null } }),
