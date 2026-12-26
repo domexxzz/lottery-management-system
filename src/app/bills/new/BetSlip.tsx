@@ -7,6 +7,7 @@ import {
   addEntries,
   buildEntries,
   compactRate,
+  duplicateEntryIndexes,
   entryKey,
   groupPrizeTypes,
   MIN_STAKE_PER_ITEM,
@@ -499,27 +500,19 @@ export function BetSlip({
     const accepted = built
       .filter((entry) => restrictionOf(entry, targetDraw)?.kind !== "CLOSED")
       .map((entry) => ({ ...entry, quantity: isLaoSet ? packageQuantity : 1 }));
-    const isThai = lottery?.type === "THAI_GOVERNMENT";
-    const hasThaiDuplicate = isThai && accepted.some((addition) => {
-      const rule = rules.get(addition.prizeTypeId);
-      if (!rule) return false;
-      const key = entryKey(addition.prizeTypeId, addition.number, rule.matchRule);
-      return entries.some((entry) => {
-        const existingRule = rules.get(entry.prizeTypeId);
-        return entry.drawId === targetDraw
-          && existingRule !== undefined
-          && entryKey(entry.prizeTypeId, entry.number, existingRule.matchRule) === key;
-      });
+    const addedKeys = new Set(accepted.flatMap((entry) => {
+      const rule = rules.get(entry.prizeTypeId);
+      return rule ? [entryKey(entry.prizeTypeId, entry.number, rule.matchRule)] : [];
+    }));
+    const hasDuplicate = entries.some((entry) => {
+      const rule = rules.get(entry.prizeTypeId);
+      return entry.drawId === targetDraw && rule !== undefined && addedKeys.has(entryKey(entry.prizeTypeId, entry.number, rule.matchRule));
     });
-    // หวยทั่วไปยังรวมยอดเลขซ้ำตามพฤติกรรมเดิม แต่หวยลาวชุดเก็บทุกครั้งที่กด
-    // เป็นคนละ Bet Record แม้เลขและราคาชุดจะเหมือนกัน เพื่อให้ Audit ย้อนกลับได้
-    setEntries((current) => {
-      const sameDraw = current.filter((entry) => entry.drawId === targetDraw);
-      const merged = isLaoSet
-        ? [...sameDraw, ...accepted].map((entry) => ({ ...entry, drawId: targetDraw }))
-        : addEntries(sameDraw, accepted, rules, { mergeDuplicates: !isThai }).map((entry) => ({ ...entry, drawId: targetDraw }));
-      return [...current.filter((entry) => entry.drawId !== targetDraw), ...merged];
-    });
+    // ทุกหวยเก็บทุกครั้งที่กดเป็นคนละรายการ เลขซ้ำติดป้ายเตือนแทนการรวมยอด
+    setEntries((current) => [
+      ...current.filter((entry) => entry.drawId !== targetDraw),
+      ...addEntries(current.filter((entry) => entry.drawId === targetDraw), accepted, rules).map((entry) => ({ ...entry, drawId: targetDraw })),
+    ]);
     if (blocked.length > 0) {
       const names = blocked.map((entry) => `${rules.get(entry.prizeTypeId)?.name ?? ""} ${entry.number}`).join(", ");
       setNotice({ tone: "error", text: `เลขเต็ม ปิดรับแล้ว: ${names}` });
@@ -527,16 +520,17 @@ export function BetSlip({
       const reduced = accepted.filter((entry) => restrictionOf(entry, targetDraw)?.kind === "REDUCED_RATE");
       setNotice({
         tone: "info",
-        text: reduced.length > 0
+        text: (reduced.length > 0
           ? `เพิ่ม ${accepted.length} รายการ · เลขอั้น ${reduced.length} รายการจ่ายตามอัตราที่ลดลง`
           : isLaoSet
             ? `เพิ่มเลข ${numberValue} ชุด ${amount} บาท × ${packageQuantity} ชุด รวม ${money(amount * packageQuantity)} บาท`
-            : hasThaiDuplicate
-              ? `เพิ่มเลข ${numberValue} เป็นรายการใหม่ · พบรายการซ้ำในบิล`
-            : `เพิ่มเลข ${numberValue} แล้ว ${accepted.length} รายการ`,
+            : hasDuplicate
+              ? `เพิ่มเลข ${numberValue} เป็นรายการใหม่`
+              : `เพิ่มเลข ${numberValue} แล้ว ${accepted.length} รายการ`)
+          + (hasDuplicate ? " · พบรายการซ้ำในบิล" : ""),
       });
     }
-  }, [group, selectedIds, amount, packageQuantity, reverse, restrictionOf, rules, draw, isLaoSet, lottery, entries]);
+  }, [group, selectedIds, amount, packageQuantity, reverse, restrictionOf, rules, draw, isLaoSet, entries]);
 
   // เก็บค่าล่าสุดใน ref ด้วย เพราะการกดเลขครบหลักต้องเพิ่มรายการทันทีครั้งเดียว
   // ห้ามทำ side effect ใน state updater ซึ่ง React อาจเรียกซ้ำใน Strict Mode
@@ -651,19 +645,7 @@ export function BetSlip({
     }
     return counts;
   }, [entries, lotteryByPrize]);
-  const duplicateThaiEntryIndexes = useMemo(() => {
-    const seen = new Set<string>();
-    const duplicates = new Set<number>();
-    entries.forEach((entry, index) => {
-      const owner = lotteryByPrize.get(entry.prizeTypeId);
-      const rule = rules.get(entry.prizeTypeId);
-      if (owner?.type !== "THAI_GOVERNMENT" || !rule) return;
-      const key = `${entry.drawId}:${entryKey(entry.prizeTypeId, entry.number, rule.matchRule)}`;
-      if (seen.has(key)) duplicates.add(index);
-      else seen.add(key);
-    });
-    return duplicates;
-  }, [entries, lotteryByPrize, rules]);
+  const duplicateIndexes = useMemo(() => duplicateEntryIndexes(entries, rules), [entries, rules]);
   // งวดที่มีรายการแต่ปิดรับไปแล้ว ส่งบิลไม่ได้จนกว่าจะลบรายการของงวดนั้น
   const closedEntryGroups = entryGroups.filter((row) => !row.draw?.open);
 
@@ -918,7 +900,7 @@ export function BetSlip({
                     {section.lottery?.type === "LAO_SET" && <em className="bs-entry-package">{laoSetPackageLabel(entry.stake)} × {entry.quantity ?? 1} ชุด</em>}
                     <span className="bs-entry-number">{entry.number}</span>
                     {restriction?.kind === "REDUCED_RATE" && <em className="bs-entry-reduced">อั้น {compactRate(restriction.payoutRate ?? "0")}</em>}
-                    {duplicateThaiEntryIndexes.has(index) && <em className="bs-entry-duplicate">รายการซ้ำ</em>}
+                    {duplicateIndexes.has(index) && <em className="bs-entry-duplicate">รายการซ้ำ</em>}
                     {rejectedReason && <small className="bs-entry-rejected">รับไม่ได้: {rejectedReason}</small>}
                   </span>
                   {editing === index && section.lottery?.type !== "LAO_SET" ? (

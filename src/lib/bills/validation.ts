@@ -50,7 +50,6 @@ export type ValidationIssue = {
     | "STAKE_BELOW_MINIMUM"
     | "STAKE_NOT_ALLOWED"
     | "STAKE_OVER_ITEM_LIMIT"
-    | "DUPLICATE_ITEM"
     | "NUMBER_CLOSED"
     | "NUMBER_FULL"
     | "OVER_PER_NUMBER_LIMIT"
@@ -92,10 +91,10 @@ function validateNumberFormat(
 }
 
 /**
- * คีย์สำหรับตรวจรายการซ้ำ
+ * คีย์ของเลขหนึ่งเลขในรางวัลหนึ่งประเภท ใช้รวมยอดต่อเลข เพดาน และเลขอั้น
  *
  * รางวัลแบบโต๊ด (matchRule = PERMUTATION) ถือว่า 123 กับ 321 เป็นเลขเดียวกัน
- * จึงเรียงหลักก่อนทำคีย์ ไม่งั้นผู้ใช้แทงซ้ำโดยไม่รู้ตัวและจ่ายสองเท่า
+ * จึงเรียงหลักก่อนทำคีย์ ไม่งั้นยอดของเลขเดียวกันถูกนับแยกและทะลุเพดานได้
  */
 export function dedupeKey(prizeTypeId: string, numberValue: string, matchRule: MatchRule): string {
   // รางวัลโต๊ดเท่านั้นที่ถือว่าสลับตำแหน่งแล้วเป็นเลขเดียวกัน
@@ -159,7 +158,6 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
     });
   }
 
-  const seen = new Set<string>();
   const stakePerNumber = new Map<string, Prisma.Decimal>();
   let billTotal = ZERO;
 
@@ -245,22 +243,8 @@ export function validateBill(input: ValidateInput): ValidationIssue[] {
         });
       }
     }
-    // หวยลาวชุดเก็บทุกครั้งที่กดซื้อเป็นคนละ BillItem แม้เลขและราคาชุดจะเหมือนกัน
-    // Settlement จะรวม quantity ชั่วคราวตาม Bill + เลข + ราคาชุดตอนคำนวณเท่านั้น
-    const duplicateKey = isLaoSet
-      ? `${key}:package-${packagePrice?.toFixed(2) ?? "invalid"}`
-      : key;
-    // หวยไทยตั้งใจเก็บการกดเลขเดิมซ้ำเป็นคนละรายการเพื่อให้ตรวจย้อนหลังได้
-    // ประเภทอื่นยังคงปฏิเสธรายการซ้ำตามพฤติกรรมเดิม
-    if (!isLaoSet && input.draw.lotteryType !== "THAI_GOVERNMENT" && seen.has(duplicateKey)) {
-      issues.push({
-        itemIndex: index,
-        code: "DUPLICATE_ITEM",
-        message: `รายการที่ ${index + 1}: ซ้ำกับรายการก่อนหน้า (${rule.name} ${item.number}${duplicateKey === key ? "" : ` ชุด ${packagePrice?.toFixed(0) ?? "-"} บาท`})`,
-      });
-    }
-    seen.add(duplicateKey);
-
+    // เลขซ้ำในบิลเดียวกันรับได้ทุกประเภทหวย เก็บเป็นคนละรายการเพื่อให้ตรวจย้อนหลังได้
+    // หน้าสร้างบิลติดป้ายเตือน ส่วนวงเงินต่อเลขและเพดานงวดยังรวมทุกรายการของเลขนั้น
     stakePerNumber.set(key, (stakePerNumber.get(key) ?? ZERO).plus(item.stake));
     billTotal = billTotal.plus(item.stake);
   }

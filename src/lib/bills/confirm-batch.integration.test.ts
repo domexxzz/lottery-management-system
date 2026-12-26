@@ -123,26 +123,16 @@ describe("แข่งกับการเปลี่ยนแปลงอื�
   });
 
   /*
-   * บันทึกรายการบิลร่างซ้ำพร้อมกัน (กดบันทึกรัว ๆ) ทำให้รายการซ้อนกันได้ เพราะ replaceDraftItems
-   * ยังไม่ได้ย้ายเป็น batch (Phase 3) และเส้นทางนี้มีอยู่บน production ด้วย
-   * เทสนี้ล็อกด่านที่กันไม่ให้ความเสียหายกลายเป็นเงิน: บิลที่รายการซ้อนกันยืนยันไม่ได้
-   * เพราะ validateBill ปฏิเสธรายการซ้ำ ยอดที่ซ้อนจึงไม่ถูกนับเป็นยอดขายหรือยอดต่อเลข
+   * บันทึกรายการบิลร่างซ้ำพร้อมกัน (กดบันทึกรัว ๆ) ต้องเหลือรายการชุดเดียว
+   * validateBill รับเลขซ้ำได้แล้ว ถ้ารายการซ้อนกันจากการแข่งกันเขียน จะไม่มีด่านไหนกันอีก
+   * replaceDraftItems ที่เป็น batch จึงเป็นด่านเดียวของเรื่องนี้
    */
-  test("รายการที่ซ้อนกันจากการบันทึกซ้ำพร้อมกัน ยืนยันไม่ได้ และไม่ถูกนับเป็นยอด", async () => {
+  test("บันทึกรายการซ้ำพร้อมกันเหลือชุดเดียว และยืนยันด้วยยอดจริงยอดเดียว", async () => {
     const billId = await draft("บันทึกรัว", [bet("123", "10")]);
     await Promise.allSettled(Array.from({ length: 5 }, () => replaceDraftItems(f.actors.AGENT1, billId, [bet("456", "30")])));
 
-    const items = await prisma.billItem.count({ where: { billId } });
-    if (items === 1) {
-      // หลัง Phase 3 ย้าย replaceDraftItems แล้ว รายการต้องไม่ซ้อน และยืนยันได้ด้วยยอดจริงยอดเดียว
-      expect((await confirmBill(f.actors.AGENT1, billId)).totalStake).toBe("30.00");
-      return;
-    }
-    // ระหว่างนี้รายการซ้อนกันได้จริง ต้องยืนยันไม่ได้ และไม่มีอะไรถูกนับ
-    await expect(confirmBill(f.actors.AGENT1, billId)).rejects.toThrow(/ซ้ำกับรายการก่อนหน้า/);
-    expect((await prisma.bill.findUniqueOrThrow({ where: { id: billId } })).status).toBe("DRAFT");
-    expect(await prisma.numberUsage.count({ where: { drawId: f.draw.id } })).toBe(0);
-    expect(await confirmAudits(billId)).toBe(0);
+    expect(await prisma.billItem.count({ where: { billId } })).toBe(1);
+    expect((await confirmBill(f.actors.AGENT1, billId)).totalStake).toBe("30.00");
   });
 
   test("ยืนยันพร้อมกับปิดงวด ไม่มีบิลที่ยืนยันค้างอยู่ในงวดที่ปิดแล้ว", async () => {

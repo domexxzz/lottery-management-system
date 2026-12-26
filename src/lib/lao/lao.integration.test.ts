@@ -365,6 +365,32 @@ describe("ลงผล 489441 (งวด 17 พ.ย. 2569) และคำนว
       .toEqual([[30, 5, 127_500], [60, 4, 204_000], [120, 2, 204_000]]);
   });
 
+  test("หวยลาวกดเลขเดิมซ้ำ: เก็บแยกรายการ จ่ายทุกรายการ และเพดานรวมทุกรายการ", async () => {
+    const placed = await placeBill(f.actors.AGENT1, {
+      drawId: lao.id,
+      title: "กดซ้ำ",
+      items: [bet(101, "441", "50"), bet(101, "441", "50"), bet(101, "441", "20"), bet(102, "144", "10"), bet(102, "441", "10")],
+    });
+    const single = await placeBill(f.actors.AGENT1, {
+      drawId: lao.id,
+      title: "แถวเดียวยอดเท่ากัน",
+      items: [bet(101, "441", "120"), bet(102, "144", "20")],
+    });
+    expect(await prisma.billItem.count({ where: { billId: placed.billId } })).toBe(5);
+    // แต่ละรายการไม่เกินเพดาน 2,000 แต่รวมกันเกิน ต้องไม่รับทั้งบิล
+    await expect(placeBill(f.actors.AGENT1, { drawId: lao.id, title: "เกินเพดาน", items: [bet(101, "555", "1500"), bet(101, "555", "1500")] }))
+      .rejects.toThrow(/เลขเต็ม/);
+    expect(await prisma.bill.count({ where: { drawId: lao.id } })).toBe(2);
+
+    await lockDrawManually(f.actors.ADMIN, lao.id);
+    await enterLaoResult(f.actors.ADMIN, lao.id, "489441");
+    await calculateSettlement(f.actors.ADMIN, lao.id);
+    const payoutOf = async (billId: string) => moneyDecimal((await prisma.bill.findUniqueOrThrow({ where: { id: billId } })).totalPayout).toFixed(2);
+    expect(Number(await payoutOf(placed.billId))).toBeGreaterThan(0);
+    expect(await payoutOf(placed.billId)).toBe(await payoutOf(single.billId));
+    expect(await prisma.billItem.count({ where: { billId: placed.billId, isWinner: true } })).toBe(5);
+  });
+
   test("เลขและราคาชุดเดิมซื้อซ้ำ: เก็บ 2 Bet Records แต่รวม 6 ชุดตอนคำนวณ", async () => {
     const placed = await placeBill(f.actors.AGENT1, {
       drawId: laoSet.id,

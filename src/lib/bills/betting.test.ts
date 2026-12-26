@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  addEntries,
+  addEntries, duplicateEntryIndexes,
   betStatusOf,
   buildEntries,
   compactRate,
@@ -97,41 +97,25 @@ describe("buildEntries", () => {
 });
 
 describe("addEntries", () => {
-  test("เลขกับประเภทเดียวกันรวมยอดแทนการเพิ่มแถวซ้ำ", () => {
-    const first = addEntries([], [{ prizeTypeId: "p1", number: "483", stake: 50 }], rules);
-    const second = addEntries(first, [{ prizeTypeId: "p1", number: "483", stake: 20 }], rules);
-    expect(second).toEqual([{ prizeTypeId: "p1", number: "483", stake: 70 }]);
-  });
-
-  test("เพิ่มเลขเดิมซ้ำแล้วรวมยอดโดยไม่จำกัดยอดต่อรายการ", () => {
-    const result = addEntries(
-      [{ prizeTypeId: "p1", number: "483", stake: 900 }],
-      [{ prizeTypeId: "p1", number: "483", stake: 500 }],
-      rules,
-    );
-    expect(result).toEqual([{ prizeTypeId: "p1", number: "483", stake: 1400 }]);
-  });
-
-  test("โหมดหวยไทยเก็บเลขซ้ำเป็นรายการใหม่โดยไม่รวมยอด", () => {
-    const result = addEntries(
-      [{ prizeTypeId: "p1", number: "483", stake: 900 }],
-      [{ prizeTypeId: "p1", number: "483", stake: 500 }],
-      rules,
-      { mergeDuplicates: false },
-    );
-    expect(result).toEqual([
-      { prizeTypeId: "p1", number: "483", stake: 900 },
-      { prizeTypeId: "p1", number: "483", stake: 500 },
+  test("กดเลขเดิมซ้ำเก็บเป็นรายการใหม่ ไม่รวมยอด และจำจำนวนชุดของแต่ละรายการ", () => {
+    const first = addEntries([], [{ prizeTypeId: "p1", number: "483", stake: 30, quantity: 5 }], rules);
+    expect(addEntries(first, [{ prizeTypeId: "p1", number: "483", stake: 30, quantity: 1 }], rules)).toEqual([
+      { prizeTypeId: "p1", number: "483", stake: 30, quantity: 5 },
+      { prizeTypeId: "p1", number: "483", stake: 30, quantity: 1 },
     ]);
   });
 
-  test("รางวัลโต๊ดถือว่าเลขสลับหลักเป็นเลขเดียวกัน", () => {
-    const merged = addEntries(
-      [{ prizeTypeId: "p2", number: "483", stake: 10 }],
-      [{ prizeTypeId: "p2", number: "348", stake: 5 }],
-      rules,
-    );
-    expect(merged).toEqual([{ prizeTypeId: "p2", number: "483", stake: 15 }]);
+  test("ป้ายรายการซ้ำ: ติดตั้งแต่รายการที่สอง ไม่ดูยอดเงิน แยกตามงวดและประเภท", () => {
+    const entry = (drawId: string, prizeTypeId: string, number: string, stake = 10) => ({ drawId, prizeTypeId, number, stake });
+    expect([...duplicateEntryIndexes([
+      entry("d1", "p1", "483"),
+      entry("d1", "p1", "483", 50), // ซ้ำแม้ยอดต่างกัน
+      entry("d1", "p1", "348"), // ตัวตรงสลับหลักเป็นคนละเลข
+      entry("d1", "p2", "483"), // คนละประเภท
+      entry("d1", "p2", "348"), // โต๊ดสลับหลักเป็นเลขเดียวกัน
+      entry("d2", "p1", "483"), // คนละงวด
+      entry("d1", "p1", "483"),
+    ], rules)]).toEqual([1, 4, 6]);
   });
 
   test("รายการตรงตัวแทนเลขสลับเดิม และเลขสลับใหม่ไม่ซ้ำรายการตรงตัว", () => {

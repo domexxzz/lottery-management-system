@@ -191,15 +191,14 @@ describe("รายการซ้ำ", () => {
     })).toEqual([]);
   });
 
-  test("หวยประเภทอื่นยังปฏิเสธเลขซ้ำตามเดิม", () => {
-    const issues = run({
+  test("หวยลาวรับเลขซ้ำในประเภทเดียวกันเป็นคนละรายการเหมือนหวยรัฐบาล", () => {
+    expect(run({
       draw: { ...OPEN_DRAW, lotteryType: "LAO" },
       items: [
         { prizeTypeId: THREE_TOP.id, number: "123", stake: d("100") },
         { prizeTypeId: THREE_TOP.id, number: "123", stake: d("50") },
       ],
-    });
-    expect(codes(issues)).toContain("DUPLICATE_ITEM");
+    })).toEqual([]);
   });
 
   test("รางวัลไม่ใช่โต๊ด: 123 กับ 321 เป็นคนละเลข", () => {
@@ -239,9 +238,8 @@ describe("วงเงิน Agent", () => {
       ],
       perNumberLimit: d("500"),
     });
-    // หวยไทยเก็บเป็นคนละรายการ แต่ยังรวม exposure ของเลขโต๊ดเดียวกันเป็น 600
-    expect(codes(issues)).not.toContain("DUPLICATE_ITEM");
-    expect(codes(issues)).toContain("OVER_PER_NUMBER_LIMIT");
+    // เก็บเป็นคนละรายการ แต่ยังรวม exposure ของเลขโต๊ดเดียวกันเป็น 600
+    expect(codes(issues)).toEqual(["OVER_PER_NUMBER_LIMIT"]);
   });
 
   test("ปฏิเสธเมื่อยอดรวมทั้งรอบเกินวงเงิน", () => {

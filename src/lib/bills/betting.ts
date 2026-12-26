@@ -73,16 +73,14 @@ export function permutations(numberValue: string): string[] {
 }
 
 /**
- * เพิ่มรายการเข้าโพย ถ้าเลขกับประเภทเดียวกันมีอยู่แล้วให้รวมยอดแทนการเพิ่มแถวซ้ำ
- * เพราะฝั่ง server ปฏิเสธรายการซ้ำในบิลเดียวกัน
+ * เพิ่มรายการเข้าโพย ทุกครั้งที่กดเป็นคนละรายการ แม้เลขกับประเภทจะเหมือนรายการเดิม
+ * ใช้เหมือนกันทุกประเภทหวย เพื่อให้ตรวจย้อนหลังได้ว่ากดกี่ครั้ง ครั้งละเท่าไร
  */
 export function addEntries(
   current: readonly BetEntry[],
   additions: readonly BetEntry[],
   prizeTypes: ReadonlyMap<string, BetPrizeType>,
-  options: { mergeDuplicates?: boolean } = {},
 ): BetEntry[] {
-  const mergeDuplicates = options.mergeDuplicates ?? true;
   const next = current.map((entry) => ({ ...entry }));
   for (const addition of additions) {
     const rule = prizeTypes.get(addition.prizeTypeId);
@@ -109,12 +107,30 @@ export function addEntries(
       }
     }
 
-    const key = entryKey(addition.prizeTypeId, addition.number, rule.matchRule);
-    const existing = next.find((entry) => entryKey(entry.prizeTypeId, entry.number, rule.matchRule) === key);
-    if (existing && mergeDuplicates) existing.stake += addition.stake;
-    else next.push({ ...addition });
+    next.push({ ...addition });
   }
   return next;
+}
+
+/**
+ * ตำแหน่งของรายการที่ซ้ำกับรายการก่อนหน้าในงวดเดียวกัน ใช้ติดป้ายเตือน "รายการซ้ำ"
+ *
+ * ดูเฉพาะประเภทกับเลข ไม่ดูยอดเงินหรือราคาชุด รางวัลโต๊ดถือว่าสลับหลักแล้วเป็นเลขเดียวกัน
+ */
+export function duplicateEntryIndexes(
+  entries: readonly (BetEntry & { drawId: string })[],
+  prizeTypes: ReadonlyMap<string, BetPrizeType>,
+): Set<number> {
+  const seen = new Set<string>();
+  const duplicates = new Set<number>();
+  entries.forEach((entry, index) => {
+    const rule = prizeTypes.get(entry.prizeTypeId);
+    if (!rule) return;
+    const key = `${entry.drawId}:${entryKey(entry.prizeTypeId, entry.number, rule.matchRule)}`;
+    if (seen.has(key)) duplicates.add(index);
+    else seen.add(key);
+  });
+  return duplicates;
 }
 
 /** สร้างรายการจากเลขที่กดครบหลัก ตามตัวเลือกที่เลือกไว้ และโหมดสลับเลข */
